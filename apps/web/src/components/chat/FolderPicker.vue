@@ -100,17 +100,18 @@
               'group flex h-10 cursor-pointer items-center gap-2.5 rounded-lg px-3 text-sm',
               index === highlight ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
             )"
-            @click="go(into(listing!.path, entry.name))"
+            @click="go(asInput(pathOf(entry)))"
             @mousemove="highlight = index"
           >
-            <RiGitRepositoryLine v-if="entry.isGitRepo" size="16" class="shrink-0 text-brand" />
+            <RiCornerLeftUpLine v-if="entry.name === UP" size="16" class="shrink-0 text-muted-foreground" />
+            <RiGitRepositoryLine v-else-if="entry.isGitRepo" size="16" class="shrink-0 text-brand" />
             <RiFolder3Line v-else size="16" class="shrink-0 text-muted-foreground" />
             <span class="min-w-0 flex-1 truncate">{{ entry.name }}</span>
             <button
               type="button"
               class="rounded-md px-2 py-0.5 text-xs text-muted-foreground opacity-0 ring-1 ring-border transition-opacity group-hover:opacity-100 hover:text-foreground"
               :class="index === highlight && 'opacity-100'"
-              @click.stop="start(joinPath(listing!.path, entry.name))"
+              @click.stop="start(pathOf(entry))"
             >
               Start here
             </button>
@@ -154,11 +155,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-import { RiFolder3Line, RiFolderAddLine, RiGitRepositoryLine, RiHistoryLine } from '@remixicon/vue'
+import { RiCornerLeftUpLine, RiFolder3Line, RiFolderAddLine, RiGitRepositoryLine, RiHistoryLine } from '@remixicon/vue'
 
 import { cn } from '@/lib/utils'
 import { folderName } from '@/lib/thread-grouping'
-import { asInput, into, splitPath } from '@/lib/folder-path'
+import { asInput, parentOf, splitPath } from '@/lib/folder-path'
 import { useAppService } from '@/services/app'
 import type { Listing } from '@/services/folders'
 import { Button } from '@/components/ui/button'
@@ -187,14 +188,24 @@ const highlight = ref(-1)
 const inputEl = ref<InstanceType<typeof Input> | null>(null)
 const listEl = ref<HTMLElement | null>(null)
 
-/** Folders in the listed one that start with what's typed after the last "/" */
+/** The row that goes up a folder */
+const UP = '..'
+
+/** Folders in the listed one that start with what's typed after the last "/", after ".." (but not at "/") */
 const rows = computed(() => {
   const needle = split.value.filter.toLowerCase()
-  return (listing.value?.entries ?? [])
-    .filter((entry) => entry.kind === 'dir' && entry.name.toLowerCase().startsWith(needle))
+  if (!listing.value) return []
+  const up = listing.value.path !== '/' && UP.startsWith(needle) ? [{ name: UP, kind: 'dir' as const, isGitRepo: false }] : []
+  return [
+    ...up,
+    ...listing.value.entries.filter((entry) => entry.kind === 'dir' && entry.name.toLowerCase().startsWith(needle)),
+  ]
 })
 
-const joinPath = (folder: string, name: string) => into(folder, name).replace(/\/$/, '')
+const joinPath = (folder: string, name: string) => `${folder.replace(/\/+$/, '')}/${name}`
+
+/** Where a row leads: the folder it names, or the listed one's parent for ".." */
+const pathOf = (entry: { name: string }) => (entry.name === UP ? parentOf(listing.value!.path) : joinPath(listing.value!.path, entry.name))
 
 /** The folder "Start" would use: the listed one, or a folder in it the input names exactly */
 const target = computed((): string | null => {
@@ -202,7 +213,7 @@ const target = computed((): string | null => {
   if (!listing.value || error.value) return null
   if (!split.value.filter) return listing.value.path
   const exact = rows.value.find((entry) => entry.name === split.value.filter)
-  return exact ? joinPath(listing.value.path, exact.name) : null
+  return exact ? pathOf(exact) : null
 })
 
 // Opening: start on the draft's server (or the first connected one), in the last folder used there
@@ -319,13 +330,13 @@ const onKeydown = (event: KeyboardEvent) => {
     void move(event.key === 'ArrowDown' ? 1 : -1)
   } else if (event.key === 'Tab' && highlighted && listing.value) {
     event.preventDefault()
-    go(into(listing.value.path, highlighted.name))
+    go(asInput(pathOf(highlighted)))
   } else if (event.key === 'Enter') {
     event.preventDefault()
     // Cmd/Ctrl+Enter always starts; Enter goes into a highlighted folder the input doesn't name yet
     const named = highlighted && highlighted.name === split.value.filter
     const onCreate = canCreateTyped.value && (highlight.value === rows.value.length || !rows.value.length)
-    if (!event.metaKey && !event.ctrlKey && highlighted && listing.value && !named) go(into(listing.value.path, highlighted.name))
+    if (!event.metaKey && !event.ctrlKey && highlighted && listing.value && !named) go(asInput(pathOf(highlighted)))
     else if (target.value) start(target.value)
     else if (onCreate) void create(split.value.filter)
   }

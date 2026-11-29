@@ -17,3 +17,10 @@ export function into(folder: string, name: string): string {
 export function asInput(folder: string): string {
   return folder.endsWith('/') ? folder : `${folder}/`;
 }
+
+/** The folder `folder` is in ("/" for "/" itself) */
+export function parentOf(folder: string): string {
+  const trimmed = folder.replace(/\/+$/, '');
+  const slash = trimmed.lastIndexOf('/');
+  return slash <= 0 ? '/' : trimmed.slice(0, slash);
+}

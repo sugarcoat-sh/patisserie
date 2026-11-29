@@ -18,7 +18,8 @@
     </header>
 
     <!-- pan-y keeps horizontal swipes for the back gesture -->
-    <div class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto">
+    <!-- select-text: the gesture area turns selection off inside it; page content should be copyable -->
+    <div class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto select-text">
       <div class="mx-auto flex max-w-2xl flex-col gap-8 px-4 pt-4 pb-[calc(2.5rem+env(safe-area-inset-bottom))] md:px-8 md:pt-6">
         <slot />
       </div>

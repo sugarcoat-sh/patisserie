@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { asInput, into, splitPath } from '../src/lib/folder-path'
+import { asInput, into, parentOf, splitPath } from '../src/lib/folder-path'
 
 describe('splitPath', () => {
   test('lists the folder before the last slash and filters by the rest', () => {
@@ -25,4 +25,13 @@ test('into and asInput keep one trailing slash', () => {
   expect(into('/', 'code')).toBe('/code/')
   expect(asInput('/code')).toBe('/code/')
   expect(asInput('/code/')).toBe('/code/')
+})
+
+describe('parentOf', () => {
+  test('goes up one folder, and stops at the root', () => {
+    expect(parentOf('/Users/me/Projects')).toBe('/Users/me')
+    expect(parentOf('/Users/me/Projects/')).toBe('/Users/me')
+    expect(parentOf('/Users')).toBe('/')
+    expect(parentOf('/')).toBe('/')
+  })
 })

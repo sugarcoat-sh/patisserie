@@ -58,6 +58,9 @@ export type ThreadsDeps = {
  * Nodes are the source of truth: this follows what they report, plus what only this device knows
  * (which thread is open, what has been seen).
  */
+/** How often to look for threads started elsewhere */
+const POLL_INTERVAL_MS = 10_000;
+
 export class Threads {
   public readonly storage: BaseStorage;
   public readonly servers: Servers;
@@ -65,6 +68,11 @@ export class Threads {
 
   public threads: Ref<Thread[]> = ref([]);
   public activeThreadId: Ref<string | null> = ref(null);
+
+  /** Servers being listed right now, so polls don't pile up behind a slow one */
+  private readonly refreshing = new Set<string>();
+  /** The newest thread update seen from each node, to ask only for what changed since */
+  private readonly seenUpdates = new Map<string, number>();
 
   /** Live (not archived) threads, most recently active first */
   public sortedThreads: ComputedRef<Thread[]> = computed(() =>
@@ -109,12 +117,26 @@ export class Threads {
     watch(this.activeThreadId, (value) => this.storage.set('activeThreadId', value));
     watch(this.threads, (value) => this.storage.set('threads', value), { deep: true });
 
-    // Catch up with each server as it connects
+    // Catch up with each server as it connects (in full: it may have restarted)...
     watch(
       () => this.servers.servers.value.filter((server) => server.state === 'connected').map((server) => server.id).join(),
-      () => this.servers.servers.value.filter((server) => server.state === 'connected').forEach((server) => this.refresh(server)),
+      () => this.connected().forEach((server) => void this.refresh(server, true)),
       { immediate: true },
     );
+    // ...then keep up: threads started elsewhere (another device, another client) aren't pushed to
+    // this one, so ask what changed every so often while visible, and on coming back into view
+    setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') this.connected().forEach((server) => void this.refresh(server));
+    }, POLL_INTERVAL_MS);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') this.connected().forEach((server) => void this.refresh(server));
+      });
+    }
+  }
+
+  private connected(): Server[] {
+    return this.servers.servers.value.filter((server) => server.state === 'connected');
   }
 
   public get(threadId: string): Thread | undefined {
@@ -216,26 +238,39 @@ export class Threads {
     }
   }
 
-  /** Pick up every thread a server hosts, and those in the containers it spawned */
-  private async refresh(server: Server): Promise<void> {
+  /**
+   * Pick up the threads a server hosts, and those in the containers it spawned: all of them (`full`),
+   * or those changed since the last look at each node
+   */
+  private async refresh(server: Server, full = false): Promise<void> {
+    if (this.refreshing.has(server.id)) return;
+    this.refreshing.add(server.id);
     try {
       const rpc = await this.connections.rpc(server.id);
-      this.merge(server.id, server.id, await rpc.call('thread.list', {}));
+      this.merge(server.id, server.id, await rpc.call('thread.list', this.since(server.id, full)));
       if (!server.capabilities.includes('spawn')) return;
 
-      for (const child of await rpc.call('spawn.list')) {
-        if (child.state === 'exited') continue;
-        void this.connections.rpc(child.node, server.id)
-          .then((childRpc) => childRpc.call('thread.list', {}))
+      await Promise.all((await rpc.call('spawn.list')).filter((child) => child.state !== 'exited').map((child) =>
+        this.connections.rpc(child.node, server.id)
+          .then((childRpc) => childRpc.call('thread.list', this.since(child.node, full)))
           .then((metas) => this.merge(server.id, child.node, metas))
-          .catch(() => {});
-      }
+          .catch(() => {})));
     } catch {
       // Unreachable for now; the cached threads stay
+    } finally {
+      this.refreshing.delete(server.id);
     }
   }
 
+  /** thread.list's filter for a node: everything, or what changed after the newest update seen from it */
+  private since(nodeId: string, full: boolean): { updatedSince?: number } {
+    const seen = this.seenUpdates.get(nodeId);
+    return full || seen === undefined ? {} : { updatedSince: seen };
+  }
+
   private merge(serverId: string, nodeId: string, metas: ThreadMeta[]): void {
+    const newest = Math.max(this.seenUpdates.get(nodeId) ?? 0, ...metas.map((meta) => meta.updatedAt));
+    this.seenUpdates.set(nodeId, newest);
     for (const meta of metas) {
       const thread = this.get(meta.id);
       if (thread) {
