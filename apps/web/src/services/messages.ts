@@ -1,0 +1,386 @@
+import { BaseStorage } from "@/utils/base-storage";
+import { ref, watch, type Ref } from "vue";
+import { eventsChannel, type Channel, type Envelope, type Item, type NewThread, type StreamMessage, type TurnStatus, type UserInput } from "@agint/core";
+
+import { projectMessages, turnTimings, type PendingApprovals } from "@/lib/thread-projection";
+import type { ComposerOptions } from "./composer";
+import type { Connections } from "./connections";
+import type { Servers } from "./servers";
+import { isDraft, routeOf, type Thread, type Threads } from "./threads";
+
+export type ToolState = 'running' | 'awaiting-approval' | 'done' | 'error' | 'denied';
+
+export type MessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'reasoning'; text: string; durationMs?: number }
+  | { type: 'tool'; name: string; input: Record<string, unknown>; output?: string; state: ToolState; approvalId?: string }
+  | { type: 'media'; url: string; mimeType: string; alt?: string };
+
+/**
+ * A message in the conversation. Messages chain by parentId; a node's threads are linear today,
+ * but the shape leaves room for edits and regenerations to branch.
+ */
+export type Message = {
+  id: string;
+  threadId: string;
+  parentId: string | null;
+  role: 'user' | 'assistant';
+  parts: MessagePart[];
+  /** Epoch ms */
+  createdAt: number;
+  /** On the last message of a finished turn: how it ended, and how long the agent worked */
+  turn?: { status: TurnStatus; durationMs: number; error?: string };
+}
+
+/** What this device holds of one thread's stream */
+type Stream = {
+  events: Envelope[];
+  /** Items still streaming, with their deltas applied */
+  live: Map<string, Item>;
+  approvals: PendingApprovals;
+  channel: Channel | null;
+  connecting: boolean;
+}
+
+/** A message that didn't make it into the thread: the node turned it down, or sending failed */
+export type Unsent = {
+  parts: MessagePart[];
+  /**
+   * `stale`: something happened first. `turn_ended`: it was meant to steer a turn that has finished.
+   * `failed`: it never reached the node (see `failures` for why)
+   */
+  reason: 'stale' | 'turn_ended' | 'failed';
+}
+
+/** A message on its way: shown straight away, until the node echoes it back as part of the thread */
+type Pending = { parts: MessagePart[]; sentAt: number; afterSeq: number };
+
+/**
+ * Where the agent is with the current turn, for the line under the conversation: setting up its
+ * environment (a container starting), starting its harness, waiting on the model, working, or
+ * waiting on the user. `since` (epoch ms) is what elapsed time counts from: for `working`, the
+ * turn's start moved on by any time spent waiting on the user, so it shows only time spent working;
+ * for `approval`, when the wait began
+ */
+export type Progress = { stage: 'setup' | 'starting' | 'requesting' | 'working' | 'approval'; since: number };
+
+export type MessagesDeps = {
+  /** Every durable event seen, per thread: the archive once a thread's node is gone */
+  storage: BaseStorage;
+  threads: Threads;
+  servers: Servers;
+  connections: Connections;
+}
+
+const RESUBSCRIBE_INTERVAL_MS = 5_000;
+const SAVE_DELAY_MS = 1_000;
+
+/**
+ * Every live thread's event stream, and the conversation it adds up to. Subscribing to all of them
+ * (not just the open one) keeps statuses live in the thread list.
+ */
+export class Messages {
+  public readonly storage: BaseStorage;
+  public readonly threads: Threads;
+  public readonly servers: Servers;
+  public readonly connections: Connections;
+
+  /** Why the last send on a thread failed, until the next one */
+  public failures: Ref<Record<string, string>> = ref({});
+  /** Messages waiting for the user to resend, edit or discard */
+  public unsent: Ref<Record<string, Unsent>> = ref({});
+  /** Messages sent but not yet back from the node */
+  public pending: Ref<Record<string, Pending>> = ref({});
+
+  private readonly streams = new Map<string, Stream>();
+  /** Bumped on every change to a stream, so views of them recompute */
+  private readonly revision = ref(0);
+  private readonly saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  public constructor(deps: MessagesDeps) {
+    this.storage = deps.storage;
+    this.threads = deps.threads;
+    this.servers = deps.servers;
+    this.connections = deps.connections;
+  }
+
+  static async from(deps: MessagesDeps): Promise<Messages> {
+    const messages = new Messages(deps);
+    await messages.start();
+
+    return messages;
+  }
+
+  /** Load what's cached, then catch up with each thread from where the cache ends */
+  public async start(): Promise<void> {
+    for (const thread of this.threads.threads.value) {
+      const events: Envelope[] | null = await this.storage.get(thread.id);
+      if (events?.length) this.stream(thread.id).events = events;
+    }
+    this.revision.value++;
+
+    watch(() => this.liveThreads().map((thread) => thread.id + thread.nodeId).join(), () => this.subscribeAll(), { immediate: true });
+    setInterval(() => this.subscribeAll(), RESUBSCRIBE_INTERVAL_MS);
+  }
+
+  /** The conversation for a thread, oldest first, ending with any message still on its way */
+  public activePath(threadId: string): Message[] {
+    void this.revision.value;
+    const stream = this.streams.get(threadId);
+    const messages = stream ? projectMessages(threadId, stream.events, stream.live, stream.approvals) : [];
+    const pending = this.pending.value[threadId];
+    if (pending) {
+      messages.push({ id: `pending:${threadId}`, threadId, parentId: messages.at(-1)?.id ?? null, role: 'user', parts: pending.parts, createdAt: pending.sentAt });
+    }
+    return messages;
+  }
+
+  /** What the agent is doing about the latest message, or null when it's done */
+  public progress(threadId: string): Progress | null {
+    void this.revision.value;
+    const thread = this.threads.get(threadId);
+    if (!thread) return null;
+    const pending = this.pending.value[threadId];
+    const stream = this.streams.get(threadId);
+    const activity = thread.meta?.activity ?? 'idle';
+    if (!pending && activity === 'idle') return null;
+
+    // Until the node is reachable and has said anything, it's still being set up (a container starting, say)
+    const heardFrom = Boolean(stream?.channel) || Boolean(stream?.events.length);
+    if (pending && (isDraft(thread) || !heardFrom)) return { stage: 'setup', since: pending.sentAt };
+
+    const running = [...turnTimings(stream?.events ?? []).values()].filter((turn) => !turn.ended).at(-1);
+    const since = running ? running.startedAt + running.waitedMs : pending?.sentAt ?? Date.now();
+    if (running?.waitingSince !== undefined) return { stage: 'approval', since: running.waitingSince };
+    switch (activity) {
+      case 'starting': return { stage: 'starting', since };
+      case 'idle':
+      case 'requesting': return { stage: 'requesting', since };
+      case 'awaiting_approval': return { stage: 'approval', since };
+      default: return { stage: 'working', since };
+    }
+  }
+
+  /**
+   * Send a message. The first one creates the thread: in its own container when the server can
+   * spawn them, otherwise on the server itself. Later ones steer a running turn or start the next.
+   */
+  public async send(threadId: string, parts: MessagePart[], options: ComposerOptions): Promise<void> {
+    const thread = this.threads.get(threadId);
+    if (!thread) return;
+    delete this.failures.value[threadId];
+    delete this.unsent.value[threadId];
+    this.pending.value[threadId] = { parts, sentAt: Date.now(), afterSeq: this.streams.get(threadId)?.events.at(-1)?.seq ?? 0 };
+    try {
+      const input = await Promise.all(parts.map(toInput));
+      if (isDraft(thread)) await this.create(thread, input, options);
+      else await this.continue(thread, input, parts);
+    } catch (error) {
+      delete this.pending.value[threadId];
+      this.unsent.value[threadId] = { parts, reason: 'failed' };
+      this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
+    }
+  }
+
+  /** Send an unsent message again, after whatever happened in the meantime */
+  public async resend(threadId: string): Promise<void> {
+    const thread = this.threads.get(threadId);
+    const unsent = this.unsent.value[threadId];
+    if (!thread || !unsent || isDraft(thread)) return;
+    delete this.unsent.value[threadId];
+    delete this.failures.value[threadId];
+    try {
+      const result = await this.sendTurn(thread, await Promise.all(unsent.parts.map(toInput)), 'queue', thread.meta?.headSeq ?? 0);
+      if ('error' in result) this.unsent.value[threadId] = { parts: unsent.parts, reason: result.error };
+    } catch (error) {
+      this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
+    }
+  }
+
+  /** Drop an unsent message, handing back its parts (to edit them, say) */
+  public takeUnsent(threadId: string): MessagePart[] {
+    const parts = this.unsent.value[threadId]?.parts ?? [];
+    delete this.unsent.value[threadId];
+    return parts;
+  }
+
+  /** Stop the agent's current turn */
+  public async stop(threadId: string): Promise<void> {
+    const thread = this.threads.get(threadId);
+    if (thread) await (await this.connections.rpc(thread.nodeId, routeOf(thread))).call('turn.interrupt', { threadId });
+  }
+
+  public approveTool(messageId: string, partIndex: number): void {
+    void this.respond(messageId, partIndex, 'allow');
+  }
+
+  public denyTool(messageId: string, partIndex: number): void {
+    void this.respond(messageId, partIndex, 'deny');
+  }
+
+  private async create(thread: Thread, input: UserInput[], { model, harness, effort, approval }: ComposerOptions): Promise<void> {
+    const server = this.servers.get(thread.serverId);
+    if (!server) throw new Error('Pick a server to run this thread on.');
+    if (!thread.folder) throw new Error('Pick a folder to work in.');
+
+    const request: NewThread = { threadId: thread.id, cwd: thread.folder, harness, model, effort, approval, input };
+    const rpc = await this.connections.rpc(server.id);
+    if (server.capabilities.includes('spawn')) {
+      const child = await rpc.call('spawn.thread', request);
+      this.threads.created(thread.id, child.node, draftMeta(thread, request, child.node));
+    } else {
+      this.threads.created(thread.id, server.id, await rpc.call('thread.create', request));
+    }
+  }
+
+  /** Steer the running turn, or start the next. If the thread moved on meanwhile, the user decides what to do */
+  private async continue(thread: Thread, input: UserInput[], parts: MessagePart[]): Promise<void> {
+    const running = thread.meta?.activity !== 'idle';
+    const result = await this.sendTurn(thread, input, running ? 'steer' : 'queue', thread.meta?.headSeq ?? 0);
+    if ('error' in result) {
+      delete this.pending.value[thread.id];
+      this.unsent.value[thread.id] = { parts, reason: result.error };
+    }
+  }
+
+  private async sendTurn(thread: Thread, input: UserInput[], mode: 'steer' | 'queue', basedOn: number) {
+    const rpc = await this.connections.rpc(thread.nodeId, routeOf(thread));
+    return rpc.call('turn.send', { threadId: thread.id, turnId: crypto.randomUUID(), input, basedOn, mode });
+  }
+
+  private async respond(messageId: string, partIndex: number, decision: 'allow' | 'deny'): Promise<void> {
+    const thread = this.threads.activeThread.value;
+    const part = thread && this.activePath(thread.id).find((message) => message.id === messageId)?.parts[partIndex];
+    if (!thread || part?.type !== 'tool' || !part.approvalId) return;
+    await (await this.connections.rpc(thread.nodeId, routeOf(thread))).call('approval.respond', { threadId: thread.id, approvalId: part.approvalId, decision });
+  }
+
+  private liveThreads(): Thread[] {
+    return this.threads.threads.value.filter((thread) => !isDraft(thread) && thread.archivedAt === null);
+  }
+
+  private subscribeAll(): void {
+    for (const thread of this.liveThreads()) void this.subscribe(thread);
+  }
+
+  /** Open the thread's events channel, picking up after the last event we hold */
+  private async subscribe(thread: Thread): Promise<void> {
+    const stream = this.stream(thread.id);
+    if (stream.channel || stream.connecting) return;
+    stream.connecting = true;
+    try {
+      const channel = await this.connections.channel(thread.nodeId, eventsChannel(thread.id), routeOf(thread));
+      stream.channel = channel;
+      channel.onmessage = (data) => this.receive(thread.id, stream, JSON.parse(String(data)));
+      void channel.closed.then(() => {
+        stream.channel = null;
+        this.revision.value++;
+      });
+      await channel.send(JSON.stringify({ sinceSeq: stream.events.at(-1)?.seq ?? 0 }));
+    } catch {
+      // The node isn't reachable yet (a container may still be starting); the next round retries
+    } finally {
+      stream.connecting = false;
+    }
+  }
+
+  private receive(threadId: string, stream: Stream, message: StreamMessage): void {
+    switch (message.type) {
+      case 'snapshot':
+        stream.live = new Map(message.items.map((item) => [item.id, item]));
+        this.threads.applyActivity(threadId, message.activity);
+        break;
+      case 'item.delta': {
+        const item = stream.live.get(message.itemId);
+        if (item) stream.live.set(item.id, withDelta(item, message.field, message.chunk));
+        break;
+      }
+      case 'thread.activity':
+        this.threads.applyActivity(threadId, message.activity);
+        break;
+      default:
+        if (message.seq <= (stream.events.at(-1)?.seq ?? 0)) return;
+        stream.events.push(message);
+        this.save(threadId, stream);
+        if (message.type === 'item.started') stream.live.set(message.item.id, message.item);
+        // Our message is back from the node, in its place in the thread (user messages arrive already
+        // complete). A turn ending after it was sent settles it too, so it can never be left hanging
+        const echoed = 'item' in message && message.item.kind === 'user_message';
+        if ((echoed || message.type === 'turn.completed') && message.seq > (this.pending.value[threadId]?.afterSeq ?? Infinity)) {
+          delete this.pending.value[threadId];
+        }
+        if (message.type === 'item.completed') stream.live.delete(message.item.id);
+        if (message.type === 'approval.requested') stream.approvals.set(message.itemId, message.approvalId);
+        if (message.type === 'approval.resolved') {
+          for (const [itemId, approvalId] of stream.approvals) if (approvalId === message.approvalId) stream.approvals.delete(itemId);
+        }
+        this.threads.applyEvent(threadId, message);
+    }
+    this.revision.value++;
+  }
+
+  /** Write a thread's events to the cache, a moment after they stop arriving */
+  /** Everything this device holds of a thread, as plain data: for transcripts (see Dev) */
+  public snapshot(threadId: string) {
+    const stream = this.streams.get(threadId);
+    return {
+      connected: Boolean(stream?.channel),
+      events: stream?.events ?? [],
+      live: [...stream?.live.values() ?? []],
+      approvals: Object.fromEntries(stream?.approvals ?? []),
+      pending: this.pending.value[threadId] ?? null,
+      unsent: this.unsent.value[threadId] ?? null,
+      failure: this.failures.value[threadId] ?? null,
+      progress: this.progress(threadId),
+      messages: this.activePath(threadId),
+    };
+  }
+
+  private save(threadId: string, stream: Stream): void {
+    clearTimeout(this.saveTimers.get(threadId));
+    this.saveTimers.set(threadId, setTimeout(() => {
+      this.saveTimers.delete(threadId);
+      void this.storage.set(threadId, stream.events);
+    }, SAVE_DELAY_MS));
+  }
+
+  private stream(threadId: string): Stream {
+    let stream = this.streams.get(threadId);
+    if (!stream) {
+      stream = { events: [], live: new Map(), approvals: new Map(), channel: null, connecting: false };
+      this.streams.set(threadId, stream);
+    }
+    return stream;
+  }
+}
+
+function withDelta(item: Item, field: 'text' | 'output', chunk: string): Item {
+  if (field === 'text' && (item.kind === 'assistant_message' || item.kind === 'reasoning')) return { ...item, text: (item.text ?? '') + chunk };
+  if (field === 'output' && item.kind === 'command') return { ...item, output: (item.output ?? '') + chunk };
+  return item;
+}
+
+/** Composer parts as harness input. Images travel inline; other files aren't supported yet */
+async function toInput(part: MessagePart): Promise<UserInput> {
+  if (part.type === 'text') return { type: 'text', text: part.text };
+  if (part.type === 'media' && part.mimeType.startsWith('image/')) {
+    const blob = await (await fetch(part.url)).blob();
+    const dataUrl = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsDataURL(blob);
+    });
+    return { type: 'image', mimeType: part.mimeType, data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
+  }
+  throw new Error(`Attaching ${part.type === 'media' ? part.alt ?? 'files' : 'this'} isn’t supported yet; images are.`);
+}
+
+/** What a freshly spawned thread looks like until its container reports in */
+function draftMeta(thread: Thread, request: NewThread, node: string) {
+  const now = Date.now();
+  return {
+    id: thread.id, title: thread.name, cwd: request.cwd, harness: request.harness, model: request.model, effort: request.effort,
+    approval: request.approval, node, createdAt: now, updatedAt: now, headSeq: 0, activity: 'starting' as const,
+    preview: 'Starting environment…', archived: false,
+  };
+}

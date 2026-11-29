@@ -1,0 +1,97 @@
+import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
+import type { Capability, PeerInfo, Pubkey } from "@agint/core";
+
+import { withTimeout, type ConnectionState, type Connections } from "./connections";
+import type { Mesh } from "./mesh";
+
+export type { ConnectionState };
+
+/** A node the user adopted, which threads run on (directly, or in containers it spawns) */
+export type Server = {
+  id: Pubkey;
+  name: string;
+  state: ConnectionState;
+  capabilities: Capability[];
+  /** What the node reports about itself once connected */
+  info: PeerInfo | null;
+}
+
+export type ServersDeps = {
+  mesh: Mesh;
+  connections: Connections;
+}
+
+const RECONNECT_INTERVAL_MS = 15_000;
+const INFO_TIMEOUT_MS = 10_000;
+
+export class Servers {
+  public readonly mesh: Mesh;
+  public readonly connections: Connections;
+
+  /** Adopted nodes, apart from spawned children: those show up as their parent's threads */
+  public servers: ComputedRef<Server[]> = computed(() =>
+    [...this.mesh.view.value?.nodes.values() ?? []]
+      .filter((node) => !node.parent)
+      .map((node) => ({
+        id: node.subject,
+        name: node.name,
+        state: this.connections.states.value[node.subject] ?? 'connecting',
+        capabilities: node.capabilities,
+        info: this.infos.value[node.subject] ?? null,
+      })),
+  );
+
+  public byId: ComputedRef<Map<string, Server>> = computed(() =>
+    new Map(this.servers.value.map((server) => [server.id, server])),
+  );
+
+  private infos: Ref<Record<Pubkey, PeerInfo>> = ref({});
+
+  public constructor(deps: ServersDeps) {
+    this.mesh = deps.mesh;
+    this.connections = deps.connections;
+
+    // Stay connected to every server: on adoption, and again whenever one drops
+    watch(() => this.servers.value.map((server) => server.id).join(), () => this.connectAll(), { immediate: true });
+    setInterval(() => this.connectAll(), RECONNECT_INTERVAL_MS);
+
+    // Back from the background or offline: connections may have died quietly meanwhile, so check them all now
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void this.recheck();
+    });
+    window.addEventListener('online', () => void this.recheck());
+  }
+
+  /** Check every connection, reconnecting the ones that turn out dead (and the ones already down) */
+  public async recheck(): Promise<void> {
+    await Promise.all(this.servers.value.map(async (server) => {
+      if (server.state === 'connected' && await this.connections.verify(server.id)) return;
+      await this.connect(server.id);
+    }));
+  }
+
+  public get(serverId: string): Server | undefined {
+    return this.byId.value.get(serverId);
+  }
+
+  /** Ask a server about itself again, e.g. after pushing it credentials */
+  public async refresh(serverId: Pubkey): Promise<void> {
+    await this.connect(serverId);
+  }
+
+  private connectAll(): void {
+    for (const server of this.servers.value) {
+      if (server.state !== 'connected') void this.connect(server.id);
+    }
+  }
+
+  private async connect(serverId: Pubkey): Promise<void> {
+    try {
+      const rpc = await this.connections.rpc(serverId);
+      this.infos.value[serverId] = await withTimeout(rpc.call('peer.info'), INFO_TIMEOUT_MS);
+    } catch {
+      // Offline, or connected but not answering: drop it, and the next round dials afresh
+      this.connections.drop(serverId);
+    }
+  }
+}

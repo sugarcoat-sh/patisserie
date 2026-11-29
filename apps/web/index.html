@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- App-like: no zooming (iOS still allows pinch here, so it's also blocked below) -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>Agint</title>
+    <!--
+      Apply the theme before first paint to avoid a light flash.
+      Reads what the Settings service stores (StorageLocalStorage 'settings' prefix, JSON-encoded);
+      Settings keeps it in sync once the app is running. See src/services/settings.ts
+    -->
+    <script>
+      (function () {
+        var stored = null
+        try { stored = JSON.parse(localStorage.getItem('settings:theme')) } catch (e) {}
+        var dark = stored === 'dark' || (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        if (dark) document.documentElement.classList.add('dark')
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+      })()
+
+      // iOS Safari ignores user-scalable=no for pinch gestures; cancel them directly
+      ;['gesturestart', 'gesturechange', 'gestureend'].forEach(function (type) {
+        document.addEventListener(type, function (event) { event.preventDefault() }, { passive: false })
+      })
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

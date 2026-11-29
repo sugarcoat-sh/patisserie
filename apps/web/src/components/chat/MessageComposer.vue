@@ -1,0 +1,295 @@
+<!--
+ Message composer for a thread.
+  - Auto-growing input. Enter sends, Shift+Enter adds a line (on touch, Enter adds a line).
+   16px text on touch so iOS doesn't zoom in when it's focused
+  - Attachments: paperclip, drag-and-drop onto the composer, or paste
+  - Dictation (mic) writes into the input as it hears
+  - Options for the next message (ComposerOptions)
+  - Send becomes Stop while the agent is working
+ Draft, attachments and options are per thread (Composer service), so switching threads keeps them.
+-->
+<template>
+  <div
+    :class="cn(
+      '@container rounded-2xl border bg-card shadow-sm transition-[border-color,box-shadow]',
+      'focus-within:border-ring/50 focus-within:ring-4 focus-within:ring-ring/10',
+      dragOver && 'border-ring ring-4 ring-ring/20',
+    )"
+    @dragenter.prevent="onDragEnter"
+    @dragover.prevent
+    @dragleave="onDragLeave"
+    @drop.prevent="onDrop"
+  >
+    <!-- Attachments -->
+    <ul v-if="state.attachments.length" class="flex flex-wrap gap-2 px-3 pt-3">
+      <li
+        v-for="attachment in state.attachments"
+        :key="attachment.id"
+        class="group/attachment relative flex h-12 max-w-56 items-center gap-2 rounded-lg bg-muted pr-3 pl-1.5 text-xs"
+      >
+        <img
+          v-if="attachment.previewUrl"
+          :src="attachment.previewUrl"
+          :alt="attachment.file.name"
+          class="size-9 shrink-0 rounded-md object-cover"
+        >
+        <span v-else class="grid size-9 shrink-0 place-items-center rounded-md bg-background text-muted-foreground">
+          <RiFileTextLine size="18" />
+        </span>
+        <span class="flex min-w-0 flex-col">
+          <span class="truncate font-medium">{{ attachment.file.name }}</span>
+          <span class="text-muted-foreground">{{ formatSize(attachment.file.size) }}</span>
+        </span>
+        <button
+          type="button"
+          class="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full border bg-background text-muted-foreground opacity-0 shadow-xs transition group-hover/attachment:opacity-100 hover:text-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
+          :aria-label="`Remove ${attachment.file.name}`"
+          @click="app.composer.removeAttachment(thread.id, attachment.id)"
+        >
+          <RiCloseLine size="12" />
+        </button>
+      </li>
+    </ul>
+
+    <!-- Input -->
+    <textarea
+      ref="input"
+      v-model="state.draft"
+      rows="1"
+      :placeholder="listening ? 'Listening…' : 'Message the agent…'"
+      aria-label="Message"
+      class="block max-h-60 min-h-[calc(1lh+1.125rem)] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground pointer-coarse:text-base"
+      @keydown.enter="onEnter"
+      @paste="onPaste"
+    />
+
+    <!-- Toolbar -->
+    <div class="flex items-center gap-1 px-2 pb-2">
+      <button
+        type="button"
+        :class="iconButtonClass"
+        aria-label="Attach files"
+        title="Attach files"
+        @click="fileInput?.click()"
+      >
+        <RiAttachment2 size="18" />
+      </button>
+      <input ref="fileInput" type="file" multiple class="hidden" @change="onFilesPicked">
+
+      <ComposerOptions :thread="thread" class="flex-1" />
+
+      <button
+        type="button"
+        :class="cn(iconButtonClass, 'relative', listening && 'bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive')"
+        :aria-label="listening ? 'Stop dictation' : 'Dictate'"
+        :aria-pressed="listening"
+        :title="listening ? 'Stop dictation' : 'Dictate'"
+        @click="toggleDictation"
+      >
+        <span v-if="listening" class="absolute inset-1.5 animate-status-pulse rounded-full bg-destructive/30" />
+        <component :is="listening ? RiMicFill : RiMicLine" size="18" class="relative" />
+      </button>
+
+      <!-- Send / Stop: typing while the agent works shows Send, which steers the running turn -->
+      <button
+        v-if="running && !canSend"
+        type="button"
+        class="grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition hover:bg-primary/85"
+        aria-label="Stop"
+        title="Stop"
+        @click="app.messages.stop(thread.id)"
+      >
+        <RiStopFill size="16" />
+      </button>
+      <button
+        v-else
+        type="button"
+        class="grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition hover:bg-primary/85 disabled:bg-muted disabled:text-muted-foreground"
+        :disabled="!canSend"
+        aria-label="Send"
+        :title="serverOffline ? `${server?.name} is offline` : noAgent ? 'No agent is signed in' : 'Send'"
+        @click="send"
+      >
+        <RiArrowUpLine size="18" />
+      </button>
+    </div>
+  </div>
+
+  <!-- Under the composer: why it can't send, or a keyboard hint -->
+  <p class="mt-2 px-2 text-center text-xs text-muted-foreground">
+    <template v-if="serverOffline">
+      {{ server?.name }} is offline. Switch server, or wait for it to reconnect.
+    </template>
+    <template v-else-if="noAgent">
+      No agent is signed in on {{ server?.name }}. Sign in under Settings → Credentials.
+    </template>
+    <template v-else>
+      <span class="pointer-coarse:hidden">Enter to send · Shift+Enter for a new line</span>
+    </template>
+  </p>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  RiArrowUpLine,
+  RiAttachment2,
+  RiCloseLine,
+  RiFileTextLine,
+  RiMicFill,
+  RiMicLine,
+  RiStopFill,
+} from '@remixicon/vue'
+
+import { cn } from '@/lib/utils'
+import { useAppService } from '@/services/app'
+import type { MessagePart } from '@/services/messages'
+import type { Thread } from '@/services/threads'
+
+import ComposerOptions from '@/components/chat/ComposerOptions.vue'
+
+const props = defineProps<{
+  thread: Thread
+}>()
+
+const app = useAppService()
+
+const state = computed(() => app.composer.for(props.thread.id))
+const server = computed(() => app.servers.get(props.thread.serverId))
+const serverOffline = computed(() => server.value?.state === 'offline')
+/** Connected, but none of its harnesses can run: nothing is signed in */
+const noAgent = computed(() => {
+  const info = server.value?.state === 'connected' ? server.value.info : null
+  return Boolean(info && !info.harnesses.some((harness) => harness.installed && harness.authed))
+})
+const running = computed(() => props.thread.status === 'running')
+
+const canSend = computed(() =>
+  !serverOffline.value && !noAgent.value && (state.value.draft.trim().length > 0 || state.value.attachments.length > 0),
+)
+
+// Auto-grow the input to fit its text (capped by max-height, then it scrolls)
+const input = ref<HTMLTextAreaElement | null>(null)
+const resize = () => {
+  const el = input.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${el.scrollHeight}px`
+}
+watch(() => state.value.draft, () => nextTick(resize))
+
+// Also measure on mount, when the width changes (rotation, sidebar, drawer) and once fonts load,
+// otherwise the browser's default one-row height can clip the text (notably on iOS)
+let lastWidth = 0
+const widthObserver = new ResizeObserver(([entry]) => {
+  const width = entry?.contentRect.width ?? 0
+  if (width === lastWidth) return
+  lastWidth = width
+  resize()
+})
+onMounted(() => {
+  if (input.value) widthObserver.observe(input.value)
+  resize()
+  void document.fonts?.ready.then(resize)
+})
+onBeforeUnmount(() => widthObserver.disconnect())
+
+// Focus the input when switching threads (not on touch, where it would pop the keyboard)
+const coarsePointer = window.matchMedia('(pointer: coarse)')
+const focusInput = () => {
+  if (!coarsePointer.matches) input.value?.focus()
+}
+onMounted(focusInput)
+watch(() => props.thread.id, () => {
+  stopDictation()
+  nextTick(focusInput)
+})
+
+const send = () => {
+  if (!canSend.value) return
+  stopDictation()
+
+  const { draft, attachments } = state.value
+  const parts: MessagePart[] = []
+  if (draft.trim()) parts.push({ type: 'text', text: draft.trim() })
+  for (const attachment of attachments) {
+    parts.push({
+      type: 'media',
+      url: attachment.previewUrl ?? URL.createObjectURL(attachment.file),
+      mimeType: attachment.file.type || 'application/octet-stream',
+      alt: attachment.file.name,
+    })
+  }
+
+  app.messages.send(props.thread.id, parts, app.composer.options(props.thread.id))
+  app.composer.clear(props.thread.id)
+}
+
+// Enter sends; Shift+Enter, IME composition and touch keyboards insert a newline
+const onEnter = (event: KeyboardEvent) => {
+  if (event.shiftKey || event.isComposing || coarsePointer.matches) return
+  event.preventDefault()
+  send()
+}
+
+// Attachments
+const fileInput = ref<HTMLInputElement | null>(null)
+
+const onFilesPicked = (event: Event) => {
+  const target = event.target as HTMLInputElement
+  if (target.files) app.composer.addFiles(props.thread.id, target.files)
+  target.value = ''
+}
+
+const onPaste = (event: ClipboardEvent) => {
+  const files = event.clipboardData?.files
+  if (files?.length) app.composer.addFiles(props.thread.id, files)
+}
+
+// Drag-and-drop: dragenter/leave fire for every child, so count them
+const dragOver = ref(false)
+let dragDepth = 0
+const onDragEnter = (event: DragEvent) => {
+  if (!event.dataTransfer?.types.includes('Files')) return
+  dragDepth += 1
+  dragOver.value = true
+}
+const onDragLeave = () => {
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dragOver.value = false
+}
+const onDrop = (event: DragEvent) => {
+  dragDepth = 0
+  dragOver.value = false
+  if (event.dataTransfer?.files.length) app.composer.addFiles(props.thread.id, event.dataTransfer.files)
+}
+
+const formatSize = (bytes: number) => {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+// Dictation writes into this thread's draft as it hears
+const listening = app.dictation.listening
+
+const stopDictation = () => {
+  if (listening.value) app.dictation.stop()
+}
+
+const toggleDictation = () => {
+  if (listening.value) return stopDictation()
+  const threadId = props.thread.id
+  const draft = app.composer.for(threadId)
+  // Separate from existing text
+  if (draft.draft && !/\s$/.test(draft.draft)) draft.draft += ' '
+  app.dictation.start((text) => {
+    draft.draft += text
+  })
+  input.value?.focus()
+}
+
+onBeforeUnmount(stopDictation)
+
+const iconButtonClass = 'grid size-9 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
+</script>

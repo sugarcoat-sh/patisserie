@@ -1,0 +1,60 @@
+<!--
+ Frame for pages pushed over the chat (settings, usage, ...).
+  - Header with a back button and the page title (desktop: instant, mobile: slides back)
+  - Scrolling body in a centred column
+  - Swipe right from the left edge to go back
+ Provides pageActiveKey so floating UI on the page closes when it moves away.
+-->
+<template>
+  <OriginGesture class="flex h-full flex-col bg-background" :gesture="backGesture">
+    <header class="flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-1.5 px-3 pt-[env(safe-area-inset-top)] md:px-5">
+      <Button variant="ghost" size="icon" aria-label="Back" title="Back" @click="goBack">
+        <RiArrowLeftLine size="20" />
+      </Button>
+      <h1 class="text-base font-semibold tracking-tight">{{ title }}</h1>
+      <div class="ml-auto flex items-center gap-1">
+        <slot name="actions" />
+      </div>
+    </header>
+
+    <!-- pan-y keeps horizontal swipes for the back gesture -->
+    <div class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto">
+      <div class="mx-auto flex max-w-2xl flex-col gap-8 px-4 pt-4 pb-[calc(2.5rem+env(safe-area-inset-bottom))] md:px-8 md:pt-6">
+        <slot />
+      </div>
+    </div>
+  </OriginGesture>
+</template>
+
+<script setup lang="ts">
+import { computed, provide } from 'vue'
+import { OriginGesture, back, gesture, slideRight, useOrigin } from '@native-vue-router/core'
+import { RiArrowLeftLine } from '@remixicon/vue'
+
+import { pageActiveKey } from '@/lib/page'
+import { useAppService } from '@/services/app'
+
+import { Button } from '@/components/ui/button'
+
+defineProps<{
+  title: string
+}>()
+
+const origin = useOrigin()
+
+const backGesture = gesture.from
+  .left('clamp(24px, 8%, 48px)')
+  .to.right()
+  .navigate((context) => (context.canGoBack ? back() : null))
+  .animate(slideRight)
+
+// Through Navigation so desktop switches back instantly (mobile slides)
+const app = useAppService()
+const goBack = () => {
+  void app.navigation.back()
+}
+
+provide(pageActiveKey, computed(() =>
+  origin.scene.nodes.value.find((node) => node.key === origin.nodeKey)?.state === 'active',
+))
+</script>
