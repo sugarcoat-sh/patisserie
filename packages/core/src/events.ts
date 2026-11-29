@@ -106,6 +106,18 @@ export type StreamMessage = Envelope | LiveEvent | { type: 'snapshot'; items: It
 
 export const eventsChannel = (threadId: string) => `events:${threadId}`
 
+/**
+ * The `threads` channel: a node's threads, live, for the thread list. On opening, a `threads` message
+ * with every thread for each node the stream covers (the node itself, and an orchestrator's children);
+ * then a `thread` message whenever one changes. Nothing is sent to it; reopen it to start over.
+ */
+export const THREADS_CHANNEL = 'threads'
+/** The same messages, sent by a spawned child up to its parent, which passes them on in its own stream */
+export const CHILD_THREADS_CHANNEL = 'child-threads'
+export type ThreadsMessage =
+  | { type: 'threads'; node: Pubkey; threads: ThreadMeta[] }
+  | { type: 'thread'; node: Pubkey; meta: ThreadMeta }
+
 /** How each durable event changes a thread's summary. The node keeps its ThreadMeta this way; clients follow along */
 export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
   const next = { ...meta, headSeq: event.seq, updatedAt: event.ts }
