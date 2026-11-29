@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S npx tsx
 /*
  * Regenerate the Codex app-server protocol types meshd uses: `npm run codex-types`
  *
@@ -24,7 +24,7 @@ const ENTRIES = [
   'v2/FileChangeRequestApprovalParams', 'v2/FileChangeRequestApprovalResponse',
 ]
 
-const out = join(import.meta.dir, '..', 'src', 'harness', 'codex', 'protocol')
+const out = join(import.meta.dirname, '..', 'src', 'harness', 'codex', 'protocol')
 const generated = mkdtempSync(join(tmpdir(), 'codex-ts-'))
 const result = spawnSync('codex', ['app-server', 'generate-ts', '--out', generated], { stdio: 'inherit' })
 if (result.status !== 0) process.exit(result.status ?? 1)

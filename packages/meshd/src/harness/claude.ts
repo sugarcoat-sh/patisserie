@@ -1,15 +1,17 @@
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import {
   getSessionInfo, query, type CanUseTool, type Options, type PermissionMode, type Query,
-  type SDKAssistantMessage, type SDKMessage, type SDKPartialAssistantMessage, type SDKUserMessage,
+  type SDKAssistantMessage, type SDKMessage, type SDKPartialAssistantMessage, type SDKResultMessage, type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
 import type { Activity, ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, UserInput } from '@agint/core'
 
 import { AsyncQueue } from '../async-queue'
+import { sleep, which } from '../platform'
 import { startClaudeLogin } from './claude-login'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from './harness'
 
@@ -31,6 +33,20 @@ const MODELS: ModelInfo[] = [
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', efforts: [OFF, LOW, MEDIUM, HIGH], defaultEffort: 'medium' },
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5', efforts: [OFF, LOW, MEDIUM], defaultEffort: 'off' },
 ]
+
+/**
+ * How a turn ended, from Claude Code's result message. An API error (not signed in, out of credit,
+ * overloaded) still comes as subtype "success", with `is_error` set and the error text in `result`
+ */
+export function turnEnded(message: SDKResultMessage, interrupting: boolean): Extract<HarnessEvent, { type: 'turn.ended' }> {
+  const usage = { inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens, costUsd: message.total_cost_usd }
+  if (interrupting) return { type: 'turn.ended', status: 'interrupted', usage }
+  if (message.subtype !== 'success') {
+    return { type: 'turn.ended', status: 'failed', usage, error: message.errors.join('\n') || message.subtype.replace(/^error_/, '').replaceAll('_', ' ') }
+  }
+  if (message.is_error) return { type: 'turn.ended', status: 'failed', usage, error: message.result || 'Claude reported an error' }
+  return { type: 'turn.ended', status: 'completed', usage }
+}
 
 const PERMISSION_MODES = { auto: 'bypassPermissions', risky: 'acceptEdits', ask: 'default' } satisfies Record<ApprovalPolicy, PermissionMode>
 
@@ -65,12 +81,12 @@ function claudeExecutable(): string {
   const platform = `${process.platform}-${process.arch}`
   for (const name of [platform, `${platform}-musl`]) {
     try {
-      return Bun.resolveSync(`@anthropic-ai/claude-agent-sdk-${name}/claude`, import.meta.dir)
+      return createRequire(import.meta.url).resolve(`@anthropic-ai/claude-agent-sdk-${name}/claude`)
     } catch {
       // Not this one
     }
   }
-  const onPath = Bun.which('claude')
+  const onPath = which('claude')
   if (!onPath) throw new Error('Can’t find the Claude Code CLI')
   return onPath
 }
@@ -147,9 +163,7 @@ class ClaudeSession implements HarnessSession {
           this.events.push({ type: 'thread.activity', activity: 'requesting' })
         }
         if (message.type === 'result') {
-          const status = this.interrupting ? 'interrupted' : message.subtype === 'success' ? 'completed' : 'failed'
-          const usage = { inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens, costUsd: message.total_cost_usd }
-          this.events.push({ type: 'turn.ended', status, usage, error: 'errors' in message ? message.errors.join('\n') : undefined })
+          this.events.push(turnEnded(message, this.interrupting))
           this.interrupting = false
           void this.lookUpTitle()
         }
@@ -168,7 +182,7 @@ class ClaudeSession implements HarnessSession {
    */
   private async lookUpTitle(): Promise<void> {
     for (const delay of TITLE_LOOKUPS_MS) {
-      await Bun.sleep(delay)
+      await sleep(delay)
       if (this.closed || !this.resumeToken) return
       const info = await getSessionInfo(this.resumeToken, { dir: this.cwd }).catch(() => undefined)
       const title = info?.customTitle ?? (info?.summary && info.summary !== info.firstPrompt ? info.summary : undefined)

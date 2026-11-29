@@ -44,7 +44,7 @@ export interface LoginFlow {
   readonly userCode?: string
   /**
    * The credentials the sign-in produced, as environment variables. Empty when the harness keeps
-   * its sign-in itself, on this node (Codex, in ~/.codex)
+   * its sign-in itself, on this node (Codex, in its home: $CODEX_HOME or ~/.codex)
    */
   finish(code?: string): Promise<Record<string, string>>
   cancel(): void

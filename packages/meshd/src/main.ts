@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 import { spawn } from 'node:child_process'
 
 import { join } from 'node:path'
@@ -6,6 +6,9 @@ import { join } from 'node:path'
 import { configFromEnv, runDirFromEnv } from './config'
 import { callLocal, isServing } from './local'
 import { startMeshd } from './meshd'
+import { quietExperimentalWarnings } from './platform'
+
+quietExperimentalWarnings()
 
 const USAGE = `Usage:
   meshd [run] [-- command…]       Run the node. Anything after -- runs alongside it, and the
@@ -66,6 +69,11 @@ const exit = (code: number) => {
 }
 process.on('SIGINT', () => exit(0))
 process.on('SIGTERM', () => exit(0))
+
+// A child started as a plain process: its parent holds stdin open, so when the parent goes, so does it
+if (process.env.MESHD_EXIT_WITH_STDIN === '1') {
+  process.stdin.on('close', () => exit(0)).on('end', () => exit(0)).resume()
+}
 
 if (command.length > 0) {
   const [program, ...args] = command as [string, ...string[]]

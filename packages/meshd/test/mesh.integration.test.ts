@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, test } from 'vitest'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,7 @@ import {
 import { callLocal } from '../src/local'
 import { configFromEnv, startMeshd, type ContainerRuntime, type HarnessAdapter, type HarnessEvent } from '../src'
 import { AsyncQueue } from '../src/async-queue'
+import { sleep } from '../src/platform'
 import { startRelay } from '@agint/core/dev-relay'
 
 /*
@@ -46,7 +47,7 @@ const echoHarness: HarnessAdapter = {
   },
 }
 
-const relay = startRelay(0)
+const relay = await startRelay(0)
 const relayUrl = `ws://localhost:${relay.port}`
 const account = generateKeypair()
 const device = generateKeypair()
@@ -90,7 +91,7 @@ const waitFor = async <T>(check: () => T | undefined | false, timeoutMs = 15_000
   while (Date.now() < deadline) {
     const value = check()
     if (value) return value
-    await Bun.sleep(50)
+    await sleep(50)
   }
   throw new Error('Timed out')
 }
@@ -103,7 +104,7 @@ const retry = async <T>(attempt: () => Promise<T>, timeoutMs = 20_000): Promise<
       return await attempt()
     } catch (error) {
       if (Date.now() > deadline) throw error
-      await Bun.sleep(200)
+      await sleep(200)
     }
   }
 }
@@ -126,7 +127,7 @@ afterAll(() => {
   stops.forEach((stop) => stop())
   peers.stop()
   admin.stop()
-  relay.stop(true)
+  relay.stop()
 })
 
 test('adopt a node, run a thread on it, then on a child it spawns', async () => {
@@ -184,13 +185,13 @@ test('links: a child asks for one, a rotation keeps everyone current', async () 
   const outsider = generateKeypair()
   await admin.publish({ type: 'node', subject: outsider.pubkey, name: 'db', capabilities: [], tags: [] })
   await waitFor(() => admin.view.nodes.has(outsider.pubkey))
-  await Bun.sleep(300)
+  await sleep(300)
   expect(await callLocal(join(childRunDirs[0]!, 'meshd.sock'), 'request-link', ['db'])).toContain('approve')
   await waitFor(() => admin.view.linkRequests.some(({ record }) => record.from === child!.node && record.to === outsider.pubkey))
 
   // Revoke the outsider and rotate: the orchestrator reads records sealed with the new key
   await admin.publish({ type: 'revocation', subject: outsider.pubkey, at: Math.floor(Date.now() / 1000) })
-  await Bun.sleep(100)
+  await sleep(100)
   await admin.rotate()
   await admin.publish({ type: 'delegation', subject: orchestrator!, role: 'spawner', scope: { paths: ['/*'] } })
   const hello = await retry(async () => {

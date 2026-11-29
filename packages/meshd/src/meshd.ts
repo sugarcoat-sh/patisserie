@@ -21,6 +21,7 @@ import { loadNodeKey, loadSshKey } from './identity'
 import { Links } from './links'
 import { Logins } from './logins'
 import { serveLocal } from './local'
+import { nodeCommand, which } from './platform'
 import { Spawner, type ContainerRuntime } from './spawn'
 import { SshBridge } from './ssh'
 import { Checkpoints } from './threads/checkpoints'
@@ -32,6 +33,8 @@ export type MeshdOptions = {
   runtime?: ContainerRuntime
   /** Defaults to Claude, Codex and pi */
   harnesses?: HarnessAdapter[]
+  /** Told when the node joins (or leaves) the mesh */
+  onadopted?: (adopted: boolean) => void
 }
 
 /** The harnesses a node offers when not told otherwise. Codex and pi install on first use if they aren't on the PATH */
@@ -41,7 +44,15 @@ const defaultHarnesses = (config: MeshdConfig): HarnessAdapter[] => {
 }
 
 /** Start the node runtime. Everything is composed here; the modules only know what they're handed */
-export async function startMeshd(config: MeshdConfig, { runtime, harnesses = defaultHarnesses(config) }: MeshdOptions = {}): Promise<{ stop: () => void }> {
+/** A running node */
+export type Meshd = {
+  pubkey: Pubkey
+  /** Is it part of the mesh yet? Changes reported through `MeshdOptions.onadopted` */
+  readonly adopted: boolean
+  stop: () => void
+}
+
+export async function startMeshd(config: MeshdConfig, { runtime, harnesses = defaultHarnesses(config), onadopted }: MeshdOptions = {}): Promise<Meshd> {
   await mkdir(config.stateDir, { recursive: true, mode: 0o700 })
   await mkdir(config.runDir, { recursive: true, mode: 0o700 })
 
@@ -80,7 +91,7 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
       return links.request(target, reason.join(' '))
     },
   })
-  const cli = Bun.which('meshd') ? 'meshd' : `${process.execPath} ${process.argv[1]}`
+  const cli = which('meshd') ? 'meshd' : nodeCommand(process.argv[1]!).join(' ')
   const context = () => ssh
     ? [ssh.context(), `To reach another node over ssh, run \`${cli} request-link <node name> "<why>"\`; once linked, its host is \`<node name>.mesh\`.`].filter(Boolean).join('\n')
     : ''
@@ -136,6 +147,7 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
     if (adopted !== view.nodes.has(me.pubkey)) {
       adopted = !adopted
       console.log(adopted ? 'Adopted: this node is part of the mesh.' : 'No longer part of the mesh.')
+      onadopted?.(adopted)
     }
   }
 
@@ -163,6 +175,8 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
   ].join('\n'))
 
   return {
+    pubkey: me.pubkey,
+    get adopted() { return adopted },
     stop: () => {
       clearInterval(advertising)
       peers.stop()

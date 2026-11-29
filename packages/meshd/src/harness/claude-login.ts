@@ -1,13 +1,15 @@
+import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { sleep } from '../platform'
 import type { LoginFlow } from './harness'
 
 /*
  * Signing Claude Code in from the app. `claude setup-token` prints a claude.ai sign-in link, takes
  * the code that page shows, and prints a long-lived token. It only talks to a terminal, so it runs
- * in a PTY. The token ends up in the vault, so every node and container gets it the usual way.
+ * in a PTY, which the system's `script` command provides. The token ends up in the vault, so every node and container gets it the usual way.
  */
 
 const URL_TIMEOUT_MS = 30_000
@@ -27,28 +29,35 @@ export async function startClaudeLogin(executable: string): Promise<LoginFlow> {
   const home = mkdtempSync(join(tmpdir(), 'claude-login-'))
   let output = ''
   let waiter: (() => void) | null = null
-  const terminal = new Bun.Terminal({
-    cols: 500,
-    rows: 50,
-    data: (_terminal, data) => {
-      output += new TextDecoder().decode(data)
-      waiter?.()
-    },
-  })
-  const process = Bun.spawn([executable, 'setup-token'], {
-    terminal,
+  const [program, ...args] = inTerminal(executable, ['setup-token']) as [string, ...string[]]
+  const process = spawn(program, args, {
+    stdio: ['pipe', 'pipe', 'pipe'],
     // BROWSER=true: there is no browser here to open, so it just prints the link
     env: { ...globalThis.process.env, HOME: home, BROWSER: 'true', CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_API_KEY: '' },
   })
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.setEncoding('utf8').on('data', (chunk: string) => {
+      output += chunk
+      waiter?.()
+    })
+  }
   let exited = false
-  void process.exited.then(() => {
+  const exit = () => {
     exited = true
     waiter?.()
+  }
+  process.on('close', exit)
+  process.on('error', (error) => {
+    output += `\n${error.message}`
+    exit()
   })
+  const type = (text: string) => {
+    if (process.stdin.writable) process.stdin.write(text)
+  }
 
   const cleanUp = () => {
+    process.stdin.destroy()
     process.kill()
-    terminal.close()
     rmSync(home, { recursive: true, force: true })
   }
 
@@ -83,9 +92,9 @@ export async function startClaudeLogin(executable: string): Promise<LoginFlow> {
           cleanUp()
           throw new Error('Paste the code claude.ai shows you.')
         }
-        terminal.write(code.trim())
-        await Bun.sleep(SUBMIT_DELAY_MS)
-        terminal.write('\r')
+        type(code.trim())
+        await sleep(SUBMIT_DELAY_MS)
+        type('\r')
         try {
           const result = await waitFor(() => {
             const said = clean(output.slice(shown))
@@ -112,3 +121,15 @@ const clean = (text: string) => text.replace(/\x1b\[(\d*)C/g, (_, n: string) => 
 function lastWords(output: string): string {
   return clean(output).split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? ''
 }
+
+/**
+ * A command line that runs a program in a pseudo-terminal: `script`, with no transcript. Wide, so
+ * the link isn't wrapped. macOS has BSD `script`; Linux has util-linux's (or BusyBox's, on Alpine)
+ */
+function inTerminal(program: string, args: string[]): string[] {
+  const shell = ['/bin/sh', '-c', 'stty cols 500 rows 50 2>/dev/null; exec "$@"', 'sh', program, ...args]
+  if (globalThis.process.platform === 'darwin') return ['script', '-q', '/dev/null', ...shell]
+  return ['script', '-q', '-c', shell.map(quote).join(' '), '/dev/null']
+}
+
+const quote = (word: string) => `'${word.replace(/'/g, `'\\''`)}'`

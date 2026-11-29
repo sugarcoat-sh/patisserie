@@ -7,14 +7,18 @@
     ".": "./src/index.ts"
   },
   "bin": {
-    "meshd": "./src/main.ts"
+    "meshd": "./dist/meshd.mjs"
   },
-  "files": ["src"],
+  "files": [
+    "src",
+    "dist"
+  ],
   "scripts": {
-    "start": "bun src/main.ts",
+    "start": "tsx src/main.ts",
+    "build": "node tools/build.mjs",
     "typecheck": "tsc",
-    "test": "bun test",
-    "codex-types": "bun tools/codex-types.ts"
+    "test": "vitest run",
+    "codex-types": "tsx tools/codex-types.ts"
   },
   "dependencies": {
     "@agint/core": "file:../core",
@@ -23,7 +27,13 @@
   },
   "devDependencies": {
     "@mariozechner/pi-coding-agent": "^0.73.1",
-    "@types/bun": "^1.3.3",
-    "typescript": "~6.0.2"
+    "@types/node": "^24.19.4",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.2",
+    "vitest": "^3.2.7"
+  },
+  "engines": {
+    "node": ">=22.13"
   }
 }

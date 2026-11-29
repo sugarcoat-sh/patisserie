@@ -88,6 +88,9 @@ const POLICIES: Record<ApprovalPolicy, { approvalPolicy: AskForApproval; sandbox
 const PACKAGE = '@openai/codex'
 const MODELS_TTL_MS = 5 * 60_000
 
+/** Where Codex keeps its sign-in: $CODEX_HOME, as Codex itself reads it, or ~/.codex */
+export const codexHome = () => process.env.CODEX_HOME || join(homedir(), '.codex')
+
 export class CodexHarness implements HarnessAdapter {
   public readonly id = 'codex'
   public readonly supports = { steer: true, approvals: true, resume: true }
@@ -100,14 +103,14 @@ export class CodexHarness implements HarnessAdapter {
   }
 
   public async probe(env: Record<string, string>): Promise<HarnessInfo> {
-    const authed = Boolean(env.OPENAI_API_KEY || env.CODEX_API_KEY) || existsSync(join(homedir(), '.codex', 'auth.json'))
+    const authed = Boolean(env.OPENAI_API_KEY || env.CODEX_API_KEY) || existsSync(join(codexHome(), 'auth.json'))
     const installed = this.installer.has('codex')
     // Not installed yet: start installing now, so it's ready by the time someone picks it
     if (!installed) void this.installer.command('codex', PACKAGE).catch((error) => console.warn(`Couldn’t install Codex: ${error.message}`))
     return { id: 'codex', installed, authed, models: installed && authed ? await this.listModels(env) : [], supports: this.supports }
   }
 
-  /** With a ChatGPT account, by device code; the sign-in stays in this node's ~/.codex */
+  /** With a ChatGPT account, by device code; the sign-in stays in this node's Codex home */
   public async login(): Promise<LoginFlow> {
     return startCodexLogin(await this.installer.command('codex', PACKAGE))
   }

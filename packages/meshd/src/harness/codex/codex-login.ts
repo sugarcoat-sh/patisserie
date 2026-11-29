@@ -1,10 +1,12 @@
+import { spawn } from 'node:child_process'
+
 import type { LoginFlow } from '../harness'
 
 /*
  * Signing Codex in from the app, with a ChatGPT account. `codex login --device-auth` prints a link
  * and a one-time code, then waits while the user types that code in at the link, and saves the
- * sign-in to ~/.codex itself. So it stays on this node (and the containers that share its ~/.codex)
- * rather than going in the vault: Codex refreshes it in place, which copies elsewhere would undo.
+ * sign-in to its home ($CODEX_HOME, or ~/.codex) itself. So it stays on this node (and the
+ * containers that share that folder) rather than going in the vault: Codex refreshes it in place, which copies elsewhere would undo.
  */
 
 const PROMPT_TIMEOUT_MS = 30_000
@@ -16,23 +18,26 @@ const USER_CODE = /one-time code[^\n]*\n\s*([A-Z0-9]{3,}(?:-[A-Z0-9]{3,})+)/
 const COLOURS = /\x1b\[[0-9;]*m/g
 
 export async function startCodexLogin(command: string[]): Promise<LoginFlow> {
-  const process = Bun.spawn([...command, 'login', '--device-auth'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+  const [program, ...args] = command as [string, ...string[]]
+  const process = spawn(program, [...args, 'login', '--device-auth'], { stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   let waiter: (() => void) | null = null
-  const read = async (stream: ReadableStream<Uint8Array>) => {
-    const decoder = new TextDecoder()
-    for await (const chunk of stream) {
-      output += decoder.decode(chunk).replace(COLOURS, '')
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.setEncoding('utf8').on('data', (chunk: string) => {
+      output += chunk.replace(COLOURS, '')
       waiter?.()
-    }
+    })
   }
-  void read(process.stdout)
-  void read(process.stderr)
 
   let exitCode: number | null = null
-  void process.exited.then((code) => {
-    exitCode = code
+  const exit = (code: number) => {
+    exitCode ??= code
     waiter?.()
+  }
+  process.on('close', (code) => exit(code ?? 1))
+  process.on('error', (error) => {
+    output += `\n${error.message}`
+    exit(1)
   })
 
   const waitFor = <T>(match: () => T | undefined, timeoutMs: number, what: string): Promise<T> => new Promise((resolve, reject) => {

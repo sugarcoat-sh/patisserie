@@ -113,8 +113,8 @@ export class SshBridge {
     const socketPath = this.path(`peers/${alias}.sock`)
     await rm(socketPath, { force: true })
     const server = createServer((socket) => {
-      // Listen straight away and hold what arrives while the channel opens. Not pause(): Bun drops
-      // data that arrives on a paused socket with no listener, and ssh's greeting comes first thing
+      // Listen straight away and hold what arrives while the channel opens: ssh's greeting comes
+      // first thing, and must not be lost (some runtimes drop data on a paused socket)
       const early: Buffer[] = []
       const hold = (chunk: Buffer) => early.push(chunk)
       socket.on('data', hold)

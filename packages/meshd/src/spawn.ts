@@ -11,17 +11,27 @@ import { generateSshKey } from './identity'
 export type ChildSpec = {
   node: Pubkey
   threadId: string
-  /** A folder on the host, mounted as the child's /workspace */
+  /** A folder on the host: mounted as the child's /workspace, or (unisolated) where it works */
   folder: string
   image?: string
   env: Record<string, string>
 }
 
-/** Starts and stops containers. A strategy behind an interface, so Docker today and a warm pool later */
+/**
+ * Starts and stops a thread's child node: a container (Docker, Apple's containers) or a plain
+ * process. A strategy behind an interface, so a warm pool later
+ */
 export interface ContainerRuntime {
   run(child: ChildSpec): Promise<void>
+  /** Stop a child for good and remove it */
   stop(node: Pubkey): Promise<void>
   list(): Promise<SpawnedChild[]>
+  /** Where the child sees its folder. Containers mount it at /workspace (the default) */
+  workspaceFor?(folder: string): string
+  /** Stop every child but keep it, to start again with `resumeAll` (the desktop app, on quit) */
+  suspendAll?(): Promise<void>
+  /** Start the children that aren't running */
+  resumeAll?(): Promise<void>
 }
 
 export type SpawnerDeps = {
@@ -92,7 +102,7 @@ export class Spawner {
         MESHD_PARENT: me.pubkey,
         MESHD_NODE_KEY: toHex(child.secret),
         MESHD_MESH_KEY: mesh.meshKeys.map(toHex).join(','),
-        MESHD_BOOT_THREAD: JSON.stringify({ ...request, cwd: '/workspace' }),
+        MESHD_BOOT_THREAD: JSON.stringify({ ...request, cwd: runtime.workspaceFor?.(request.cwd) ?? '/workspace' }),
         ...(sshKey ? { MESHD_SSH: '1', MESHD_SSH_KEY: sshKey.privateKey } : { MESHD_SSH: '0' }),
       },
     })

@@ -1,4 +1,5 @@
-export { startMeshd, type MeshdOptions } from './meshd'
+export { startMeshd, type Meshd, type MeshdOptions } from './meshd'
 export { configFromEnv, type MeshdConfig } from './config'
 export type { ChildSpec, ContainerRuntime } from './spawn'
 export type { HarnessAdapter, HarnessEvent, HarnessSession, StartOptions } from './harness/harness'
+export { nodeCommand, quietExperimentalWarnings, sleep, which } from './platform'
