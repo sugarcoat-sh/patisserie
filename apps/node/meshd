@@ -1,4 +1,0 @@
-#!/bin/sh
-# meshd ships as a folder rather than one binary: it needs native pieces (WebRTC, the Claude CLI)
-# that can't be compiled into a single file. This runs it with the Bun binary that ships beside it.
-exec /opt/meshd/bin/bun /opt/meshd/app/meshd/src/main.ts "$@"

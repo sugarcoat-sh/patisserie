@@ -1,15 +1,19 @@
 # node
 
-The image a spawned thread runs in, and nothing else: there is no code here, only `Dockerfile` and the `meshd` launcher. The image is built from `../core` and `../meshd`, which come in as named build contexts:
+The image a spawned thread runs in, and nothing else: there is no code here, only the `Dockerfile`. The image is built from meshd's bundle (`npm run build` in meshd makes `meshd/dist`), with meshd's folder as the build context:
 
 ```sh
-docker build --build-context core=../core --build-context meshd=../meshd --target node -t agint/node .
+(cd ../meshd && npm run build)
+docker build -f Dockerfile -t agint/node ../meshd
 ```
 
-| Target   | What it is                                                                 |
-| -------- | -------------------------------------------------------------------------- |
-| `bundle` | `/opt/meshd` alone (Bun, meshd and its dependencies), to copy into any glibc-based image |
-| `node`   | meshd with sshd, socat and git on Node 22: what the orchestrator starts    |
-| `full`   | `node` with the Claude Code, Codex and pi CLIs preinstalled                |
+The context needs nothing but `dist/`, so the same Dockerfile builds with Apple's `container build` too; the desktop app ships such a folder and builds the image on the user's machine the first time a server needs it.
 
-To run threads in your own image, copy `/opt/meshd` from the `bundle` target into it and use `/opt/meshd/bin/meshd run --` as the entrypoint.
+| Target   | What it is                                                                  |
+| -------- | --------------------------------------------------------------------------- |
+| `node`   | (the default) meshd with sshd, socat and git on Node 22, Debian: what an orchestrator starts |
+| `alpine` | the same on `node:22-alpine`                                                |
+
+Harness CLIs aren't preinstalled: Codex and pi install on first use into `MESHD_HARNESS_DIR` (a volume the containers share), and the Claude CLI comes with meshd's dependencies.
+
+To run threads in your own image, copy `/opt/meshd/app` (the bundle and its `node_modules`) into an image with Node 22.13+, and use `node /opt/meshd/app/meshd.mjs run --` as the entrypoint.
