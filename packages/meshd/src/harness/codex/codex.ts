@@ -1,0 +1,382 @@
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+import type { ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@agint/core'
+
+import { AsyncQueue } from '../../async-queue'
+import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from '../harness'
+import type { Installer } from '../installer'
+import { JsonlProcess } from '../jsonl-process'
+import { startCodexLogin } from './codex-login'
+import type { InitializeParams } from './protocol/InitializeParams'
+import type { InitializeResponse } from './protocol/InitializeResponse'
+import type { AgentMessageDeltaNotification } from './protocol/v2/AgentMessageDeltaNotification'
+import type { AskForApproval } from './protocol/v2/AskForApproval'
+import type { CommandExecutionOutputDeltaNotification } from './protocol/v2/CommandExecutionOutputDeltaNotification'
+import type { CommandExecutionRequestApprovalParams } from './protocol/v2/CommandExecutionRequestApprovalParams'
+import type { CommandExecutionRequestApprovalResponse } from './protocol/v2/CommandExecutionRequestApprovalResponse'
+import type { FileChangeRequestApprovalParams } from './protocol/v2/FileChangeRequestApprovalParams'
+import type { FileChangeRequestApprovalResponse } from './protocol/v2/FileChangeRequestApprovalResponse'
+import type { ItemCompletedNotification } from './protocol/v2/ItemCompletedNotification'
+import type { ItemStartedNotification } from './protocol/v2/ItemStartedNotification'
+import type { ModelListParams } from './protocol/v2/ModelListParams'
+import type { ModelListResponse } from './protocol/v2/ModelListResponse'
+import type { ReasoningSummaryTextDeltaNotification } from './protocol/v2/ReasoningSummaryTextDeltaNotification'
+import type { ReasoningTextDeltaNotification } from './protocol/v2/ReasoningTextDeltaNotification'
+import type { SandboxMode } from './protocol/v2/SandboxMode'
+import type { ThreadItem } from './protocol/v2/ThreadItem'
+import type { ThreadNameUpdatedNotification } from './protocol/v2/ThreadNameUpdatedNotification'
+import type { ThreadResumeParams } from './protocol/v2/ThreadResumeParams'
+import type { ThreadResumeResponse } from './protocol/v2/ThreadResumeResponse'
+import type { ThreadStartParams } from './protocol/v2/ThreadStartParams'
+import type { ThreadStartResponse } from './protocol/v2/ThreadStartResponse'
+import type { ThreadTokenUsageUpdatedNotification } from './protocol/v2/ThreadTokenUsageUpdatedNotification'
+import type { TurnCompletedNotification } from './protocol/v2/TurnCompletedNotification'
+import type { TurnInterruptParams } from './protocol/v2/TurnInterruptParams'
+import type { TurnPlanUpdatedNotification } from './protocol/v2/TurnPlanUpdatedNotification'
+import type { TurnStartedNotification } from './protocol/v2/TurnStartedNotification'
+import type { TurnStartParams } from './protocol/v2/TurnStartParams'
+import type { TurnStartResponse } from './protocol/v2/TurnStartResponse'
+import type { TurnSteerParams } from './protocol/v2/TurnSteerParams'
+import type { UserInput as CodexInput } from './protocol/v2/UserInput'
+
+/*
+ * Codex, driven through `codex app-server`: JSON-RPC over stdio. The protocol types are generated
+ * (tools/codex-types.ts); the maps below only say which of them each method uses.
+ */
+
+type Requests = {
+  initialize: [InitializeParams, InitializeResponse]
+  'thread/start': [ThreadStartParams, ThreadStartResponse]
+  'thread/resume': [ThreadResumeParams, ThreadResumeResponse]
+  'turn/start': [TurnStartParams, TurnStartResponse]
+  'turn/steer': [TurnSteerParams, unknown]
+  'turn/interrupt': [TurnInterruptParams, unknown]
+  'model/list': [ModelListParams, ModelListResponse]
+}
+
+type Notifications = {
+  'turn/started': TurnStartedNotification
+  'turn/completed': TurnCompletedNotification
+  'turn/plan/updated': TurnPlanUpdatedNotification
+  'item/started': ItemStartedNotification
+  'item/completed': ItemCompletedNotification
+  'item/agentMessage/delta': AgentMessageDeltaNotification
+  'item/reasoning/textDelta': ReasoningTextDeltaNotification
+  'item/reasoning/summaryTextDelta': ReasoningSummaryTextDeltaNotification
+  'item/commandExecution/outputDelta': CommandExecutionOutputDeltaNotification
+  'thread/tokenUsage/updated': ThreadTokenUsageUpdatedNotification
+  'thread/name/updated': ThreadNameUpdatedNotification
+}
+
+type ServerRequests = {
+  'item/commandExecution/requestApproval': [CommandExecutionRequestApprovalParams, CommandExecutionRequestApprovalResponse]
+  'item/fileChange/requestApproval': [FileChangeRequestApprovalParams, FileChangeRequestApprovalResponse]
+}
+
+type Notification = { [M in keyof Notifications]: { method: M; params: Notifications[M] } }[keyof Notifications]
+type ServerRequest = { [M in keyof ServerRequests]: { id: number | string; method: M; params: ServerRequests[M][0] } }[keyof ServerRequests]
+
+/** The container is the sandbox, so `auto` lets Codex do anything; the others keep its own sandbox on */
+const POLICIES: Record<ApprovalPolicy, { approvalPolicy: AskForApproval; sandbox: SandboxMode }> = {
+  auto: { approvalPolicy: 'never', sandbox: 'danger-full-access' },
+  risky: { approvalPolicy: 'on-request', sandbox: 'workspace-write' },
+  ask: { approvalPolicy: 'untrusted', sandbox: 'workspace-write' },
+}
+
+const PACKAGE = '@openai/codex'
+const MODELS_TTL_MS = 5 * 60_000
+
+export class CodexHarness implements HarnessAdapter {
+  public readonly id = 'codex'
+  public readonly supports = { steer: true, approvals: true, resume: true }
+
+  private readonly installer: Installer
+  private models: { at: number; list: ModelInfo[] } | null = null
+
+  public constructor(installer: Installer) {
+    this.installer = installer
+  }
+
+  public async probe(env: Record<string, string>): Promise<HarnessInfo> {
+    const authed = Boolean(env.OPENAI_API_KEY || env.CODEX_API_KEY) || existsSync(join(homedir(), '.codex', 'auth.json'))
+    const installed = this.installer.has('codex')
+    // Not installed yet: start installing now, so it's ready by the time someone picks it
+    if (!installed) void this.installer.command('codex', PACKAGE).catch((error) => console.warn(`Couldn’t install Codex: ${error.message}`))
+    return { id: 'codex', installed, authed, models: installed && authed ? await this.listModels(env) : [], supports: this.supports }
+  }
+
+  /** With a ChatGPT account, by device code; the sign-in stays in this node's ~/.codex */
+  public async login(): Promise<LoginFlow> {
+    return startCodexLogin(await this.installer.command('codex', PACKAGE))
+  }
+
+  public start(options: StartOptions): HarnessSession {
+    return new CodexSession(this.installer.command('codex', PACKAGE), options)
+  }
+
+  private async listModels(env: Record<string, string>): Promise<ModelInfo[]> {
+    if (this.models && Date.now() - this.models.at < MODELS_TTL_MS) return this.models.list
+    const server = await AppServer.start(await this.installer.command('codex', PACKAGE), { cwd: homedir(), env: { ...process.env, ...env } })
+    try {
+      const { data } = await server.request('model/list', {})
+      const list = data.filter((model) => !model.hidden).map((model): ModelInfo => ({
+        id: model.id,
+        label: model.displayName,
+        efforts: model.supportedReasoningEfforts.map(({ reasoningEffort, description }) => ({
+          id: reasoningEffort,
+          label: reasoningEffort[0]!.toUpperCase() + reasoningEffort.slice(1),
+          description,
+        })),
+        defaultEffort: model.defaultReasoningEffort,
+      }))
+      this.models = { at: Date.now(), list }
+      return list
+    } catch {
+      return []
+    } finally {
+      server.close()
+    }
+  }
+}
+
+/** One app-server process: requests out, notifications and requests back */
+class AppServer {
+  public onnotification: (notification: Notification) => void = () => {}
+  public onrequest: (request: ServerRequest) => void = () => {}
+  public readonly exited: Promise<string>
+
+  private readonly process: JsonlProcess
+  private nextId = 1
+  private readonly pending = new Map<number, { resolve: (result: any) => void; reject: (error: Error) => void }>()
+
+  private constructor(process: JsonlProcess) {
+    this.process = process
+    this.exited = process.exited
+    process.onmessage = (message) => this.receive(message as Record<string, any>)
+    void process.exited.then((stderr) => {
+      for (const { reject } of this.pending.values()) reject(new Error(stderr || 'codex app-server exited'))
+    })
+  }
+
+  static async start(argv: string[], options: { cwd: string; env: Record<string, string | undefined> }): Promise<AppServer> {
+    const server = new AppServer(new JsonlProcess([...argv, 'app-server'], options))
+    await server.request('initialize', { clientInfo: { name: 'meshd', title: 'meshd', version: '0.1.0' }, capabilities: null })
+    server.process.send({ method: 'initialized' })
+    return server
+  }
+
+  public request<M extends keyof Requests>(method: M, params: Requests[M][0]): Promise<Requests[M][1]> {
+    const id = this.nextId++
+    this.process.send({ method, id, params })
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }))
+  }
+
+  public respond<M extends keyof ServerRequests>(request: Extract<ServerRequest, { method: M }>, result: ServerRequests[M][1]): void {
+    this.process.send({ id: request.id, result })
+  }
+
+  public close(): void {
+    this.process.kill()
+  }
+
+  private receive(message: Record<string, any>): void {
+    const isResponse = 'id' in message && !('method' in message)
+    if (isResponse) {
+      const pending = this.pending.get(message.id)
+      this.pending.delete(message.id)
+      if (message.error) pending?.reject(new Error(message.error.message ?? 'Codex refused the request'))
+      else pending?.resolve(message.result)
+    } else if ('id' in message) {
+      if (message.method in REQUEST_METHODS) this.onrequest(message as ServerRequest)
+      // Anything else Codex asks (user input, MCP elicitation) has no answer here
+      else this.process.send({ id: message.id, error: { code: -32601, message: `meshd doesn't handle ${message.method}` } })
+    } else if (message.method) {
+      this.onnotification(message as Notification)
+    }
+  }
+}
+
+const REQUEST_METHODS: Record<keyof ServerRequests, true> = {
+  'item/commandExecution/requestApproval': true,
+  'item/fileChange/requestApproval': true,
+}
+
+class CodexSession implements HarnessSession {
+  public readonly events = new AsyncQueue<HarnessEvent>()
+  public resumeToken: string | undefined
+
+  private readonly ready: Promise<{ server: AppServer; threadId: string }>
+  private readonly options: StartOptions
+  private activeTurn: string | null = null
+  private usage: Usage | undefined
+  private plan: Item | null = null
+  private readonly approvals = new Map<string, (decision: Decision) => void>()
+
+  public constructor(command: Promise<string[]>, options: StartOptions) {
+    this.options = options
+    this.resumeToken = options.resume
+    this.ready = this.connect(command)
+    this.ready.catch((error: Error) => {
+      this.events.push({ type: 'turn.ended', status: 'failed', error: `Couldn’t start Codex: ${error.message}` })
+      this.events.end()
+    })
+  }
+
+  public send(input: UserInput[]): void {
+    void this.ready.then(async ({ server, threadId }) => {
+      const codexInput = input.map(toCodexInput)
+      if (this.activeTurn) await server.request('turn/steer', { threadId, input: codexInput, expectedTurnId: this.activeTurn })
+      else this.activeTurn = (await server.request('turn/start', { threadId, input: codexInput, model: this.options.model, effort: this.options.effort })).turn.id
+    }).catch((error: Error) => this.events.push({ type: 'turn.ended', status: 'failed', error: error.message }))
+  }
+
+  public async interrupt(): Promise<void> {
+    const { server, threadId } = await this.ready
+    if (this.activeTurn) await server.request('turn/interrupt', { threadId, turnId: this.activeTurn })
+  }
+
+  public respond(approvalId: string, decision: Decision): void {
+    this.approvals.get(approvalId)?.(decision)
+    this.approvals.delete(approvalId)
+  }
+
+  public close(): void {
+    void this.ready.then(({ server }) => server.close(), () => {})
+  }
+
+  private async connect(command: Promise<string[]>): Promise<{ server: AppServer; threadId: string }> {
+    const { cwd, model, resume, approval, env, context } = this.options
+    const server = await AppServer.start(await command, { cwd, env: { ...process.env, ...env } })
+    server.onnotification = (notification) => this.receive(notification)
+    server.onrequest = (request) => this.ask(server, request)
+    void server.exited.then(() => this.events.end())
+
+    const settings = { cwd, model, ...POLICIES[approval], developerInstructions: context || null }
+    const { thread } = resume
+      ? await server.request('thread/resume', { threadId: resume, ...settings, excludeTurns: true })
+      : await server.request('thread/start', settings)
+    this.resumeToken = thread.id
+    return { server, threadId: thread.id }
+  }
+
+  private receive(notification: Notification): void {
+    switch (notification.method) {
+      case 'turn/started':
+        this.activeTurn = notification.params.turn.id
+        this.usage = undefined
+        return this.events.push({ type: 'thread.activity', activity: 'requesting' })
+      case 'turn/completed': {
+        const { turn } = notification.params
+        this.activeTurn = null
+        if (this.plan) this.events.push({ type: 'item.completed', item: { ...this.plan, status: 'completed' } })
+        this.plan = null
+        const status = turn.status === 'inProgress' ? 'completed' : turn.status
+        return this.events.push({ type: 'turn.ended', status, usage: this.usage, error: turn.error?.message })
+      }
+      case 'turn/plan/updated':
+        return this.updatePlan(notification.params)
+      case 'item/started': {
+        const item = toItem(notification.params.item)
+        if (!item) return
+        const working = item.kind === 'command' || item.kind === 'tool_call' ? 'running_tool' : 'thinking'
+        if (item.kind !== 'user_message') this.events.push({ type: 'thread.activity', activity: working })
+        return this.events.push({ type: 'item.started', item })
+      }
+      case 'item/completed': {
+        const item = toItem(notification.params.item)
+        if (item) this.events.push({ type: 'item.completed', item })
+        return
+      }
+      case 'item/agentMessage/delta':
+      case 'item/reasoning/textDelta':
+      case 'item/reasoning/summaryTextDelta':
+        return this.events.push({ type: 'item.delta', itemId: notification.params.itemId, field: 'text', chunk: notification.params.delta })
+      case 'item/commandExecution/outputDelta':
+        return this.events.push({ type: 'item.delta', itemId: notification.params.itemId, field: 'output', chunk: notification.params.delta })
+      case 'thread/name/updated': {
+        const { threadName } = notification.params
+        if (threadName) this.events.push({ type: 'title', title: threadName })
+        return
+      }
+      case 'thread/tokenUsage/updated': {
+        const { last } = notification.params.tokenUsage
+        this.usage = { inputTokens: last.inputTokens, outputTokens: last.outputTokens }
+      }
+    }
+  }
+
+  /** Plans arrive as whole updates; they show as one plan item per turn, finished when the turn is */
+  private updatePlan({ turnId, plan }: TurnPlanUpdatedNotification): void {
+    const steps = plan.map(({ step, status }) => ({ text: step, status: status === 'completed' ? 'done' as const : status === 'inProgress' ? 'in_progress' as const : 'pending' as const }))
+    const first = !this.plan
+    this.plan = { id: `${turnId}:plan`, status: 'in_progress', kind: 'plan', steps }
+    if (first) this.events.push({ type: 'item.started', item: this.plan })
+  }
+
+  /** Codex asks before a command or edit its approval policy doesn't cover; the user answers through `respond` */
+  private ask(server: AppServer, request: ServerRequest): void {
+    const approvalId = crypto.randomUUID()
+    const { itemId } = request.params
+    if (request.method === 'item/commandExecution/requestApproval') {
+      const { command, cwd, reason } = request.params
+      this.approvals.set(approvalId, (decision) => server.respond(request, { decision: decision === 'allow' ? 'accept' : 'decline' }))
+      this.events.push({ type: 'approval.requested', approvalId, itemId, request: { tool: 'command', input: { command, cwd, reason } } })
+    } else {
+      const { reason } = request.params
+      this.approvals.set(approvalId, (decision) => server.respond(request, { decision: decision === 'allow' ? 'accept' : 'decline' }))
+      this.events.push({ type: 'approval.requested', approvalId, itemId, request: { tool: 'file_change', input: { reason } } })
+    }
+  }
+}
+
+/** Codex's items, mapped onto the normalized kinds. Its own user messages are skipped: meshd records the input itself */
+function toItem(item: ThreadItem): Item | null {
+  const base = { id: item.id, raw: item }
+  const done = (status: string) => status === 'inProgress' ? 'in_progress' as const : status === 'completed' ? 'completed' as const : 'failed' as const
+  switch (item.type) {
+    case 'userMessage':
+    case 'hookPrompt':
+      return null
+    case 'agentMessage':
+      return { ...base, status: item.completedAtMs ? 'completed' : 'in_progress', kind: 'assistant_message', text: item.text }
+    case 'reasoning':
+      return {
+        ...base, status: item.completedAtMs ? 'completed' : 'in_progress', kind: 'reasoning',
+        text: item.content.join('\n') || undefined, summary: item.summary.join('\n') || undefined,
+      }
+    case 'commandExecution':
+      return {
+        ...base, status: done(item.status), kind: 'command', command: item.command, cwd: item.cwd,
+        output: item.aggregatedOutput ?? undefined, exitCode: item.exitCode ?? undefined,
+      }
+    case 'fileChange':
+      return {
+        ...base, status: done(item.status), kind: 'file_change',
+        changes: item.changes.map(({ path, kind, diff }) => ({ path, diff, op: kind.type === 'update' ? 'modify' as const : kind.type })),
+      }
+    case 'mcpToolCall':
+      return {
+        ...base, status: done(item.status), kind: 'tool_call', name: item.tool, server: item.server, input: item.arguments,
+        output: item.error?.message ?? item.result?.content, isError: Boolean(item.error),
+      }
+    case 'dynamicToolCall':
+      return { ...base, status: done(item.status), kind: 'tool_call', name: item.tool, input: item.arguments, output: item.contentItems ?? undefined, isError: item.success === false }
+    case 'webSearch':
+      return { ...base, status: item.completedAtMs ? 'completed' : 'in_progress', kind: 'web_search', query: item.query, results: item.results ?? undefined }
+    case 'collabAgentToolCall':
+      return { ...base, status: 'completed', kind: 'subagent', description: item.prompt ?? item.tool }
+    case 'contextCompaction':
+      return { ...base, status: 'completed', kind: 'notice', level: 'info', text: 'Compacted the conversation to free up context.' }
+    default:
+      // Unknown to us, but still shown, generically
+      return { ...base, status: item.completedAtMs ? 'completed' : 'in_progress', kind: 'tool_call', name: item.type, input: item }
+  }
+}
+
+function toCodexInput(input: UserInput): CodexInput {
+  return input.type === 'text'
+    ? { type: 'text', text: input.text, text_elements: [] }
+    : { type: 'image', url: `data:${input.mimeType};base64,${input.data}` }
+}

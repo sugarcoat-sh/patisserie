@@ -1,0 +1,320 @@
+import {
+  RpcError, summarize,
+  type Channel, type Decision, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
+  type SendResult, type StreamMessage, type Subscribe, type ThreadEvent, type ThreadMeta, type UserInput,
+} from '@agint/core'
+
+import type { Credentials } from '../credentials'
+import type { HarnessAdapter, HarnessEvent, HarnessSession } from '../harness/harness'
+import type { Checkpoints } from './checkpoints'
+import type { EventLog } from './event-log'
+
+export type ThreadsDeps = {
+  log: EventLog
+  checkpoints: Checkpoints
+  harnesses: HarnessAdapter[]
+  credentials: Credentials
+  /** This node, the host and only writer of every thread here */
+  node: Pubkey
+  /** What the agent should know about its surroundings, read whenever a harness starts */
+  context: () => string
+}
+
+type Turn = { turnId: string; input: UserInput[]; by: Pubkey }
+
+/** A thread as meshd holds it in memory */
+type Thread = {
+  meta: ThreadMeta
+  session: HarnessSession | null
+  /** The credentials the session started with; when they change, the next turn starts a fresh one */
+  sessionEnv: Record<string, string> | null
+  turn: { id: string; before?: string } | null
+  queued: Turn[]
+  /** Items still streaming, for subscribers who join partway through one */
+  inProgress: Map<string, Item>
+  subscribers: Set<Channel>
+}
+
+/**
+ * Every thread hosted on this node: runs their turns through a harness, writes their event log,
+ * and streams to subscribers. The node is each thread's only writer, so there is nothing to merge.
+ */
+export class Threads {
+  private readonly deps: ThreadsDeps
+  private readonly threads = new Map<string, Thread>()
+
+  private constructor(deps: ThreadsDeps) {
+    this.deps = deps
+  }
+
+  /** Load threads from the log. A turn cut short by a restart is recorded as failed */
+  static open(deps: ThreadsDeps): Threads {
+    const threads = new Threads(deps)
+    for (const meta of deps.log.threads()) {
+      const thread = threads.hold({ ...meta, activity: 'idle' })
+      const unfinished = deps.log.unfinishedTurn(meta.id)
+      if (unfinished) threads.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'meshd restarted during this turn' })
+    }
+    return threads
+  }
+
+  public has(threadId: string): boolean {
+    return this.threads.has(threadId)
+  }
+
+  public list(updatedSince = 0): ThreadMeta[] {
+    return [...this.threads.values()].map(({ meta }) => meta).filter((meta) => meta.updatedAt > updatedSince)
+  }
+
+  /** Create a thread and start its first turn. Creating one that exists returns it, so retries are harmless */
+  public create(request: NewThread, by: Pubkey): ThreadMeta {
+    const existing = this.threads.get(request.threadId)
+    if (existing) return existing.meta
+    this.adapter(request.harness)
+
+    const now = Date.now()
+    const thread = this.hold({
+      id: request.threadId,
+      title: titleFrom(request.input),
+      titleSource: 'prompt',
+      cwd: request.cwd,
+      harness: request.harness,
+      model: request.model,
+      effort: request.effort,
+      approval: request.approval,
+      node: this.deps.node,
+      createdAt: now,
+      updatedAt: now,
+      headSeq: 0,
+      activity: 'idle',
+      preview: '',
+      archived: false,
+    })
+    this.append(thread, { type: 'thread.created', thread: thread.meta })
+    void this.startTurn(thread, { turnId: crypto.randomUUID(), input: request.input, by })
+    return thread.meta
+  }
+
+  public update(threadId: string, changes: Pick<Partial<ThreadMeta>, 'title' | 'archived'>): ThreadMeta {
+    const thread = this.get(threadId)
+    const patch: Partial<ThreadMeta> = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined))
+    if (patch.title !== undefined) patch.titleSource = 'user'
+    this.append(thread, { type: 'thread.updated', patch })
+    if (changes.archived && !thread.turn) this.closeSession(thread)
+    return thread.meta
+  }
+
+  /**
+   * Optimistic concurrency: `steer` joins the running turn, so it fails once that turn has ended;
+   * `queue` starts the next turn, so it fails if the thread moved on since the sender last looked.
+   */
+  public send({ threadId, turnId, input, by, basedOn, mode }: Turn & { threadId: string; basedOn: number; mode: 'steer' | 'queue' }): SendResult {
+    const thread = this.get(threadId)
+    if (mode === 'steer') {
+      if (!thread.turn) return { error: 'turn_ended' }
+      // A harness that can't steer gets the input as the next turn. Never interrupt-and-resend: that loses work
+      if (this.adapter(thread.meta.harness).supports.steer) {
+        this.append(thread, userMessage(thread.turn.id, input))
+        thread.session?.send(input)
+        return { ok: true }
+      }
+    } else if (basedOn !== thread.meta.headSeq) {
+      return { error: 'stale', headSeq: thread.meta.headSeq }
+    }
+
+    const turn = { turnId, input, by }
+    if (thread.turn) thread.queued.push(turn)
+    else void this.startTurn(thread, turn)
+    return { ok: true }
+  }
+
+  public async interrupt(threadId: string): Promise<void> {
+    const thread = this.get(threadId)
+    thread.queued = []
+    await thread.session?.interrupt()
+  }
+
+  public respond(threadId: string, approvalId: string, decision: Decision, by: Pubkey): void {
+    const thread = this.get(threadId)
+    thread.session?.respond(approvalId, decision)
+    this.append(thread, { type: 'approval.resolved', approvalId, decision, by })
+  }
+
+  /** What a turn changed, or the whole thread when no turn is given */
+  public async diff(threadId: string, turnId?: string): Promise<FileChange[]> {
+    const thread = this.get(threadId)
+    const checkpoints = this.deps.log.since(threadId, 0)
+      .flatMap((event) => event.type === 'turn.completed' && event.checkpoint && (!turnId || event.turnId === turnId) ? [event.checkpoint] : [])
+    const [first, last] = [checkpoints[0], checkpoints.at(-1)]
+    if (!first || !last) return []
+    return this.deps.checkpoints.diff(thread.meta.cwd, first.before, last.after)
+  }
+
+  /** Serve an `events:<threadId>` channel: replay from the seq the subscriber sends, then stream live */
+  public subscribe(threadId: string, channel: Channel): void {
+    const thread = this.threads.get(threadId)
+    if (!thread) return channel.close()
+
+    channel.onmessage = (data) => {
+      const { sinceSeq } = JSON.parse(String(data)) as Subscribe
+      // Replay and join in one synchronous step, so no event can slip between them
+      for (const event of this.deps.log.since(threadId, sinceSeq)) void channel.send(JSON.stringify(event))
+      void channel.send(JSON.stringify({ type: 'snapshot', items: [...thread.inProgress.values()], activity: thread.meta.activity } satisfies StreamMessage))
+      thread.subscribers.add(channel)
+    }
+    void channel.closed.then(() => thread.subscribers.delete(channel))
+  }
+
+  public stop(): void {
+    for (const thread of this.threads.values()) this.closeSession(thread)
+  }
+
+  private async startTurn(thread: Thread, { turnId, input, by }: Turn): Promise<void> {
+    // Claim the turn before anything awaits, so a send that arrives meanwhile queues behind it
+    thread.turn = { id: turnId }
+    this.append(thread, { type: 'turn.started', turnId, input, basedOn: thread.meta.headSeq, by })
+    this.append(thread, userMessage(turnId, input))
+    thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
+    // New credentials (a sign-in, say) reach a harness only through a new process; it resumes the conversation
+    if (thread.sessionEnv !== this.deps.credentials.env) this.closeSession(thread)
+    // A running harness takes the prompt straight away; a new one says `requesting` once it's up
+    this.live(thread, { type: 'thread.activity', activity: thread.session ? 'requesting' : 'starting' })
+    this.session(thread).send(input)
+  }
+
+  private async endTurn(thread: Thread, { status, usage, error }: Extract<HarnessEvent, { type: 'turn.ended' }>): Promise<void> {
+    const turn = thread.turn
+    if (!turn) return
+    const after = turn.before && await this.checkpoint(thread, `${turn.id}/after`)
+    const checkpoint = turn.before && after ? { before: turn.before, after } : undefined
+    this.append(thread, { type: 'turn.completed', turnId: turn.id, status, usage, error, checkpoint })
+    thread.turn = null
+
+    const next = thread.queued.shift()
+    if (next) void this.startTurn(thread, next)
+  }
+
+  /** The thread's harness session, started (or resumed) on first use */
+  private session(thread: Thread): HarnessSession {
+    if (thread.session) return thread.session
+    const { id, harness, cwd, model, effort, approval } = thread.meta
+    thread.sessionEnv = this.deps.credentials.env
+    thread.session = this.adapter(harness).start({
+      cwd, model, effort, approval,
+      resume: this.deps.log.resumeToken(id),
+      env: thread.sessionEnv,
+      context: this.deps.context(),
+    })
+    void this.pump(thread, thread.session)
+    return thread.session
+  }
+
+  /** Feed a session's events into the thread until the harness exits */
+  private async pump(thread: Thread, session: HarnessSession): Promise<void> {
+    let savedToken = this.deps.log.resumeToken(thread.meta.id)
+    for await (const event of session.events) {
+      if (session.resumeToken && session.resumeToken !== savedToken) {
+        savedToken = session.resumeToken
+        this.deps.log.saveResumeToken(thread.meta.id, savedToken)
+      }
+      if (thread.session !== session) continue
+      // A name can come once the turn is over; it belongs to the thread, not a turn
+      if (event.type === 'title') {
+        this.retitle(thread, event.title)
+        continue
+      }
+      const turn = thread.turn
+      // Nothing from a replaced session belongs to the turn now running
+      if (!turn) continue
+      switch (event.type) {
+        case 'item.delta':
+        case 'thread.activity':
+          this.live(thread, event)
+          break
+        case 'turn.ended':
+          await this.endTurn(thread, event)
+          break
+        default:
+          this.append(thread, { ...event, turnId: turn.id })
+      }
+    }
+    // The harness exited. A turn in flight failed; the next send starts a fresh session that resumes.
+    // A session closed to make way for a new one has nothing to do with the turn now running
+    if (thread.session !== session) return
+    thread.session = null
+    if (thread.turn) await this.endTurn(thread, { type: 'turn.ended', status: 'failed', error: 'The harness stopped unexpectedly' })
+  }
+
+  /** The harness's name for the thread replaces the first prompt, but never a title the user gave it */
+  private retitle(thread: Thread, title: string): void {
+    const trimmed = title.trim()
+    if (!trimmed || thread.meta.titleSource === 'user' || trimmed === thread.meta.title) return
+    this.append(thread, { type: 'thread.updated', patch: { title: trimmed, titleSource: 'harness' } })
+  }
+
+  private append(thread: Thread, event: ThreadEvent): void {
+    const envelope = this.deps.log.append(thread.meta.id, thread.meta.headSeq + 1, event)
+    thread.meta = summarize(thread.meta, envelope)
+    this.deps.log.saveThread(thread.meta)
+
+    if (event.type === 'item.started') thread.inProgress.set(event.item.id, structuredClone(event.item))
+    if (event.type === 'item.completed') thread.inProgress.delete(event.item.id)
+    this.broadcast(thread, envelope)
+  }
+
+  private live(thread: Thread, event: LiveEvent): void {
+    if (event.type === 'thread.activity') thread.meta = { ...thread.meta, activity: event.activity }
+    else applyDelta(thread.inProgress.get(event.itemId), event)
+    this.broadcast(thread, event)
+  }
+
+  private broadcast(thread: Thread, message: StreamMessage): void {
+    const data = JSON.stringify(message)
+    for (const channel of thread.subscribers) void channel.send(data)
+  }
+
+  private async checkpoint(thread: Thread, name: string): Promise<string | undefined> {
+    try {
+      return await this.deps.checkpoints.snapshot(thread.meta.cwd, name)
+    } catch (error) {
+      console.warn(`Checkpoint ${name} failed:`, error instanceof Error ? error.message : error)
+      return undefined
+    }
+  }
+
+  private closeSession(thread: Thread): void {
+    thread.session?.close()
+    thread.session = null
+  }
+
+  private hold(meta: ThreadMeta): Thread {
+    const thread: Thread = { meta, session: null, sessionEnv: null, turn: null, queued: [], inProgress: new Map(), subscribers: new Set() }
+    this.threads.set(meta.id, thread)
+    return thread
+  }
+
+  private get(threadId: string): Thread {
+    const thread = this.threads.get(threadId)
+    if (!thread) throw RpcError.notFound(`No thread ${threadId} on this node`)
+    return thread
+  }
+
+  private adapter(id: string): HarnessAdapter {
+    const adapter = this.deps.harnesses.find((harness) => harness.id === id)
+    if (!adapter) throw new RpcError(-32602, `This node can’t run ${id}`)
+    return adapter
+  }
+}
+
+function applyDelta(item: Item | undefined, { field, chunk }: Extract<LiveEvent, { type: 'item.delta' }>): void {
+  if (field === 'text' && (item?.kind === 'assistant_message' || item?.kind === 'reasoning')) item.text = (item.text ?? '') + chunk
+  if (field === 'output' && item?.kind === 'command') item.output = (item.output ?? '') + chunk
+}
+
+const userMessage = (turnId: string, content: UserInput[]): ThreadEvent =>
+  ({ type: 'item.completed', turnId, item: { id: crypto.randomUUID(), kind: 'user_message', status: 'completed', content } })
+
+function titleFrom(input: UserInput[]): string {
+  const text = input.find((part) => part.type === 'text')?.text.trim().split('\n')[0] ?? ''
+  return text.length > 60 ? `${text.slice(0, 57)}…` : text || 'New thread'
+}

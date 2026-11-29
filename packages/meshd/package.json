@@ -1,0 +1,29 @@
+{
+  "name": "@agint/meshd",
+  "version": "0.1.0",
+  "description": "The Agint node runtime: joins the mesh, runs harness sessions, spawns child nodes",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "meshd": "./src/main.ts"
+  },
+  "files": ["src"],
+  "scripts": {
+    "start": "bun src/main.ts",
+    "typecheck": "tsc",
+    "test": "bun test",
+    "codex-types": "bun tools/codex-types.ts"
+  },
+  "dependencies": {
+    "@agint/core": "file:../core",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.332",
+    "node-datachannel": "^0.33.6"
+  },
+  "devDependencies": {
+    "@mariozechner/pi-coding-agent": "^0.73.1",
+    "@types/bun": "^1.3.3",
+    "typescript": "~6.0.2"
+  }
+}

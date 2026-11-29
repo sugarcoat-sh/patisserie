@@ -1,0 +1,340 @@
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  getSessionInfo, query, type CanUseTool, type Options, type PermissionMode, type Query,
+  type SDKAssistantMessage, type SDKMessage, type SDKPartialAssistantMessage, type SDKUserMessage,
+} from '@anthropic-ai/claude-agent-sdk'
+
+import type { Activity, ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, UserInput } from '@agint/core'
+
+import { AsyncQueue } from '../async-queue'
+import { startClaudeLogin } from './claude-login'
+import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from './harness'
+
+type ContentBlock = SDKAssistantMessage['message']['content'][number]
+type ToolUseBlock = Extract<ContentBlock, { type: 'tool_use' }>
+type StreamEvent = SDKPartialAssistantMessage['event']
+type UserContent = SDKUserMessage['message']['content']
+type TextKind = 'text' | 'thinking'
+
+const level = (id: string, label: string, description: string) => ({ id, label, description })
+const OFF = level('off', 'Off', 'Answers straight away without thinking first. Fastest.')
+const LOW = level('low', 'Low', 'Quick answers with a little thinking. Best for simple edits and questions.')
+const MEDIUM = level('medium', 'Medium', 'Balanced thinking for most tasks.')
+const HIGH = level('high', 'High', 'Thinks longer before acting. Best for tricky bugs and bigger changes.')
+const MAX = level('max', 'Max', 'Thinks as long as it needs. Slowest; for the hardest problems.')
+
+const MODELS: ModelInfo[] = [
+  { id: 'claude-opus-5-5', label: 'Opus 5.5', efforts: [LOW, MEDIUM, HIGH, MAX], defaultEffort: 'high' },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', efforts: [OFF, LOW, MEDIUM, HIGH], defaultEffort: 'medium' },
+  { id: 'claude-haiku-5-5', label: 'Haiku 5.5', efforts: [OFF, LOW, MEDIUM], defaultEffort: 'off' },
+]
+
+const PERMISSION_MODES = { auto: 'bypassPermissions', risky: 'acceptEdits', ask: 'default' } satisfies Record<ApprovalPolicy, PermissionMode>
+
+/** Claude Code, driven through the Agent SDK (which ships the CLI itself) */
+export class ClaudeHarness implements HarnessAdapter {
+  public readonly id = 'claude'
+  public readonly supports = { steer: true, approvals: true, resume: true }
+
+  public async probe(env: Record<string, string>): Promise<HarnessInfo> {
+    const signedIn = Boolean(env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY)
+      || existsSync(join(homedir(), '.claude', '.credentials.json'))
+    return {
+      id: 'claude',
+      installed: true,
+      authed: signedIn,
+      models: MODELS,
+      supports: this.supports,
+    }
+  }
+
+  public start(options: StartOptions): HarnessSession {
+    return new ClaudeSession(options)
+  }
+
+  public login(): Promise<LoginFlow> {
+    return startClaudeLogin(claudeExecutable())
+  }
+}
+
+/** The CLI the SDK ships for this platform (one package per platform; only the matching one installs), else one on the PATH */
+function claudeExecutable(): string {
+  const platform = `${process.platform}-${process.arch}`
+  for (const name of [platform, `${platform}-musl`]) {
+    try {
+      return Bun.resolveSync(`@anthropic-ai/claude-agent-sdk-${name}/claude`, import.meta.dir)
+    } catch {
+      // Not this one
+    }
+  }
+  const onPath = Bun.which('claude')
+  if (!onPath) throw new Error('Can’t find the Claude Code CLI')
+  return onPath
+}
+
+/** When to look for Claude Code's title after a turn ends: at once, then while it may still be writing it */
+const TITLE_LOOKUPS_MS = [500, 5_000, 20_000]
+
+class ClaudeSession implements HarnessSession {
+  public readonly events = new AsyncQueue<HarnessEvent>()
+  public resumeToken: string | undefined
+
+  private readonly input = new AsyncQueue<SDKUserMessage>()
+  private readonly query: Query
+  private readonly translator = new Translator()
+  private readonly approvals = new Map<string, (decision: Decision) => void>()
+  private interrupting = false
+  private readonly cwd: string
+  private title: string | undefined
+  private closed = false
+
+  public constructor(options: StartOptions) {
+    this.resumeToken = options.resume
+    this.cwd = options.cwd
+    this.query = query({ prompt: this.input, options: this.queryOptions(options) })
+    void this.pump()
+  }
+
+  public send(input: UserInput[]): void {
+    this.input.push({
+      type: 'user',
+      message: { role: 'user', content: input.map(toContentBlock) },
+      parent_tool_use_id: null,
+    })
+  }
+
+  public async interrupt(): Promise<void> {
+    this.interrupting = true
+    await this.query.interrupt()
+  }
+
+  public respond(approvalId: string, decision: Decision): void {
+    this.approvals.get(approvalId)?.(decision)
+    this.approvals.delete(approvalId)
+  }
+
+  public close(): void {
+    this.closed = true
+    this.input.end()
+    this.query.close()
+  }
+
+  private queryOptions({ cwd, model, effort, resume, approval, env, context }: StartOptions): Options {
+    return {
+      cwd,
+      model,
+      resume,
+      env: { ...process.env, ...env },
+      includePartialMessages: true,
+      settingSources: ['user', 'project', 'local'],
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: context || undefined },
+      permissionMode: PERMISSION_MODES[approval],
+      allowDangerouslySkipPermissions: approval === 'auto',
+      canUseTool: approval === 'auto' ? undefined : this.ask,
+      ...(effort === 'off' ? { thinking: { type: 'disabled' } } : effort ? { effort: effort as Options['effort'] } : {}),
+    }
+  }
+
+  private async pump(): Promise<void> {
+    try {
+      for await (const message of this.query) {
+        if (message.type === 'system' && message.subtype === 'init') {
+          this.resumeToken = message.session_id
+          // The CLI is up and has the prompt; nothing back from the model yet
+          this.events.push({ type: 'thread.activity', activity: 'requesting' })
+        }
+        if (message.type === 'result') {
+          const status = this.interrupting ? 'interrupted' : message.subtype === 'success' ? 'completed' : 'failed'
+          const usage = { inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens, costUsd: message.total_cost_usd }
+          this.events.push({ type: 'turn.ended', status, usage, error: 'errors' in message ? message.errors.join('\n') : undefined })
+          this.interrupting = false
+          void this.lookUpTitle()
+        }
+        for (const event of this.translator.translate(message)) this.events.push(event)
+      }
+    } catch (error) {
+      this.events.push({ type: 'turn.ended', status: 'failed', error: error instanceof Error ? error.message : String(error) })
+    } finally {
+      this.events.end()
+    }
+  }
+
+  /**
+   * Claude Code names a session itself (its AI title) a little after the first turn, in the session
+   * file; the SDK reports it as `customTitle`. Look after each turn, again shortly after if not there yet
+   */
+  private async lookUpTitle(): Promise<void> {
+    for (const delay of TITLE_LOOKUPS_MS) {
+      await Bun.sleep(delay)
+      if (this.closed || !this.resumeToken) return
+      const info = await getSessionInfo(this.resumeToken, { dir: this.cwd }).catch(() => undefined)
+      const title = info?.customTitle ?? (info?.summary && info.summary !== info.firstPrompt ? info.summary : undefined)
+      if (!title) continue
+      if (title !== this.title) {
+        this.title = title
+        this.events.push({ type: 'title', title })
+      }
+      return
+    }
+  }
+
+  /** Claude asks before a tool the approval policy doesn't cover; the user answers through `respond` */
+  private ask: CanUseTool = (tool, input, { toolUseID }) => new Promise((resolve) => {
+    const approvalId = crypto.randomUUID()
+    this.approvals.set(approvalId, (decision) => resolve(decision === 'allow'
+      ? { behavior: 'allow', updatedInput: input }
+      : { behavior: 'deny', message: 'The user denied this.' }))
+    this.events.push({ type: 'approval.requested', approvalId, itemId: toolUseID, request: { tool, input } })
+  })
+}
+
+/**
+ * Turns Claude's messages into normalized items. Text and thinking stream block by block, then
+ * arrive whole in an assistant message; tool calls arrive whole, and their results come back later
+ * in a user message. The translator keeps just enough state to pair those up.
+ */
+class Translator {
+  private messageId = ''
+  /** Item ids of the streaming message's blocks, by block index */
+  private readonly streamingBlocks = new Map<number, string>()
+  /** Streamed text and thinking items awaiting their whole block, per message and kind, oldest first */
+  private readonly awaitingWhole = new Map<string, string[]>()
+  /** Tool calls awaiting their results */
+  private readonly toolCalls = new Map<string, Item>()
+
+  public translate(message: SDKMessage): HarnessEvent[] {
+    switch (message.type) {
+      case 'stream_event': return this.fromStream(message.event, message.parent_tool_use_id)
+      case 'assistant': return message.message.content.flatMap((block) => this.fromBlock(message.message.id, block, message.parent_tool_use_id))
+      case 'user': return this.fromToolResults(message.message.content)
+      default: return []
+    }
+  }
+
+  private fromStream(event: StreamEvent, parent: string | null): HarnessEvent[] {
+    switch (event.type) {
+      case 'message_start':
+        this.messageId = event.message.id
+        this.streamingBlocks.clear()
+        return []
+      case 'content_block_start': {
+        const block = event.content_block
+        if (block.type === 'tool_use') return [activity('running_tool')]
+        if (block.type !== 'text' && block.type !== 'thinking') return []
+        const id = `${this.messageId}:${event.index}`
+        this.streamingBlocks.set(event.index, id)
+        this.awaiting(this.messageId, block.type).push(id)
+        return [activity('thinking'), { type: 'item.started', item: textItem(id, block.type, '', parent) }]
+      }
+      case 'content_block_delta': {
+        const itemId = this.streamingBlocks.get(event.index)
+        const { delta } = event
+        const chunk = delta.type === 'text_delta' ? delta.text : delta.type === 'thinking_delta' ? delta.thinking : ''
+        return itemId && chunk ? [{ type: 'item.delta', itemId, field: 'text', chunk }] : []
+      }
+      default:
+        return []
+    }
+  }
+
+  private fromBlock(messageId: string, block: ContentBlock, parent: string | null): HarnessEvent[] {
+    if (block.type === 'text' || block.type === 'thinking') {
+      const queue = this.awaiting(messageId, block.type)
+      const id = queue.shift() ?? `${messageId}:${block.type}:${crypto.randomUUID()}`
+      if (queue.length === 0) this.awaitingWhole.delete(`${messageId}:${block.type}`)
+      const item = textItem(id, block.type, block.type === 'text' ? block.text : block.thinking, parent)
+      return [{ type: 'item.completed', item: { ...item, status: 'completed' } }]
+    }
+    if (block.type === 'tool_use') {
+      const item = toolItem(block, parent)
+      this.toolCalls.set(block.id, item)
+      return [{ type: 'item.started', item }]
+    }
+    return []
+  }
+
+  private fromToolResults(content: UserContent): HarnessEvent[] {
+    if (typeof content === 'string') return []
+    return content.flatMap((block): HarnessEvent[] => {
+      if (block.type !== 'tool_result') return []
+      const item = this.toolCalls.get(block.tool_use_id)
+      if (!item) return []
+      this.toolCalls.delete(block.tool_use_id)
+      return [{ type: 'item.completed', item: withResult(item, resultText(block.content), block.is_error ?? false) }]
+    })
+  }
+
+  private awaiting(messageId: string, kind: TextKind): string[] {
+    const key = `${messageId}:${kind}`
+    if (!this.awaitingWhole.has(key)) this.awaitingWhole.set(key, [])
+    return this.awaitingWhole.get(key)!
+  }
+}
+
+const activity = (activity: Activity): HarnessEvent => ({ type: 'thread.activity', activity })
+
+const textItem = (id: string, kind: TextKind, text: string, parent: string | null): Item => ({
+  id,
+  status: 'in_progress',
+  parentItemId: parent ?? undefined,
+  ...(kind === 'text' ? { kind: 'assistant_message', text } : { kind: 'reasoning', text }),
+})
+
+/** Claude's tools, mapped onto the normalized kinds. Anything unrecognised is a generic tool call */
+function toolItem(block: ToolUseBlock, parent: string | null): Item {
+  const input = block.input as Record<string, any>
+  const base = { id: block.id, status: 'in_progress', parentItemId: parent ?? undefined, raw: block } as const
+  switch (block.name) {
+    case 'Bash':
+      return { ...base, kind: 'command', command: String(input.command ?? '') }
+    case 'Write':
+      return { ...base, kind: 'file_change', changes: [{ path: String(input.file_path), op: 'add' }] }
+    case 'Edit':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+      return { ...base, kind: 'file_change', changes: [{ path: String(input.file_path ?? input.notebook_path), op: 'modify' }] }
+    case 'TodoWrite':
+      return {
+        ...base,
+        kind: 'plan',
+        steps: (input.todos ?? []).map((todo: { content: string; status: string }) => ({
+          text: todo.content,
+          status: todo.status === 'completed' ? 'done' : todo.status === 'in_progress' ? 'in_progress' : 'pending',
+        })),
+      }
+    case 'Task':
+    case 'Agent':
+      return { ...base, kind: 'subagent', description: String(input.description ?? '') }
+    case 'WebSearch':
+      return { ...base, kind: 'web_search', query: String(input.query ?? '') }
+    default: {
+      const [, server, name] = /^mcp__(.+?)__(.+)$/.exec(block.name) ?? []
+      return { ...base, kind: 'tool_call', name: name ?? block.name, server, input: block.input }
+    }
+  }
+}
+
+function withResult(item: Item, output: string, isError: boolean): Item {
+  const status = isError ? 'failed' : 'completed'
+  switch (item.kind) {
+    case 'command': return { ...item, status, output }
+    case 'tool_call': return { ...item, status, output, isError }
+    case 'web_search': return { ...item, status, results: output }
+    default: return { ...item, status }
+  }
+}
+
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.map((part: { type: string; text?: string }) => (part.type === 'text' ? part.text : `[${part.type}]`)).join('\n')
+}
+
+function toContentBlock(input: UserInput) {
+  return input.type === 'text'
+    ? { type: 'text' as const, text: input.text }
+    : { type: 'image' as const, source: { type: 'base64' as const, media_type: input.mimeType as 'image/png', data: input.data } }
+}

@@ -1,0 +1,78 @@
+import { existsSync } from 'node:fs'
+import { homedir, hostname, tmpdir, userInfo } from 'node:os'
+import { join } from 'node:path'
+
+import { parsePubkey, type NewThread, type Pubkey } from '@agint/core'
+
+export const VERSION = '0.1.0'
+
+export type MeshdConfig = {
+  /** The account this node belongs to: the only setting a user must supply */
+  account: Pubkey
+  name: string
+  relays: string[]
+  stun: string[]
+  tags: string[]
+  /** Durable: node key, SSH key, event log */
+  stateDir: string
+  /** Container lifetime: sockets and credentials (tmpfs in a container) */
+  runDir: string
+  /** Where threads start by default */
+  workspace: string
+  /** Run the SSH bridge, making this node an SSH target */
+  ssh: boolean
+  /** Where harness CLIs that aren't on the PATH get installed on first use */
+  harnessDir: string
+
+  /* Set by a spawner for the containers it creates; absent for nodes that wait to be adopted */
+  parent?: Pubkey
+  nodeKey?: string
+  /** Hex, newest first */
+  meshKeys?: string[]
+  sshKey?: string
+  bootThread?: NewThread
+}
+
+const inContainer = existsSync('/.dockerenv') || existsSync('/run/.containerenv')
+
+const list = (value: string | undefined) => value?.split(',').map((item) => item.trim()).filter(Boolean) ?? []
+
+/**
+ * Configuration from the environment. The defaults differ by where meshd runs: a container gets
+ * the conventional paths (/var/lib/meshd, /run/meshd, /workspace); a user's machine gets their
+ * home directory and the folder meshd was started in.
+ */
+export function configFromEnv(env: Record<string, string | undefined> = process.env): MeshdConfig {
+  const account = env.MESHD_ACCOUNT ?? env.ACCOUNT_PUBKEY
+  if (!account) throw new Error('Set MESHD_ACCOUNT to your account’s public key (Settings → Account in the app).')
+  const relays = list(env.MESHD_RELAYS)
+  if (relays.length === 0) throw new Error('Set MESHD_RELAYS to one or more Nostr relay URLs, comma separated.')
+
+  const dataHome = env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share')
+  const stateDir = env.MESHD_STATE_DIR ?? (inContainer ? '/var/lib/meshd' : join(dataHome, 'meshd'))
+
+  return {
+    account: parsePubkey(account),
+    name: env.MESHD_NAME ?? hostname(),
+    relays,
+    stun: env.MESHD_STUN ? list(env.MESHD_STUN) : ['stun:stun.l.google.com:19302'],
+    tags: list(env.MESHD_TAGS),
+    stateDir,
+    runDir: runDirFromEnv(env),
+    workspace: env.MESHD_WORKSPACE ?? (inContainer ? '/workspace' : process.cwd()),
+    ssh: env.MESHD_SSH ? env.MESHD_SSH === '1' : inContainer && existsSync('/usr/sbin/sshd'),
+    harnessDir: env.MESHD_HARNESS_DIR ?? join(stateDir, 'harnesses'),
+    parent: env.MESHD_PARENT ? parsePubkey(env.MESHD_PARENT) : undefined,
+    nodeKey: env.MESHD_NODE_KEY,
+    meshKeys: env.MESHD_MESH_KEY ? list(env.MESHD_MESH_KEY) : undefined,
+    sshKey: env.MESHD_SSH_KEY,
+    bootThread: env.MESHD_BOOT_THREAD ? JSON.parse(env.MESHD_BOOT_THREAD) : undefined,
+  }
+}
+
+/** The run dir on its own, for the CLI commands that only need to find the running meshd */
+export function runDirFromEnv(env: Record<string, string | undefined> = process.env): string {
+  if (env.MESHD_RUN_DIR) return env.MESHD_RUN_DIR
+  if (inContainer) return '/run/meshd'
+  return join(env.XDG_RUNTIME_DIR ?? join(tmpdir(), `meshd-${userInfo().uid}`), 'meshd')
+}

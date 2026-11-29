@@ -1,0 +1,73 @@
+#!/usr/bin/env bun
+import { spawn } from 'node:child_process'
+
+import { join } from 'node:path'
+
+import { configFromEnv, runDirFromEnv } from './config'
+import { callLocal, isServing } from './local'
+import { startMeshd } from './meshd'
+
+const USAGE = `Usage:
+  meshd [run] [-- command…]       Run the node. Anything after -- runs alongside it, and the
+                                  node lives as long as that command does (for image entrypoints).
+  meshd request-link <node> [why] Ask for SSH access to another node. Once linked, reach it
+                                  with \`ssh <node>.mesh\`.
+  meshd help                      Show this.
+
+Configured with MESHD_* environment variables; see the meshd README.`
+
+const separator = process.argv.indexOf('--')
+const args = process.argv.slice(2, separator === -1 ? undefined : separator)
+const command = separator === -1 ? [] : process.argv.slice(separator + 1)
+const [verb = 'run', ...rest] = args
+
+if (verb === 'help' || verb === '--help' || verb === '-h') {
+  console.log(USAGE)
+  process.exit(0)
+}
+
+if (verb === 'request-link') {
+  const socket = process.env.MESHD_SOCKET ?? join(runDirFromEnv(), 'meshd.sock')
+  try {
+    console.log(await callLocal(socket, 'request-link', rest))
+    process.exit(0)
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error)
+    process.exit(1)
+  }
+}
+
+if (verb !== 'run' || rest.length > 0) {
+  console.error(`Unknown command: ${args.join(' ')}\n\n${USAGE}`)
+  process.exit(2)
+}
+
+const config = (() => {
+  try {
+    return configFromEnv()
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error)
+    process.exit(1)
+  }
+})()
+
+// One meshd per machine: a second would share the first one's state and take over its threads
+const socket = process.env.MESHD_SOCKET ?? join(config.runDir, 'meshd.sock')
+if (await isServing(socket)) {
+  console.error(`meshd is already running here (${socket}). Run \`meshd help\` for what you can do.`)
+  process.exit(1)
+}
+
+const meshd = await startMeshd(config)
+
+const exit = (code: number) => {
+  meshd.stop()
+  process.exit(code)
+}
+process.on('SIGINT', () => exit(0))
+process.on('SIGTERM', () => exit(0))
+
+if (command.length > 0) {
+  const [program, ...args] = command as [string, ...string[]]
+  spawn(program, args, { stdio: 'inherit' }).on('exit', (code) => exit(code ?? 0))
+}
