@@ -1,5 +1,5 @@
 import { finalizeEvent, generateSecretKey, verifyEvent, type Event } from 'nostr-tools/pure'
-import { SimplePool } from 'nostr-tools/pool'
+import { SimplePool, useWebSocketImplementation } from 'nostr-tools/pool'
 import type { Filter } from 'nostr-tools/filter'
 import * as nip44 from 'nostr-tools/nip44'
 
@@ -26,6 +26,23 @@ export interface Relays {
   subscribe(filter: Filter, onEvent: (event: Event) => void): () => void
   query(filter: Filter): Promise<Event[]>
 }
+
+/**
+ * The platform's WebSocket, with a `close()` that can't re-enter itself. nostr-tools closes the
+ * socket from its error handler; Node's WebSocket, closed while still connecting, fires `error`
+ * again straight away, and the two call each other until the stack overflows (an unreachable relay
+ * crashed meshd). Browsers fire it later, so it changes nothing there.
+ */
+class SafeWebSocket extends WebSocket {
+  #closing = false
+
+  public override close(code?: number, reason?: string): void {
+    if (this.#closing) return
+    this.#closing = true
+    super.close(code, reason)
+  }
+}
+useWebSocketImplementation(SafeWebSocket)
 
 /** How long to wait before asking a relay again after it closed a subscription */
 const RESUBSCRIBE_DELAY_MS = 10_000

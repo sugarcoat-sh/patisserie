@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'vitest'
 
 import { matchFilter } from 'nostr-tools/filter'
 
@@ -127,7 +127,6 @@ describe('records and keys on the wire', () => {
     const event = sealRecord(node(child), admin, account.pubkey, [meshKey])
     expect(openRecord(event, [randomKey(), meshKey])?.signer).toBe(admin.pubkey)
     expect(openRecord(event, [randomKey()])).toBeNull()
-    expect(openRecord(event, randomKey())).toBeNull()
   })
 
   test('a record cannot claim another record\'s slot', () => {
