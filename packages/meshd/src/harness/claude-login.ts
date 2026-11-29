@@ -32,6 +32,8 @@ export async function startClaudeLogin(executable: string): Promise<LoginFlow> {
   const [program, ...args] = inTerminal(executable, ['setup-token']) as [string, ...string[]]
   const process = spawn(program, args, {
     stdio: ['pipe', 'pipe', 'pipe'],
+    // Its own process group, so cleaning up stops the whole chain (sh, cat, script, claude)
+    detached: true,
     // BROWSER=true: there is no browser here to open, so it just prints the link
     env: { ...globalThis.process.env, HOME: home, BROWSER: 'true', CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_API_KEY: '' },
   })
@@ -57,7 +59,11 @@ export async function startClaudeLogin(executable: string): Promise<LoginFlow> {
 
   const cleanUp = () => {
     process.stdin.destroy()
-    process.kill()
+    try {
+      globalThis.process.kill(-process.pid!, 'SIGTERM')
+    } catch {
+      process.kill()
+    }
     rmSync(home, { recursive: true, force: true })
   }
 
@@ -128,7 +134,9 @@ function lastWords(output: string): string {
  */
 function inTerminal(program: string, args: string[]): string[] {
   const shell = ['/bin/sh', '-c', 'stty cols 500 rows 50 2>/dev/null; exec "$@"', 'sh', program, ...args]
-  if (globalThis.process.platform === 'darwin') return ['script', '-q', '/dev/null', ...shell]
+  // macOS's script gives up when its input is a socket ("tcgetattr/ioctl: Operation not supported
+  // on socket"), which is what Node's stdin pipe is there; through cat it's a plain pipe, which it takes
+  if (globalThis.process.platform === 'darwin') return ['/bin/sh', '-c', 'cat | script -q /dev/null "$@"', 'sh', ...shell]
   return ['script', '-q', '-c', shell.map(quote).join(' '), '/dev/null']
 }
 

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -50,14 +51,40 @@ export function turnEnded(message: SDKResultMessage, interrupting: boolean): Ext
 
 const PERMISSION_MODES = { auto: 'bypassPermissions', risky: 'acceptEdits', ask: 'default' } satisfies Record<ApprovalPolicy, PermissionMode>
 
+/**
+ * Claude Code signed in on this machine itself (`claude login`): in ~/.claude/.credentials.json, or
+ * on macOS in the login keychain ("Claude Code-credentials"; looking it up doesn't read the secret,
+ * so there's no keychain prompt). Not for an orchestrator whose threads run in containers
+ * (MESHD_RUNTIME docker or apple): they can't see either, and need a token in the vault.
+ */
+function signedInHere(): boolean {
+  const runtime = process.env.MESHD_RUNTIME
+  if (runtime === 'docker' || runtime === 'apple') return false
+  if (existsSync(join(homedir(), '.claude', '.credentials.json'))) return true
+  if (process.platform !== 'darwin') return false
+  const now = Date.now()
+  if (keychainChecked && now - keychainChecked.at < KEYCHAIN_CHECK_MS) return keychainChecked.found
+  let found = false
+  try {
+    execFileSync('security', ['find-generic-password', '-s', 'Claude Code-credentials'], { stdio: 'ignore', timeout: 5_000 })
+    found = true
+  } catch {
+    // Not there (or no keychain)
+  }
+  keychainChecked = { at: now, found }
+  return found
+}
+
+const KEYCHAIN_CHECK_MS = 30_000
+let keychainChecked: { at: number; found: boolean } | null = null
+
 /** Claude Code, driven through the Agent SDK (which ships the CLI itself) */
 export class ClaudeHarness implements HarnessAdapter {
   public readonly id = 'claude'
   public readonly supports = { steer: true, approvals: true, resume: true }
 
   public async probe(env: Record<string, string>): Promise<HarnessInfo> {
-    const signedIn = Boolean(env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY)
-      || existsSync(join(homedir(), '.claude', '.credentials.json'))
+    const signedIn = Boolean(env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY) || signedInHere()
     return {
       id: 'claude',
       installed: true,
