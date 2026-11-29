@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
 import {
-  advertFilter, eventsChannel, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
-  type Api, type Envelope, type SeenAdvert, type SpawnedChild, type StreamMessage, type UserInput,
+  advertFilter, eventsChannel, THREADS_CHANNEL, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
+  type Api, type Envelope, type SeenAdvert, type SpawnedChild, type StreamMessage, type ThreadMeta, type ThreadsMessage, type UserInput,
 } from '@agint/core'
 
 import { callLocal } from '../src/local'
@@ -151,6 +151,14 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   const rpc = new RpcClient<Api>(await retry(() => peers.open(advert.pubkey, 'control')))
   expect((await rpc.call('peer.info')).name).toBe('orchestrator')
 
+  // The thread list, pushed: every thread under the node (its own and its children's), by node
+  const listed = new Map<string, { node: string; meta: ThreadMeta }>()
+  const threadsChannel = await peers.open(advert.pubkey, THREADS_CHANNEL)
+  threadsChannel.onmessage = (data) => {
+    const message = JSON.parse(String(data)) as ThreadsMessage
+    for (const meta of message.type === 'threads' ? message.threads : [message.meta]) listed.set(meta.id, { node: message.node, meta })
+  }
+
   // A thread on the node itself
   const threadId = crypto.randomUUID()
   const workspace = (await rpc.call('peer.info')).workspace
@@ -159,6 +167,8 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   await waitFor(() => events.some((event) => event.type === 'turn.completed'))
   const reply = events.find((event): event is Envelope => event.type === 'item.completed' && event.item.kind === 'assistant_message')
   expect(reply?.type === 'item.completed' && reply.item.kind === 'assistant_message' && reply.item.text).toBe('echo: hi')
+  await waitFor(() => listed.get(threadId)?.meta.activity === 'idle' && listed.get(threadId)!.meta.headSeq > 1)
+  expect(listed.get(threadId)?.node).toBe(advert.pubkey)
 
   // A thread in its own container, reached through the parent
   const childThread = crypto.randomUUID()
@@ -169,6 +179,9 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   await waitFor(() => childEvents.some((event) => event.type === 'turn.completed'))
   const childReply = childEvents.find((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message')
   expect(childReply?.type === 'item.completed' && childReply.item.kind === 'assistant_message' && childReply.item.text).toBe('echo: from a child')
+
+  // The child's thread reached the list through the parent, without asking
+  await waitFor(() => listed.get(childThread)?.node === child.node && listed.get(childThread)!.meta.activity === 'idle')
 }, 60_000)
 
 test('links: a child asks for one, a rotation keeps everyone current', async () => {

@@ -42,6 +42,7 @@ type Thread = {
 export class Threads {
   private readonly deps: ThreadsDeps
   private readonly threads = new Map<string, Thread>()
+  private readonly watchers = new Set<(meta: ThreadMeta) => void>()
 
   private constructor(deps: ThreadsDeps) {
     this.deps = deps
@@ -150,6 +151,12 @@ export class Threads {
     return this.deps.checkpoints.diff(thread.meta.cwd, first.before, last.after)
   }
 
+  /** Called with a thread's summary whenever it changes (or a thread is created); returns a stop */
+  public watch(listener: (meta: ThreadMeta) => void): () => void {
+    this.watchers.add(listener)
+    return () => void this.watchers.delete(listener)
+  }
+
   /** Serve an `events:<threadId>` channel: replay from the seq the subscriber sends, then stream live */
   public subscribe(threadId: string, channel: Channel): void {
     const thread = this.threads.get(threadId)
@@ -256,6 +263,7 @@ export class Threads {
     const envelope = this.deps.log.append(thread.meta.id, thread.meta.headSeq + 1, event)
     thread.meta = summarize(thread.meta, envelope)
     this.deps.log.saveThread(thread.meta)
+    this.changed(thread)
 
     if (event.type === 'item.started') thread.inProgress.set(event.item.id, structuredClone(event.item))
     if (event.type === 'item.completed') thread.inProgress.delete(event.item.id)
@@ -263,9 +271,15 @@ export class Threads {
   }
 
   private live(thread: Thread, event: LiveEvent): void {
-    if (event.type === 'thread.activity') thread.meta = { ...thread.meta, activity: event.activity }
-    else applyDelta(thread.inProgress.get(event.itemId), event)
+    if (event.type === 'thread.activity') {
+      thread.meta = { ...thread.meta, activity: event.activity }
+      this.changed(thread)
+    } else applyDelta(thread.inProgress.get(event.itemId), event)
     this.broadcast(thread, event)
+  }
+
+  private changed(thread: Thread): void {
+    for (const watcher of this.watchers) watcher(thread.meta)
   }
 
   private broadcast(thread: Thread, message: StreamMessage): void {

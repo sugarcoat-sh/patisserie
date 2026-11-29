@@ -26,6 +26,7 @@ import { Spawner, type ContainerRuntime } from './spawn'
 import { SshBridge } from './ssh'
 import { Checkpoints } from './threads/checkpoints'
 import { EventLog } from './threads/event-log'
+import { reportToParent, ThreadFeed } from './threads/feed'
 import { Threads } from './threads/threads'
 
 export type MeshdOptions = {
@@ -123,6 +124,7 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
   })
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
 
+  const feed = new ThreadFeed(me.pubkey, threads)
   const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, parent: config.parent })
   const route = createChannelRouter({
     me: me.pubkey,
@@ -132,6 +134,8 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
     serve: {
       control: (channel, origin) => serveRpc(channel, handlers, { pubkey: origin, get admin() { return mesh.view.isAdmin(origin) } }),
       events: (channel, threadId) => threads.subscribe(threadId, channel),
+      threads: (channel) => feed.serve(channel),
+      childThreads: (channel, child) => feed.attachChild(channel, child),
       ssh: ssh && ((channel) => ssh.accept(channel)),
     },
   })
@@ -163,6 +167,9 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
   advertise()
   const advertising = setInterval(advertise, ADVERT_INTERVAL_SECONDS * 1000)
 
+  // A spawned child reports its threads to its parent, which passes them on to whoever's watching
+  const stopReporting = config.parent ? reportToParent({ me: me.pubkey, parent: config.parent, peers, threads }) : () => {}
+
   // A spawned child starts its first thread straight away, whether or not anyone is watching
   if (config.bootThread && !threads.has(config.bootThread.threadId)) threads.create(config.bootThread, config.parent ?? me.pubkey)
 
@@ -179,6 +186,8 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
     get adopted() { return adopted },
     stop: () => {
       clearInterval(advertising)
+      stopReporting()
+      feed.stop()
       peers.stop()
       mesh.stop()
       threads.stop()
