@@ -1,6 +1,6 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
-import { summarize, type Activity, type Envelope, type Pubkey, type ThreadMeta } from "@agint/core";
+import { summarize, THREADS_CHANNEL, type Activity, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@agint/core";
 
 import { threadStatus } from "@/lib/thread-projection";
 import type { Connections } from "./connections";
@@ -58,8 +58,8 @@ export type ThreadsDeps = {
  * Nodes are the source of truth: this follows what they report, plus what only this device knows
  * (which thread is open, what has been seen).
  */
-/** How often to look for threads started elsewhere */
-const POLL_INTERVAL_MS = 10_000;
+/** A server's `threads` channel closed while the server stayed connected: open it again after this */
+const REFOLLOW_DELAY_MS = 2_000;
 
 export class Threads {
   public readonly storage: BaseStorage;
@@ -69,10 +69,8 @@ export class Threads {
   public threads: Ref<Thread[]> = ref([]);
   public activeThreadId: Ref<string | null> = ref(null);
 
-  /** Servers being listed right now, so polls don't pile up behind a slow one */
-  private readonly refreshing = new Set<string>();
-  /** The newest thread update seen from each node, to ask only for what changed since */
-  private readonly seenUpdates = new Map<string, number>();
+  /** Servers whose `threads` channel is open (or opening) */
+  private readonly following = new Set<string>();
 
   /** Live (not archived) threads, most recently active first */
   public sortedThreads: ComputedRef<Thread[]> = computed(() =>
@@ -117,26 +115,12 @@ export class Threads {
     watch(this.activeThreadId, (value) => this.storage.set('activeThreadId', value));
     watch(this.threads, (value) => this.storage.set('threads', value), { deep: true });
 
-    // Catch up with each server as it connects (in full: it may have restarted)...
+    // Follow each server's thread list while connected: it sends them all, then each change
     watch(
       () => this.servers.servers.value.filter((server) => server.state === 'connected').map((server) => server.id).join(),
-      () => this.connected().forEach((server) => void this.refresh(server, true)),
+      () => this.servers.servers.value.filter((server) => server.state === 'connected').forEach((server) => void this.follow(server)),
       { immediate: true },
     );
-    // ...then keep up: threads started elsewhere (another device, another client) aren't pushed to
-    // this one, so ask what changed every so often while visible, and on coming back into view
-    setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') this.connected().forEach((server) => void this.refresh(server));
-    }, POLL_INTERVAL_MS);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') this.connected().forEach((server) => void this.refresh(server));
-      });
-    }
-  }
-
-  private connected(): Server[] {
-    return this.servers.servers.value.filter((server) => server.state === 'connected');
   }
 
   public get(threadId: string): Thread | undefined {
@@ -239,38 +223,50 @@ export class Threads {
   }
 
   /**
-   * Pick up the threads a server hosts, and those in the containers it spawned: all of them (`full`),
-   * or those changed since the last look at each node
+   * The server's `threads` channel: every thread under it (its own, and its containers'), then each
+   * change as it happens. When the channel closes, the next connection opens it again and starts over
    */
-  private async refresh(server: Server, full = false): Promise<void> {
-    if (this.refreshing.has(server.id)) return;
-    this.refreshing.add(server.id);
+  private async follow(server: Server): Promise<void> {
+    if (this.following.has(server.id)) return;
+    this.following.add(server.id);
+    let heard = false;
+    let failed = false;
     try {
-      const rpc = await this.connections.rpc(server.id);
-      this.merge(server.id, server.id, await rpc.call('thread.list', this.since(server.id, full)));
-      if (!server.capabilities.includes('spawn')) return;
-
-      await Promise.all((await rpc.call('spawn.list')).filter((child) => child.state !== 'exited').map((child) =>
-        this.connections.rpc(child.node, server.id)
-          .then((childRpc) => childRpc.call('thread.list', this.since(child.node, full)))
-          .then((metas) => this.merge(server.id, child.node, metas))
-          .catch(() => {})));
+      const channel = await this.connections.channel(server.id, THREADS_CHANNEL);
+      channel.onmessage = (data) => {
+        heard = true;
+        const message = JSON.parse(String(data)) as ThreadsMessage;
+        this.merge(server.id, message.node, message.type === 'threads' ? message.threads : [message.meta]);
+      };
+      await channel.closed;
+      // Closed without a word: a server from before the channel existed, so ask instead
+      if (!heard) await this.list(server);
     } catch {
       // Unreachable for now; the cached threads stay
+      failed = true;
     } finally {
-      this.refreshing.delete(server.id);
+      this.following.delete(server.id);
+    }
+    // Still connected (the channel alone closed, or didn't open): follow it again, after a moment.
+    // Otherwise the server's next connection does
+    if ((heard || failed) && this.servers.get(server.id)?.state === 'connected') setTimeout(() => void this.follow(server), REFOLLOW_DELAY_MS);
+  }
+
+  /** For servers without the `threads` channel: list what a server hosts, and its containers' */
+  private async list(server: Server): Promise<void> {
+    const rpc = await this.connections.rpc(server.id);
+    this.merge(server.id, server.id, await rpc.call('thread.list', {}));
+    if (!server.capabilities.includes('spawn')) return;
+    for (const child of await rpc.call('spawn.list')) {
+      if (child.state === 'exited') continue;
+      void this.connections.rpc(child.node, server.id)
+        .then((childRpc) => childRpc.call('thread.list', {}))
+        .then((metas) => this.merge(server.id, child.node, metas))
+        .catch(() => {});
     }
   }
 
-  /** thread.list's filter for a node: everything, or what changed after the newest update seen from it */
-  private since(nodeId: string, full: boolean): { updatedSince?: number } {
-    const seen = this.seenUpdates.get(nodeId);
-    return full || seen === undefined ? {} : { updatedSince: seen };
-  }
-
   private merge(serverId: string, nodeId: string, metas: ThreadMeta[]): void {
-    const newest = Math.max(this.seenUpdates.get(nodeId) ?? 0, ...metas.map((meta) => meta.updatedAt));
-    this.seenUpdates.set(nodeId, newest);
     for (const meta of metas) {
       const thread = this.get(meta.id);
       if (thread) {
