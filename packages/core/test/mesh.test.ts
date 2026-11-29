@@ -1,0 +1,236 @@
+import { describe, expect, test } from 'bun:test'
+
+import { matchFilter } from 'nostr-tools/filter'
+
+import {
+  foldMesh, generateKeypair, MeshSync, meshKeysTag, now, openRecord, randomKey, sealRecord, seal, unseal, unwrapKeys, withinScope, wrapKeys,
+  type Event, type Filter, type Keypair, type MeshRecord, type NodeRecord, type Relays, type Signed,
+} from '../src'
+
+const account = generateKeypair()
+const admin = generateKeypair()
+const spawner = generateKeypair()
+const child = generateKeypair()
+const other = generateKeypair()
+
+const T = 1_000_000
+const signed = (signer: Keypair, record: MeshRecord, at = T): Signed => ({ signer: signer.pubkey, at, record })
+const node = (subject: Keypair, extra: Partial<NodeRecord> = {}): NodeRecord =>
+  ({ type: 'node', subject: subject.pubkey, name: 'n', capabilities: [], tags: [], ...extra })
+
+/** The usual chain: account → admin → spawner (also a node) → child */
+const chain = (): Signed[] => [
+  signed(account, { type: 'delegation', subject: admin.pubkey, role: 'admin' }),
+  signed(admin, { type: 'delegation', subject: spawner.pubkey, role: 'spawner', scope: { tags: ['project:*'] } }),
+  signed(admin, node(spawner)),
+  signed(spawner, node(child, { parent: spawner.pubkey, tags: ['project:foo'] })),
+]
+
+describe('foldMesh', () => {
+  test('follows the chain from the account down to a spawned child', () => {
+    const view = foldMesh(account.pubkey, chain(), T + 10)
+    expect(view.isAdmin(admin.pubkey)).toBe(true)
+    expect(view.spawners.has(spawner.pubkey)).toBe(true)
+    expect(view.nodes.has(child.pubkey)).toBe(true)
+  })
+
+  test('ignores records from keys with no authority', () => {
+    const view = foldMesh(account.pubkey, [signed(other, node(child))], T + 10)
+    expect(view.nodes.size).toBe(0)
+  })
+
+  test('only the account appoints admins', () => {
+    const records = [...chain(), signed(admin, { type: 'delegation', subject: other.pubkey, role: 'admin' })]
+    expect(foldMesh(account.pubkey, records, T + 10).isAdmin(other.pubkey)).toBe(false)
+  })
+
+  test('a spawner cannot register a child outside its scope, or someone else\'s child', () => {
+    const records = [
+      ...chain(),
+      signed(spawner, node(other, { parent: spawner.pubkey, tags: ['infra'] })),
+      signed(spawner, node(generateKeypair(), { parent: admin.pubkey })),
+    ]
+    expect(foldMesh(account.pubkey, records, T + 10).nodes.size).toBe(2)
+  })
+
+  test('a revoked admin keeps what it signed before revocation, and nothing after', () => {
+    const records = [
+      ...chain(),
+      signed(account, { type: 'revocation', subject: admin.pubkey, at: T + 5 }),
+      signed(admin, node(other), T + 6),
+    ]
+    const view = foldMesh(account.pubkey, records, T + 10)
+    expect(view.isAdmin(admin.pubkey)).toBe(false)
+    expect(view.nodes.has(spawner.pubkey)).toBe(true)
+    expect(view.nodes.has(other.pubkey)).toBe(false)
+  })
+
+  test('expired children drop out', () => {
+    const records = [...chain().slice(0, 3), signed(spawner, node(child, { parent: spawner.pubkey, expires: T + 5 }))]
+    expect(foldMesh(account.pubkey, records, T + 10).nodes.has(child.pubkey)).toBe(false)
+  })
+
+  test('a spawner revokes its own children', () => {
+    const records = [...chain(), signed(spawner, { type: 'revocation', subject: child.pubkey, at: T + 1 }, T + 1)]
+    expect(foldMesh(account.pubkey, records, T + 10).nodes.has(child.pubkey)).toBe(false)
+  })
+
+  test('the newest link record wins, so an unlink removes a link', () => {
+    const link = (type: 'link' | 'unlink', at: number) => signed(admin, { type, from: spawner.pubkey, to: child.pubkey }, at)
+    expect(foldMesh(account.pubkey, [...chain(), link('link', T + 1)], T + 10).linked(spawner.pubkey, child.pubkey)).toBe(true)
+    expect(foldMesh(account.pubkey, [...chain(), link('link', T + 1), link('unlink', T + 2)], T + 10).linked(spawner.pubkey, child.pubkey)).toBe(false)
+  })
+
+  test('a spawner only passes on links it holds', () => {
+    const records = [
+      ...chain(),
+      signed(admin, node(other)),
+      signed(spawner, { type: 'link', from: child.pubkey, to: other.pubkey }),
+    ]
+    expect(foldMesh(account.pubkey, records, T + 10).linked(child.pubkey, other.pubkey)).toBe(false)
+
+    records.push(signed(admin, { type: 'link', from: spawner.pubkey, to: other.pubkey }))
+    expect(foldMesh(account.pubkey, records, T + 10).linked(child.pubkey, other.pubkey)).toBe(true)
+  })
+})
+
+describe('link requests', () => {
+  const request = (from: Keypair, to: Keypair, at = T + 1) =>
+    signed(from, { type: 'link-request', from: from.pubkey, to: to.pubkey, reason: 'tests' }, at)
+
+  test('a node asks for itself, and the request stands until answered', () => {
+    const records = [...chain(), request(child, spawner)]
+    expect(foldMesh(account.pubkey, records, T + 10).linkRequests).toHaveLength(1)
+
+    const answered = [...records, signed(admin, { type: 'unlink', from: child.pubkey, to: spawner.pubkey }, T + 2)]
+    expect(foldMesh(account.pubkey, answered, T + 10).linkRequests).toHaveLength(0)
+  })
+
+  test('nobody asks on another node\'s behalf', () => {
+    const records = [...chain(), signed(spawner, { type: 'link-request', from: child.pubkey, to: spawner.pubkey, reason: '' }, T + 1)]
+    expect(foldMesh(account.pubkey, records, T + 10).linkRequests).toHaveLength(0)
+  })
+})
+
+describe('scopes', () => {
+  test('attenuation', () => {
+    expect(withinScope({ paths: ['~/code/foo/*'] }, { paths: ['~/code/*'] })).toBe(true)
+    expect(withinScope({ paths: ['~/other/*'] }, { paths: ['~/code/*'] })).toBe(false)
+    expect(withinScope(undefined, { tags: ['project:*'] })).toBe(false)
+    expect(withinScope({ tags: ['x'] }, undefined)).toBe(true)
+  })
+})
+
+describe('records and keys on the wire', () => {
+  test('a record round-trips with the mesh key, and not without it', () => {
+    const meshKey = randomKey()
+    const event = sealRecord(node(child), admin, account.pubkey, [meshKey])
+    expect(openRecord(event, [randomKey(), meshKey])?.signer).toBe(admin.pubkey)
+    expect(openRecord(event, [randomKey()])).toBeNull()
+    expect(openRecord(event, randomKey())).toBeNull()
+  })
+
+  test('a record cannot claim another record\'s slot', () => {
+    const meshKey = randomKey()
+    const event = sealRecord(node(child), admin, account.pubkey, [meshKey])
+    event.tags = event.tags.map(([name, value]) => [name!, name === 'd' ? `node:${other.pubkey}` : value!])
+    expect(openRecord(event, [meshKey])).toBeNull()
+  })
+
+  test('the mesh key unwraps only for its recipient', () => {
+    const meshKey = randomKey()
+    const older = randomKey()
+    const wrap = wrapKeys('key:x', [meshKey, older], admin, child.pubkey, account.pubkey)
+    expect(unwrapKeys(wrap, child)?.keys).toEqual([meshKey, older])
+    expect(unwrapKeys(wrap, other)).toBeNull()
+  })
+
+  test('sealed messages reveal their sender only to the recipient', () => {
+    const event = seal({ hello: 1 }, admin, child.pubkey)
+    expect(event.pubkey).not.toBe(admin.pubkey)
+    expect(unseal(event, child)).toMatchObject({ from: admin.pubkey, message: { hello: 1 } })
+    expect(unseal(event, other)).toBeNull()
+  })
+})
+
+describe('MeshSync', () => {
+  /** Relays in memory: replaceable events by author and d-tag, as a real relay keeps them */
+  const memoryRelays = (): Relays => {
+    const events: Event[] = []
+    const listeners: { filter: Filter; onEvent: (event: Event) => void }[] = []
+    return {
+      async publish(event) {
+        events.push(event)
+        listeners.filter(({ filter }) => matchFilter(filter, event)).forEach(({ onEvent }) => onEvent(event))
+      },
+      subscribe(filter, onEvent) {
+        events.filter((event) => matchFilter(filter, event)).forEach(onEvent)
+        const listener = { filter, onEvent }
+        listeners.push(listener)
+        return () => listeners.splice(listeners.indexOf(listener), 1)
+      },
+      async query(filter) {
+        return events.filter((event) => matchFilter(filter, event))
+      },
+    }
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 120))
+
+  test('after a rotation, a revoked node reads nothing new and the others carry on', async () => {
+    const relays = memoryRelays()
+    const meshKey = randomKey()
+    const adminSync = new MeshSync({ relays, me: admin, account: account.pubkey, meshKeys: [meshKey] })
+    adminSync.start()
+    await adminSync.publish({ type: 'delegation', subject: admin.pubkey, role: 'admin' }, account)
+    for (const peer of [child, other]) {
+      await adminSync.publish(node(peer))
+      await adminSync.shareKey(peer.pubkey)
+    }
+    await settle()
+
+    const childSync = new MeshSync({ relays, me: child, account: account.pubkey })
+    const otherSync = new MeshSync({ relays, me: other, account: account.pubkey })
+    childSync.start()
+    otherSync.start()
+    await settle()
+    expect(otherSync.view.nodes.has(child.pubkey)).toBe(true)
+
+    await adminSync.publish({ type: 'revocation', subject: other.pubkey, at: now() })
+    await settle()
+    await adminSync.rotate()
+    await adminSync.publish({ type: 'link', from: child.pubkey, to: child.pubkey })
+    await settle()
+
+    expect(childSync.meshKeys).toHaveLength(2)
+    expect(childSync.view.linked(child.pubkey, child.pubkey)).toBe(true)
+    expect(otherSync.meshKeys).toHaveLength(1)
+    expect(otherSync.view.linked(child.pubkey, child.pubkey)).toBe(false)
+    for (const sync of [adminSync, childSync, otherSync]) sync.stop()
+  })
+
+  test('a key wrapped by an admin counts even when the record making them admin arrives later', async () => {
+    const meshKey = randomKey()
+    // What the relays hold, published by the admin device; delivered below in the awkward order
+    const scratch = memoryRelays()
+    const adminSync = new MeshSync({ relays: scratch, me: admin, account: account.pubkey, meshKeys: [meshKey] })
+    await adminSync.publish({ type: 'delegation', subject: admin.pubkey, role: 'admin' }, account)
+    await adminSync.publish(node(child))
+    await adminSync.shareKey(child.pubkey)
+    const held = await scratch.query({})
+    const isWrap = (event: Event) => event.tags.some(([name, value]) => name === 'd' && value === meshKeysTag(child.pubkey))
+
+    const relays = memoryRelays()
+    const childSync = new MeshSync({ relays, me: child, account: account.pubkey })
+    childSync.start()
+    expect(held.filter(isWrap)).toHaveLength(1)
+    for (const event of held.filter(isWrap)) await relays.publish(event)
+    await settle()
+    expect(childSync.meshKeys).toHaveLength(0)
+
+    for (const event of held.filter((event) => !isWrap(event))) await relays.publish(event)
+    await settle()
+    expect(childSync.meshKeys).toHaveLength(1)
+    expect(childSync.view.nodes.has(child.pubkey)).toBe(true)
+    childSync.stop()
+  })
+})

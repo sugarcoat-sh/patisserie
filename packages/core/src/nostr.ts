@@ -1,0 +1,114 @@
+import { finalizeEvent, generateSecretKey, verifyEvent, type Event } from 'nostr-tools/pure'
+import { SimplePool } from 'nostr-tools/pool'
+import type { Filter } from 'nostr-tools/filter'
+import * as nip44 from 'nostr-tools/nip44'
+
+import type { Keypair, Pubkey } from './keys'
+
+export type { Event, Filter }
+
+/** Event kinds. Relays forward the ephemeral range (20000–29999) but never store it */
+export const KIND = {
+  /** A signed, encrypted mesh record (NIP-78 app data, parameterized replaceable) */
+  record: 30078,
+  /** A node announcing itself to an account, repeated until it is adopted */
+  advert: 20078,
+  /** A sealed message for one recipient, used for WebRTC signaling */
+  sealed: 21059,
+} as const
+
+/** Nostr time: seconds since the epoch */
+export const now = (): number => Math.floor(Date.now() / 1000)
+
+/** The relays a peer reads and writes. An interface so tests and other runtimes can supply their own */
+export interface Relays {
+  publish(event: Event): Promise<void>
+  subscribe(filter: Filter, onEvent: (event: Event) => void): () => void
+  query(filter: Filter): Promise<Event[]>
+}
+
+/** How long to wait before asking a relay again after it closed a subscription */
+const RESUBSCRIBE_DELAY_MS = 10_000
+
+export class RelayPool implements Relays {
+  public urls: string[]
+
+  private readonly pool = new SimplePool({ enableReconnect: true })
+
+  public constructor(urls: string[]) {
+    this.urls = urls
+  }
+
+  /** Resolves once any relay has accepted the event */
+  public async publish(event: Event): Promise<void> {
+    await Promise.any(this.pool.publish(this.urls, event))
+  }
+
+  /**
+   * Stays subscribed: each relay separately, so one that refuses or drops the subscription (a busy
+   * relay rate-limiting, say) is asked again a little later without the others noticing
+   */
+  public subscribe(filter: Filter, onEvent: (event: Event) => void): () => void {
+    let stopped = false
+    const closers = new Map<string, { close: () => void }>()
+    const timers = new Set<ReturnType<typeof setTimeout>>()
+    const open = (url: string) => {
+      closers.set(url, this.pool.subscribeMany([url], filter, {
+        onevent: onEvent,
+        onclose: () => {
+          if (stopped) return
+          const timer = setTimeout(() => {
+            timers.delete(timer)
+            if (!stopped) open(url)
+          }, RESUBSCRIBE_DELAY_MS)
+          timers.add(timer)
+        },
+      }))
+    }
+    this.urls.forEach(open)
+    return () => {
+      stopped = true
+      timers.forEach(clearTimeout)
+      closers.forEach((closer) => closer.close())
+    }
+  }
+
+  public query(filter: Filter): Promise<Event[]> {
+    return this.pool.querySync(this.urls, filter)
+  }
+
+  /** Point future publishes, queries and subscriptions at other relays */
+  public setUrls(urls: string[]): void {
+    this.pool.close(this.urls.filter((url) => !urls.includes(url)))
+    this.urls = urls
+  }
+
+  public close(): void {
+    this.pool.close(this.urls)
+  }
+}
+
+/**
+ * Seal a message for one recipient. The sender signs it, then it travels inside an event from a
+ * throwaway key, so relays see who it is for but not who sent it or what it says.
+ * This is NIP-59's gift wrap with the seal and rumor folded into one signed event, on an ephemeral kind.
+ */
+export function seal(message: unknown, from: Keypair, to: Pubkey): Event {
+  const inner = finalizeEvent({ kind: 13, created_at: now(), tags: [], content: JSON.stringify(message) }, from.secret)
+  const throwaway = generateSecretKey()
+  const content = nip44.encrypt(JSON.stringify(inner), nip44.getConversationKey(throwaway, to))
+  return finalizeEvent({ kind: KIND.sealed, created_at: now(), tags: [['p', to]], content }, throwaway)
+}
+
+export type Unsealed = { from: Pubkey; sentAt: number; message: unknown }
+
+/** Open a message sealed for `me`. Null if it isn't for us or its signature doesn't hold */
+export function unseal(event: Event, me: Keypair): Unsealed | null {
+  try {
+    const inner: Event = JSON.parse(nip44.decrypt(event.content, nip44.getConversationKey(me.secret, event.pubkey)))
+    if (!verifyEvent(inner)) return null
+    return { from: inner.pubkey, sentAt: inner.created_at, message: JSON.parse(inner.content) }
+  } catch {
+    return null
+  }
+}

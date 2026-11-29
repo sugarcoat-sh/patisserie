@@ -1,0 +1,110 @@
+import type { Pubkey } from './keys'
+import type { Capability, Delegation, HarnessId } from './mesh'
+import type { ApprovalPolicy, Decision, FileChange, ThreadMeta, UserInput } from './events'
+
+/*
+ * The RPC surface a node serves on its `control` channel. A method is only served when the
+ * caller's place in the mesh allows it; see meshd's handlers for who may call what.
+ */
+
+export type EffortLevel = { id: string; label: string; description: string }
+
+export type ModelInfo = {
+  id: string
+  label: string
+  /** Least to most */
+  efforts: EffortLevel[]
+  defaultEffort: string
+}
+
+export type HarnessInfo = {
+  id: HarnessId
+  installed: boolean
+  authed: boolean
+  /** Whether the app can sign it in through this node (see `harness.login`) */
+  canLogin?: boolean
+  models: ModelInfo[]
+  supports: { steer: boolean; approvals: boolean; resume: boolean }
+}
+
+export type PeerInfo = {
+  name: string
+  version: string
+  capabilities: Capability[]
+  harnesses: HarnessInfo[]
+  /** Where new threads start by default */
+  workspace: string
+  /** The names of the credentials it holds (never their values), so an admin knows whether to push the vault */
+  credentials: string[]
+}
+
+/**
+ * A harness sign-in, run by a node on the app's behalf: the user opens `url`, signs in, and pastes
+ * the code the page shows back into the app.
+ */
+/**
+ * A sign-in started on a node: open `url`, then either bring back the code it shows
+ * (`harness.login.finish` with `code`), or type `userCode` in there and call
+ * `harness.login.finish` without one, which answers once the sign-in is done
+ */
+export type HarnessLogin = { loginId: string; url: string; userCode?: string }
+
+export type Hello = { version: string; capabilities: Capability[] }
+
+export type FsEntry = { name: string; kind: 'dir' | 'file'; isGitRepo?: boolean }
+
+export type NewThread = {
+  /** Client-generated, so a retried create is harmless */
+  threadId: string
+  cwd: string
+  harness: HarnessId
+  model?: string
+  effort?: string
+  approval: ApprovalPolicy
+  /** The first turn starts with the thread */
+  input: UserInput[]
+}
+
+export type SpawnedChild = { node: Pubkey; threadId: string; state: 'starting' | 'running' | 'exited' }
+
+export type SendResult = { ok: true } | { error: 'stale'; headSeq: number } | { error: 'turn_ended' }
+
+export type Api = {
+  /** Any member: who are you, and what are you allowed to do? */
+  'peer.hello': (params: Hello) => Hello & { grants: Delegation[] }
+  'peer.info': () => PeerInfo
+  'fs.list': (params: { path: string }) => { path: string; entries: FsEntry[] }
+  /** Make one folder inside an existing one; returns its full path */
+  'fs.mkdir': (params: { path: string }) => { path: string }
+
+  'thread.list': (params: { updatedSince?: number }) => ThreadMeta[]
+  'thread.create': (params: NewThread) => ThreadMeta
+  'thread.update': (params: { threadId: string; title?: string; archived?: boolean }) => ThreadMeta
+  'thread.diff': (params: { threadId: string; turnId?: string }) => { files: FileChange[] }
+
+  'turn.send': (params: { threadId: string; turnId: string; input: UserInput[]; basedOn: number; mode: 'steer' | 'queue' }) => SendResult
+  'turn.interrupt': (params: { threadId: string }) => void
+  'approval.respond': (params: { threadId: string; approvalId: string; decision: Decision }) => void
+
+  /** Needs the `spawn` capability and a spawn grant. The folder is a path on the spawner's host */
+  'spawn.thread': (params: NewThread & { image?: string }) => SpawnedChild
+  'spawn.list': () => SpawnedChild[]
+  'spawn.stop': (params: { node: Pubkey }) => void
+
+  /**
+   * Admins, or a child's own parent: replace the credentials (environment variables) this node hands
+   * to harnesses and children. A node passes them on to the children it spawned
+   */
+  'creds.push': (params: { env: Record<string, string> }) => void
+  /** Admins only: start signing a harness in. The credentials it ends with go to the caller, for the vault */
+  'harness.login': (params: { harness: HarnessId }) => HarnessLogin
+  'harness.login.finish': (params: { loginId: string; code?: string }) => { env: Record<string, string> }
+  'harness.login.cancel': (params: { loginId: string }) => void
+  /** Admins only: re-read the mesh from the relays */
+  'mesh.refresh': () => void
+  /**
+   * From a child to its spawner, on behalf of its agent: let me SSH into `target`. Inside the
+   * spawner's own links it is granted at once; otherwise it waits for an admin.
+   */
+  'link.request': (params: { target: Pubkey; reason: string }) => { status: 'linked' | 'pending' }
+}

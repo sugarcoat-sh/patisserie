@@ -1,0 +1,122 @@
+import type { Pubkey } from './keys'
+import type { HarnessId } from './mesh'
+
+/*
+ * The normalized thread model every harness adapter emits: thread → turns → items, where each
+ * item goes started → (live deltas) → completed. Started and completed items are durable and
+ * numbered; deltas only stream, because the completed item carries the full content.
+ */
+
+export type UserInput =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mimeType: string; data: string }
+
+/** How much the agent may do without asking: never ask, ask for risky tools, or ask for everything */
+export type ApprovalPolicy = 'auto' | 'risky' | 'ask'
+
+/**
+ * What the thread is doing right now. A turn goes `starting` (the harness process is starting) →
+ * `requesting` (it has the prompt and is waiting for the model) → `thinking` / `running_tool` as the
+ * agent works. A harness that is already running skips straight to `requesting`
+ */
+export type Activity = 'idle' | 'starting' | 'requesting' | 'thinking' | 'running_tool' | 'awaiting_approval'
+
+export type TurnStatus = 'completed' | 'interrupted' | 'failed'
+
+export type ThreadMeta = {
+  id: string
+  title: string
+  /**
+   * Where the title came from: the first prompt (until the harness names the thread), the harness,
+   * or the user. A user's title is never replaced. Absent on threads from before it was recorded
+   */
+  titleSource?: 'prompt' | 'harness' | 'user'
+  cwd: string
+  harness: HarnessId
+  model?: string
+  effort?: string
+  approval: ApprovalPolicy
+  /** The node hosting the thread, and its only writer */
+  node: Pubkey
+  /** Epoch ms */
+  createdAt: number
+  updatedAt: number
+  headSeq: number
+  activity: Activity
+  lastTurn?: TurnStatus
+  /** The latest assistant text, for thread lists */
+  preview: string
+  archived: boolean
+}
+
+export type Usage = { inputTokens: number; outputTokens: number; costUsd?: number }
+
+export type ApprovalRequest = { tool: string; input: unknown }
+export type Decision = 'allow' | 'deny'
+
+type ItemBase = {
+  id: string
+  status: 'in_progress' | 'completed' | 'failed'
+  parentItemId?: string
+  /** The provider's original payload, so unknown kinds can still be shown */
+  raw?: unknown
+}
+
+export type FileChange = { path: string; op: 'add' | 'modify' | 'delete'; diff?: string }
+
+export type Item = ItemBase & (
+  | { kind: 'user_message'; content: UserInput[] }
+  | { kind: 'assistant_message'; text: string }
+  | { kind: 'reasoning'; text?: string; summary?: string }
+  | { kind: 'command'; command: string; cwd?: string; output?: string; exitCode?: number }
+  | { kind: 'file_change'; changes: FileChange[] }
+  | { kind: 'tool_call'; name: string; server?: string; input: unknown; output?: unknown; isError?: boolean }
+  | { kind: 'web_search'; query: string; results?: unknown }
+  | { kind: 'plan'; steps: { text: string; status: 'pending' | 'in_progress' | 'done' }[] }
+  | { kind: 'subagent'; description: string }
+  | { kind: 'notice'; level: 'info' | 'warn' | 'error'; text: string }
+)
+
+export type ThreadEvent =
+  | { type: 'thread.created'; thread: ThreadMeta }
+  | { type: 'thread.updated'; patch: Partial<ThreadMeta> }
+  | { type: 'turn.started'; turnId: string; input: UserInput[]; basedOn: number; by: Pubkey }
+  | { type: 'turn.completed'; turnId: string; status: TurnStatus; usage?: Usage; error?: string; checkpoint?: { before: string; after: string } }
+  | { type: 'item.started'; turnId: string; item: Item }
+  | { type: 'item.completed'; turnId: string; item: Item }
+  | { type: 'approval.requested'; turnId: string; approvalId: string; itemId: string; request: ApprovalRequest }
+  | { type: 'approval.resolved'; approvalId: string; decision: Decision; by: Pubkey }
+
+/** A durable event as stored: numbered per thread */
+export type Envelope<T = ThreadEvent> = { seq: number; threadId: string; ts: number } & T
+
+/** Ephemeral: streamed live, never stored */
+export type LiveEvent =
+  /** `field` is the item property the chunk extends: `text` for messages and reasoning, `output` for commands */
+  | { type: 'item.delta'; itemId: string; field: 'text' | 'output'; chunk: string }
+  | { type: 'thread.activity'; activity: Activity }
+
+/*
+ * The `events:<threadId>` channel. The subscriber opens it and sends `{ sinceSeq }`; the node replays
+ * durable events after that seq, sends a snapshot of items still in progress, then streams live.
+ * Closing the channel unsubscribes.
+ */
+export type Subscribe = { sinceSeq: number }
+export type StreamMessage = Envelope | LiveEvent | { type: 'snapshot'; items: Item[]; activity: Activity }
+
+export const eventsChannel = (threadId: string) => `events:${threadId}`
+
+/** How each durable event changes a thread's summary. The node keeps its ThreadMeta this way; clients follow along */
+export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
+  const next = { ...meta, headSeq: event.seq, updatedAt: event.ts }
+  switch (event.type) {
+    case 'thread.created': return { ...event.thread, headSeq: event.seq, updatedAt: event.ts }
+    case 'thread.updated': return { ...next, ...event.patch }
+    case 'turn.started': return { ...next, activity: 'thinking' }
+    case 'turn.completed': return { ...next, activity: 'idle', lastTurn: event.status }
+    case 'approval.requested': return { ...next, activity: 'awaiting_approval' }
+    case 'approval.resolved': return { ...next, activity: 'running_tool' }
+    case 'item.completed': return event.item.kind === 'assistant_message' ? { ...next, preview: event.item.text } : next
+    default: return next
+  }
+}

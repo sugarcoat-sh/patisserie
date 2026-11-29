@@ -1,0 +1,396 @@
+import type { Keypair, Pubkey } from './keys'
+import { KIND, now, seal, unseal, type Event, type Relays } from './nostr'
+
+/*
+ * Each pair of peers holds one long-lived WebRTC connection, set up through sealed Nostr messages,
+ * with many channels on top: `control` for RPC, `events:<threadId>` for a thread's stream, `ssh:<id>` for SSH.
+ */
+
+export type ChannelData = string | Uint8Array
+
+/** A reliable, ordered pipe to one peer. Data channels and channels relayed through another peer both look like this */
+export interface Channel {
+  readonly label: string
+  /** Resolves when the channel closes, from either end */
+  readonly closed: Promise<void>
+  /** Messages that arrive before a listener is set are held for it */
+  onmessage: ((data: ChannelData) => void) | null
+  /** Waits while the send buffer is full, so a fast sender can't swamp a slow link */
+  send(data: ChannelData): Promise<void>
+  close(): void
+}
+
+/** Holds items that arrive before anyone is listening, and hands them over once someone is */
+class Mailbox<T> {
+  private listener: ((item: T) => void) | null = null
+  private readonly held: T[] = []
+
+  public get current() {
+    return this.listener
+  }
+
+  public listen(listener: ((item: T) => void) | null): void {
+    this.listener = listener
+    if (listener) this.held.splice(0).forEach(listener)
+  }
+
+  public deliver(item: T): void {
+    if (this.listener) this.listener(item)
+    else this.held.push(item)
+  }
+}
+
+const HIGH_WATER_MARK = 1 << 20
+const OPEN_TIMEOUT_MS = 15_000
+/** A connection that drops (the network changed, the tab slept) and doesn't recover in this long is closed */
+const DISCONNECTED_GRACE_MS = 10_000
+
+const nextEvent = (target: EventTarget, type: string) =>
+  new Promise<void>((resolve) => target.addEventListener(type, () => resolve(), { once: true }))
+
+class DataChannel implements Channel {
+  public readonly label: string
+  public readonly closed: Promise<void>
+
+  private readonly raw: RTCDataChannel
+  private readonly inbox = new Mailbox<ChannelData>()
+
+  /** `connectionClosed`: the connection it runs on. Browsers don't fire the channel's own `close` when that goes */
+  public constructor(raw: RTCDataChannel, connectionClosed: Promise<void>) {
+    this.raw = raw
+    this.label = raw.label
+    this.closed = Promise.race([nextEvent(raw, 'close'), connectionClosed])
+    raw.binaryType = 'arraybuffer'
+    raw.bufferedAmountLowThreshold = HIGH_WATER_MARK / 2
+    raw.onmessage = ({ data }) => this.inbox.deliver(typeof data === 'string' ? data : new Uint8Array(data))
+  }
+
+  public get onmessage() {
+    return this.inbox.current
+  }
+
+  public set onmessage(listener) {
+    this.inbox.listen(listener)
+  }
+
+  /** Resolves once the channel can carry data. On a live connection that takes moments, so a wait means it's dead */
+  public async opened(): Promise<this> {
+    if (this.raw.readyState === 'connecting') {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('Timed out opening a channel')), OPEN_TIMEOUT_MS)))
+      try {
+        await Promise.race([nextEvent(this.raw, 'open'), timeout])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    return this
+  }
+
+  public async send(data: ChannelData): Promise<void> {
+    if (this.raw.bufferedAmount > HIGH_WATER_MARK) await nextEvent(this.raw, 'bufferedamountlow')
+    this.raw.send(data as string & Uint8Array<ArrayBuffer>)
+  }
+
+  public close(): void {
+    this.raw.close()
+  }
+}
+
+/** An offer needs a data channel to negotiate the transport for all the others. This one carries nothing */
+const BOOTSTRAP_CHANNEL = 'bootstrap'
+const ICE_GATHER_TIMEOUT_MS = 2_000
+const CONNECT_TIMEOUT_MS = 30_000
+
+/** One WebRTC connection to one peer */
+export class Peer {
+  public readonly pubkey: Pubkey
+  public readonly closed: Promise<void>
+
+  private readonly rtc: RTCPeerConnection
+  private readonly incoming = new Mailbox<Channel>()
+  private markClosed!: () => void
+
+  public constructor(pubkey: Pubkey, rtc: RTCPeerConnection) {
+    this.pubkey = pubkey
+    this.rtc = rtc
+    this.closed = new Promise((resolve) => (this.markClosed = resolve))
+    rtc.ondatachannel = ({ channel }) => {
+      if (channel.label !== BOOTSTRAP_CHANNEL) this.incoming.deliver(new DataChannel(channel, this.closed))
+    }
+    let grace: ReturnType<typeof setTimeout> | undefined
+    rtc.onconnectionstatechange = () => {
+      clearTimeout(grace)
+      if (rtc.connectionState === 'failed' || rtc.connectionState === 'closed') this.close()
+      // 'disconnected' can recover by itself; if it doesn't, it's as good as failed (browsers can take much longer to say so)
+      else if (rtc.connectionState === 'disconnected') grace = setTimeout(() => this.close(), DISCONNECTED_GRACE_MS)
+    }
+  }
+
+  /** Channels the other side opens. Ones that arrive before a listener is set are held for it */
+  public set onchannel(listener: ((channel: Channel) => void) | null) {
+    this.incoming.listen(listener)
+  }
+
+  /** A channel that won't open means the connection is dead: close it, so the next try dials afresh */
+  public async open(label: string): Promise<Channel> {
+    try {
+      return await new DataChannel(this.rtc.createDataChannel(label), this.closed).opened()
+    } catch (error) {
+      this.close()
+      throw error
+    }
+  }
+
+  public close(): void {
+    this.rtc.close()
+    this.markClosed()
+  }
+
+  public async createOffer(): Promise<string> {
+    this.rtc.createDataChannel(BOOTSTRAP_CHANNEL)
+    await this.rtc.setLocalDescription(await this.rtc.createOffer())
+    return this.gatheredDescription()
+  }
+
+  public async answerOffer(offer: string): Promise<string> {
+    await this.rtc.setRemoteDescription({ type: 'offer', sdp: offer })
+    await this.rtc.setLocalDescription(await this.rtc.createAnswer())
+    return this.gatheredDescription()
+  }
+
+  public async acceptAnswer(answer: string): Promise<void> {
+    await this.rtc.setRemoteDescription({ type: 'answer', sdp: answer })
+  }
+
+  public connected(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out connecting')), CONNECT_TIMEOUT_MS)
+      const check = () => {
+        if (this.rtc.connectionState === 'connected') resolve()
+        else if (this.rtc.connectionState === 'failed' || this.rtc.connectionState === 'closed') reject(new Error('Connection failed'))
+        else return
+        clearTimeout(timer)
+        this.rtc.removeEventListener('connectionstatechange', check)
+      }
+      this.rtc.addEventListener('connectionstatechange', check)
+      check()
+    })
+  }
+
+  /**
+   * The local description once ICE candidates are in it. Sending one complete description, rather than
+   * trickling candidates, keeps signaling to one message each way; with STUN only, gathering is quick.
+   */
+  private async gatheredDescription(): Promise<string> {
+    if (this.rtc.iceGatheringState !== 'complete') {
+      await Promise.race([
+        nextEvent(this.rtc, 'icegatheringstatechange').then(() => this.gatheredDescription()),
+        new Promise((resolve) => setTimeout(resolve, ICE_GATHER_TIMEOUT_MS)),
+      ])
+    }
+    return this.rtc.localDescription!.sdp
+  }
+}
+
+type Signal = { type: 'offer' | 'answer'; session: string; sdp: string }
+
+type Dial = {
+  session: string
+  answer: (sdp: string) => void
+  result: Promise<Peer>
+  /** Both sides dialed at once and theirs won: finish with their connection instead */
+  yieldTo: (incoming: Promise<Peer>) => void
+}
+
+/** Offers older than this are replays, or too stale to answer */
+const SIGNAL_MAX_AGE_SECONDS = 60
+
+export type PeersDeps = {
+  me: Keypair
+  relays: Relays
+  /** The platform's RTCPeerConnection: the browser's own, or node-datachannel's polyfill */
+  createConnection: (config: RTCConfiguration) => RTCPeerConnection
+  /** STUN servers, read for each new connection so settings changes apply */
+  iceServers: () => RTCIceServer[]
+  /** Who may connect to us. Asked for every incoming offer */
+  accept: (pubkey: Pubkey) => boolean
+  /** Told about offers refused and connections that never came up, which otherwise fail silently */
+  log?: (message: string) => void
+}
+
+/** Every connection this peer holds, dialed or answered */
+export class Peers {
+  /** Called once for each new connection, whichever side started it */
+  public onpeer: ((peer: Peer) => void) | null = null
+
+  private readonly deps: PeersDeps
+  private readonly connections = new Map<Pubkey, Peer>()
+  private readonly dials = new Map<Pubkey, Dial>()
+  private readonly answeredSessions = new Set<string>()
+  /** Offers from peers we couldn't accept yet, kept until `reconsider` or until they go stale */
+  private readonly held = new Map<string, { from: Pubkey; signal: Signal; sentAt: number }>()
+  private stopListening: (() => void) | null = null
+
+  public constructor(deps: PeersDeps) {
+    this.deps = deps
+  }
+
+  public start(): void {
+    const filter = { kinds: [KIND.sealed], '#p': [this.deps.me.pubkey], since: now() - SIGNAL_MAX_AGE_SECONDS }
+    this.stopListening = this.deps.relays.subscribe(filter, (event) => this.onSignal(event))
+  }
+
+  public stop(): void {
+    this.stopListening?.()
+    for (const peer of this.connections.values()) peer.close()
+  }
+
+  public get(pubkey: Pubkey): Peer | undefined {
+    return this.connections.get(pubkey)
+  }
+
+  /**
+   * Answer held offers that are now acceptable. Call it when who may connect could have changed: a
+   * node just starting up hears offers before it has read the mesh that makes the sender a member.
+   */
+  public reconsider(): void {
+    for (const [session, { from, signal, sentAt }] of this.held) {
+      if (now() - sentAt > SIGNAL_MAX_AGE_SECONDS) this.held.delete(session)
+      else if (this.deps.accept(from)) {
+        this.held.delete(session)
+        this.answerOffer(from, signal)
+      }
+    }
+  }
+
+  /** Drop connections to peers that may no longer connect, e.g. after a revocation */
+  public prune(allowed: (pubkey: Pubkey) => boolean): void {
+    for (const [pubkey, peer] of this.connections) if (!allowed(pubkey)) peer.close()
+  }
+
+  /** The connection to `pubkey`, reusing the one we have or one already being dialed */
+  public connect(pubkey: Pubkey): Promise<Peer> {
+    const peer = this.connections.get(pubkey)
+    if (peer) return Promise.resolve(peer)
+    return this.dials.get(pubkey)?.result ?? this.dial(pubkey)
+  }
+
+  /** Open a channel to `target`, directly or through `via`, a peer that forwards for it (its parent) */
+  public async open(target: Pubkey, label: string, via?: Pubkey): Promise<Channel> {
+    if (!via) return (await this.connect(target)).open(label)
+    return (await this.connect(via)).open(relayLabel(target, label))
+  }
+
+  private dial(pubkey: Pubkey): Promise<Peer> {
+    const session = crypto.randomUUID()
+    const peer = this.createPeer(pubkey)
+    let answer!: (sdp: string) => void
+    let yieldTo!: (incoming: Promise<Peer>) => void
+    const answered = new Promise<string>((resolve) => (answer = resolve))
+    const yielded = new Promise<Peer>((resolve) => (yieldTo = (incoming) => {
+      peer.close()
+      resolve(incoming)
+    }))
+
+    const ours = this.offer(peer, session, answered)
+    ours.catch(() => peer.close())
+    const result = Promise.race([ours, yielded]).finally(() => this.dials.delete(pubkey))
+    this.dials.set(pubkey, { session, answer, result, yieldTo })
+    return result
+  }
+
+  private async offer(peer: Peer, session: string, answer: Promise<string>): Promise<Peer> {
+    await this.signal(peer.pubkey, { type: 'offer', session, sdp: await peer.createOffer() })
+    // A peer that won't have us never answers, so don't wait forever
+    const noAnswer = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('No answer')), CONNECT_TIMEOUT_MS))
+    await peer.acceptAnswer(await Promise.race([answer, noAnswer]))
+    await peer.connected()
+    return this.register(peer)
+  }
+
+  private async answer(from: Pubkey, { session, sdp }: Signal): Promise<Peer> {
+    const peer = this.createPeer(from)
+    try {
+      await this.signal(from, { type: 'answer', session, sdp: await peer.answerOffer(sdp) })
+      await peer.connected()
+    } catch (error) {
+      peer.close()
+      throw error
+    }
+    return this.register(peer)
+  }
+
+  private onSignal(event: Event): void {
+    const unsealed = unseal(event, this.deps.me)
+    if (!unsealed || now() - unsealed.sentAt > SIGNAL_MAX_AGE_SECONDS) return
+    const { from } = unsealed
+    const signal = unsealed.message as Signal
+    const dial = this.dials.get(from)
+
+    if (signal.type === 'answer') {
+      if (dial?.session === signal.session) dial.answer(signal.sdp)
+      return
+    }
+    if (signal.type !== 'offer' || this.answeredSessions.has(signal.session) || this.held.has(signal.session)) return
+    if (!this.deps.accept(from)) {
+      // Not (yet) a member. Held rather than refused, in case we just haven't read the mesh yet
+      for (const [session, held] of this.held) if (now() - held.sentAt > SIGNAL_MAX_AGE_SECONDS) this.held.delete(session)
+      this.held.set(signal.session, { from, signal, sentAt: unsealed.sentAt })
+      return this.deps.log?.(`Holding a connection from ${from}: not a member of the mesh as far as this node knows yet`)
+    }
+    this.answerOffer(from, signal)
+  }
+
+  private answerOffer(from: Pubkey, signal: Signal): void {
+    this.answeredSessions.add(signal.session)
+    const dial = this.dials.get(from)
+    // Both sides dialed at once: the offer from the lower key wins
+    if (dial && this.deps.me.pubkey < from) return
+    const incoming = this.answer(from, signal)
+    incoming.catch((error: Error) => this.deps.log?.(`Couldn’t connect to ${from}: ${error.message}`))
+    dial?.yieldTo(incoming)
+  }
+
+  private register(peer: Peer): Peer {
+    const previous = this.connections.get(peer.pubkey)
+    this.connections.set(peer.pubkey, peer)
+    void peer.closed.then(() => {
+      if (this.connections.get(peer.pubkey) === peer) this.connections.delete(peer.pubkey)
+    })
+    // A fresh offer from a peer we're connected to means it restarted: the old connection is dead
+    previous?.close()
+    this.onpeer?.(peer)
+    return peer
+  }
+
+  private createPeer(pubkey: Pubkey): Peer {
+    return new Peer(pubkey, this.deps.createConnection({ iceServers: this.deps.iceServers() }))
+  }
+
+  private async signal(to: Pubkey, signal: Signal): Promise<void> {
+    await this.deps.relays.publish(seal(signal, this.deps.me, to))
+  }
+}
+
+/*
+ * Relaying: a peer we can't reach directly (a thread's container behind its host's NAT) is reached
+ * through one we can (its parent). We open `relay:<target>:<label>` on the parent; the parent opens
+ * `from:<us>:<label>` on its connection to the target and pipes the two together. The target trusts
+ * the `from` only because its parent says so, and its parent created it.
+ */
+export const relayLabel = (target: Pubkey, label: string) => `relay:${target}:${label}`
+export const forwardedLabel = (origin: Pubkey, label: string) => `from:${origin}:${label}`
+
+export function parseRoutedLabel(label: string): { route: 'relay' | 'from'; pubkey: Pubkey; label: string } | null {
+  const match = /^(relay|from):([0-9a-f]{64}):(.+)$/.exec(label)
+  return match ? { route: match[1] as 'relay' | 'from', pubkey: match[2]!, label: match[3]! } : null
+}
+
+/** Join two channels so bytes flow both ways, closing each when the other closes */
+export function pipe(a: Channel, b: Channel): void {
+  a.onmessage = (data) => void b.send(data)
+  b.onmessage = (data) => void a.send(data)
+  void a.closed.then(() => b.close())
+  void b.closed.then(() => a.close())
+}

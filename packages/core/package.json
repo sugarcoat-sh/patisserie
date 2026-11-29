@@ -1,0 +1,24 @@
+{
+  "name": "@agint/core",
+  "version": "0.1.0",
+  "description": "Shared by every Agint package: keys, mesh records, transport, RPC and the thread event model",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./dev-relay": "./tools/dev-relay.ts"
+  },
+  "files": ["src", "tools"],
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "bun test",
+    "relay": "bun tools/dev-relay.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.0.1",
+    "nostr-tools": "^2.26.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.3",
+    "typescript": "~6.0.2"
+  }
+}
