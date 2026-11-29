@@ -22,8 +22,15 @@ import { updateFeed } from './update-feed.mjs'
 const config = {}
 
 if (process.platform === 'darwin') {
-  if (developerId()) console.log('▸ Signing with the Developer ID in the keychain')
-  else {
+  const identity = developerId()
+  if (identity) {
+    console.log(`▸ Signing as ${identity}${notarizing() ? ', then notarizing' : ' (not notarized: no Apple credentials set)'}`)
+    // By name, when it came from the keychain: there may be other (development) certificates beside it
+    if (identity !== 'CSC_LINK / CSC_NAME') config.mac = { identity: identity.replace(/^Developer ID Application: /, '') }
+  } else if (notarizing()) {
+    // Apple only notarizes Developer ID signatures: don't upload an ad hoc build for it to refuse
+    throw new Error('Apple credentials are set, but there’s no valid “Developer ID Application” certificate in the keychain (security find-identity -v -p codesigning)')
+  } else {
     console.log('▸ No Developer ID certificate: signing ad hoc (not notarized)')
     config.mac = { identity: '-', notarize: false }
   }
@@ -39,11 +46,19 @@ if (feed) {
 
 await build({ config, publish: 'never', dir: process.argv.includes('--dir') })
 
+/** The Developer ID to sign with: CSC_LINK / CSC_NAME, or the first valid one in the keychain */
 function developerId() {
-  if (process.env.CSC_LINK || process.env.CSC_NAME) return true
+  if (process.env.CSC_LINK || process.env.CSC_NAME) return 'CSC_LINK / CSC_NAME'
   try {
-    return execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' }).includes('Developer ID Application')
+    const identities = execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' })
+    return identities.match(/"(Developer ID Application: [^"]+)"/)?.[1] ?? null
   } catch {
-    return false
+    return null
   }
+}
+
+/** Credentials electron-builder notarizes with (it reads them itself) */
+function notarizing() {
+  const env = process.env
+  return Boolean(env.APPLE_KEYCHAIN_PROFILE || (env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID) || (env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER))
 }
