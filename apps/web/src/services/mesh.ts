@@ -1,7 +1,7 @@
 import { computed, shallowRef, watch, type ComputedRef, type ShallowRef } from "vue";
 import {
   ADVERT_INTERVAL_SECONDS, advertFilter, fingerprint, MeshSync, now, readAdvert,
-  type Keypair, type LinkRequest, type MeshView, type NodeRecord, type Pubkey, type Relays, type SeenAdvert, type Signed,
+  type Keypair, type LinkRequest, type MeshView, type NodeRecord, type Pubkey, type Relays, type Scope, type SeenAdvert, type Signed,
 } from "@agint/core";
 
 import { thisDeviceName, type Device, type DeviceKeys, type Identity } from "./identity";
@@ -70,13 +70,21 @@ export class Mesh {
 
   /**
    * Adopt a node: record it in the mesh, hand it the mesh key so it can read the mesh (and so accept
-   * our connections), and optionally let it start thread containers.
+   * our connections), and optionally let it start thread containers (in the folders `scope` allows).
    */
-  public async adopt(advert: SeenAdvert, { allowSpawn }: { allowSpawn: boolean }): Promise<void> {
+  public async adopt(advert: SeenAdvert, { allowSpawn, scope }: { allowSpawn: boolean; scope?: Scope }): Promise<void> {
     const sync = this.requireSync();
     await sync.publish({ type: 'node', subject: advert.pubkey, name: advert.name, capabilities: advert.capabilities, tags: [], sshKey: advert.sshKey });
-    if (allowSpawn) await sync.publish({ type: 'delegation', subject: advert.pubkey, role: 'spawner' });
+    if (allowSpawn) await sync.publish({ type: 'delegation', subject: advert.pubkey, role: 'spawner', ...(scope ? { scope } : {}) });
     await sync.shareKey(advert.pubkey);
+  }
+
+  /** Stop listing a node's advert (it was removed, and its last advert would otherwise linger until stale) */
+  public forgetAdvert(node: Pubkey): void {
+    if (!this.adverts.value.has(node)) return;
+    const adverts = new Map(this.adverts.value);
+    adverts.delete(node);
+    this.adverts.value = adverts;
   }
 
   /** Revoke a node: every peer stops accepting it, and a new mesh key keeps it out of what comes next */

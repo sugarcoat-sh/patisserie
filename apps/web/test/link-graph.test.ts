@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, test } from 'vitest'
 
 import { GRAPH_HEIGHT, GRAPH_WIDTH, arrowPath, circleLayout, clampToGraph, hit, nodeBox } from '@/lib/link-graph'
 

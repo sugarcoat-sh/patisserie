@@ -14,6 +14,7 @@ import { Connections } from "./connections";
 import { Vault } from "./vault";
 import { Pairing } from "./pairing";
 import { Folders } from "./folders";
+import { Desktop } from "./desktop";
 import { Dev } from "./dev";
 import type { PageName } from "@/scene";
 import { inject, watch } from "vue";
@@ -33,6 +34,7 @@ export type AppDeps = {
   dictation: Dictation;
   navigation: Navigation<PageName>;
   dev: Dev;
+  desktop: Desktop;
 }
 
 export class App {
@@ -50,6 +52,8 @@ export class App {
   public dictation: Dictation;
   public navigation: Navigation<PageName>;
   public dev: Dev;
+  /** The desktop app's servers on this computer (`available` is false in a browser) */
+  public desktop: Desktop;
 
   public constructor(deps: AppDeps) {
     this.settings = deps.settings;
@@ -66,6 +70,7 @@ export class App {
     this.dictation = deps.dictation;
     this.navigation = deps.navigation;
     this.dev = deps.dev;
+    this.desktop = deps.desktop;
   }
 
   /** `scene` and `pages` come from main.ts, so services never import page components */
@@ -103,7 +108,9 @@ export class App {
 
     const dev = new Dev({ settings, threads, servers, messages });
 
-    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, messages, composer, dictation, navigation, dev });
+    const desktop = new Desktop({ identity, mesh, settings });
+
+    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, messages, composer, dictation, navigation, dev, desktop });
   }
 }
 

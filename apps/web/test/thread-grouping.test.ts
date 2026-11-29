@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, test } from 'vitest'
 
 import { threadGroupTree } from '@/lib/thread-grouping'
 import type { Thread, ThreadStatus } from '@/services/threads'

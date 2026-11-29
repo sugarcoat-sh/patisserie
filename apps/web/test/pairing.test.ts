@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, expect, test } from 'vitest'
 
 import { RelayPool } from '@agint/core'
 
@@ -27,7 +27,7 @@ class MemoryStorage extends BaseStorage {
   public async has(key: string) { return this.values.has(key) }
 }
 
-const relay = startRelay(0)
+const relay = await startRelay(0)
 const url = `ws://localhost:${relay.port}`
 const pools: RelayPool[] = []
 
@@ -51,14 +51,14 @@ const waitFor = async <T>(check: () => T | undefined | false, timeoutMs = 10_000
   while (Date.now() < deadline) {
     const value = check()
     if (value) return value
-    await Bun.sleep(50)
+    await new Promise((resolve) => setTimeout(resolve, 50))
   }
   throw new Error('Timed out')
 }
 
 afterAll(() => {
   pools.forEach((pool) => pool.close())
-  relay.stop(true)
+  void relay.stop()
 })
 
 test('pair a device by QR, share the vault with it, then remove it', async () => {
@@ -86,7 +86,7 @@ test('pair a device by QR, share the vault with it, then remove it', async () =>
   await first.vault.rotate()
   await first.vault.save({ CLAUDE_CODE_OAUTH_TOKEN: 'rotated' })
   await waitFor(() => first.mesh.devices.value.length === 1)
-  await Bun.sleep(500)
+  await new Promise((resolve) => setTimeout(resolve, 500))
   expect(second.vault.env.value.CLAUDE_CODE_OAUTH_TOKEN).toBe('secret')
 }, 30_000)
 

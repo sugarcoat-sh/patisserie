@@ -96,6 +96,8 @@
       </button>
     </SettingsSection>
 
+    <ThisComputerSection />
+
     <SettingsSection title="Servers" :icon="RiServerLine">
       <ul class="divide-y">
         <li v-for="server in app.servers.servers.value" :key="server.id" class="flex items-center gap-3 px-4 py-3">
@@ -123,10 +125,10 @@
         </li>
       </ul>
 
-      <template v-if="app.mesh.available.value.length">
+      <template v-if="waiting.length">
         <p class="border-t px-4 pt-3 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Waiting to be adopted</p>
         <ul class="divide-y">
-          <li v-for="advert in app.mesh.available.value" :key="advert.pubkey" class="flex flex-wrap items-center gap-3 px-4 py-3">
+          <li v-for="advert in waiting" :key="advert.pubkey" class="flex flex-wrap items-center gap-3 px-4 py-3">
             <span class="flex min-w-0 flex-1 flex-col">
               <span class="truncate text-sm font-medium">{{ advert.name }}</span>
               <span class="text-xs text-muted-foreground">
@@ -236,6 +238,7 @@ import PageShell from '@/components/layout/PageShell.vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import CredentialsSection from '@/components/settings/CredentialsSection.vue'
 import LinksSection from '@/components/settings/LinksSection.vue'
+import ThisComputerSection from '@/components/settings/ThisComputerSection.vue'
 import AccountKeyForm from '@/components/auth/AccountKeyForm.vue'
 import ThreadGroupingEditor from '@/components/settings/ThreadGroupingEditor.vue'
 import SegmentedControl from '@/components/ui/segmented/SegmentedControl.vue'
@@ -260,6 +263,9 @@ const removeDevice = async (deviceId: string) => {
 }
 
 const deviceIcon = (name: string) => (/iOS|Android/.test(name) ? RiSmartphoneLine : RiComputerLine)
+
+/** Nodes to adopt by hand: not the ones on this computer, which the desktop app adopts itself */
+const waiting = computed(() => app.mesh.available.value.filter((advert) => !app.desktop.local.value.has(advert.pubkey)))
 
 /** Thread containers are allowed unless unticked */
 const allowSpawn = ref<Record<string, boolean>>({})

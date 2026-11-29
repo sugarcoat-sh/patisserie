@@ -56,10 +56,12 @@ export class Servers {
     setInterval(() => this.connectAll(), RECONNECT_INTERVAL_MS);
 
     // Back from the background or offline: connections may have died quietly meanwhile, so check them all now
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') void this.recheck();
-    });
-    window.addEventListener('online', () => void this.recheck());
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') void this.recheck();
+      });
+      window.addEventListener('online', () => void this.recheck());
+    }
   }
 
   /** Check every connection, reconnecting the ones that turn out dead (and the ones already down) */

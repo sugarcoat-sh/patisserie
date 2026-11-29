@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, test } from 'vitest'
 import type { Envelope, Item } from '@agint/core'
 
 import { projectMessages, turnTimings } from '@/lib/thread-projection'
