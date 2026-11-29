@@ -15,7 +15,7 @@
     "erasableSyntaxOnly": true,
     "isolatedModules": true,
     "moduleDetection": "force",
-    "types": ["bun"]
+    "types": ["node"]
   },
   "include": ["src", "tools"]
 }

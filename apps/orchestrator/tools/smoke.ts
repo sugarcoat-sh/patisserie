@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S npx tsx
 /*
  * Smoke test for the Docker setup: `npm run smoke` (from orchestrator/)
  *
@@ -12,6 +12,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
@@ -22,7 +23,7 @@ import {
 
 const PROJECT = 'agint-smoke'
 const RELAY = 'ws://localhost:7777'
-const root = join(import.meta.dir, '..')
+const root = join(import.meta.dirname, '..')
 
 const account = generateKeypair()
 const device = generateKeypair()
@@ -55,7 +56,7 @@ const waitFor = async <T>(what: string, check: () => T | undefined | false | Pro
     } catch {
       // Not yet
     }
-    await Bun.sleep(500)
+    await sleep(500)
   }
   throw new Error(`Timed out waiting for ${what}`)
 }

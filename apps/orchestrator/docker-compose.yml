@@ -1,7 +1,7 @@
 # The mesh, on one Docker host: an orchestrator that starts one container per thread.
 #
 #   1. Copy .env.example to .env and fill it in (your account key comes from the app: Settings → Account)
-#   2. docker compose --profile build build   # also builds agint/node, the image threads run in
+#   2. npm run images   # builds the bundles, then this image and agint/node (the image threads run in)
 #   3. docker compose up -d
 #   4. In the app, adopt the orchestrator (compare the fingerprint in `docker compose logs orchestrator`)
 
@@ -9,7 +9,6 @@ services:
   orchestrator:
     build:
       context: .
-      additional_contexts: { core: ../core, meshd: ../meshd }
     image: agint/orchestrator
     restart: unless-stopped
     environment:
@@ -55,9 +54,9 @@ services:
   # Not a service: builds the image thread containers run in
   node-image:
     build:
-      context: ../node
+      context: ../meshd
+      dockerfile: ../node/Dockerfile
       target: node
-      additional_contexts: { core: ../core, meshd: ../meshd }
     image: agint/node
     profiles: [build]
 

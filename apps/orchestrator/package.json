@@ -5,20 +5,28 @@
   "description": "meshd with a Docker runtime: one container per thread",
   "type": "module",
   "scripts": {
-    "start": "bun src/main.ts",
+    "start": "tsx src/main.ts",
+    "build": "node tools/build.mjs",
     "typecheck": "tsc",
-    "build": "docker compose --profile build build",
-    "smoke": "bun tools/smoke.ts"
+    "images": "npm run build && npm --prefix ../meshd run build && docker compose --profile build build",
+    "smoke": "tsx tools/smoke.ts",
+    "smoke:local": "tsx tools/host-smoke.ts"
   },
   "dependencies": {
     "@agint/core": "file:../core",
     "@agint/meshd": "file:../meshd",
-    "dockerode": "^5.0.1"
+    "@anthropic-ai/claude-agent-sdk": "^0.3.332",
+    "dockerode": "^5.0.1",
+    "node-datachannel": "^0.33.6"
   },
   "devDependencies": {
-    "@types/bun": "^1.3.3",
     "@types/dockerode": "^4.0.1",
-    "node-datachannel": "^0.33.6",
+    "@types/node": "^24.19.4",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
     "typescript": "~6.0.2"
+  },
+  "engines": {
+    "node": ">=22.13"
   }
 }
