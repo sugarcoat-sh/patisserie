@@ -10,7 +10,11 @@ meshd that starts a child node for each new thread, reached through the orchestr
 
 It uses `@patisserie/core` and `@patisserie/meshd` from the workspace (`npm install` at the repository root). `npm run build` bundles it, with meshd beside it (the host runtime runs that), into `dist/`.
 
-## Running it in Docker
+## The published image
+
+`ghcr.io/sugarcoat-sh/patisserie-orchestrator` (amd64 and arm64), with `ghcr.io/sugarcoat-sh/patisserie-node` beside it: the thread image, which it pulls the first time a thread starts. `.github/workflows/images.yml` publishes both with each environment release (`environment-v<version>`: tagged `<version>` and `latest`). Settings → *Run a server elsewhere* in the app gives the `docker run` command and the Compose service, with the account filled in.
+
+## Running it in Docker (from source)
 
 ```sh
 cp .env.example .env              # MESHD_ACCOUNT, MESHD_RELAYS, CODE_DIR, credentials

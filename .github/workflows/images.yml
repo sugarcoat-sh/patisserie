@@ -1,0 +1,79 @@
+# Publishes the server's Docker images to GitHub's container registry (ghcr.io), for amd64 and arm64:
+#
+#   ghcr.io/sugarcoat-sh/patisserie-orchestrator   the server: meshd that starts a container per thread
+#   ghcr.io/sugarcoat-sh/patisserie-node           the image each thread runs in, which the
+#                                                  orchestrator pulls (it names it, same version)
+#
+# Each is tagged with the environment's version and latest. It runs with each environment release
+# (environment-v<version>), so the images and the environment desktop apps install match; run it by
+# hand to publish main as edge. Settings → Run a server elsewhere, in the app, uses latest.
+name: Images
+
+on:
+  push:
+    tags: ['environment-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Bundles
+        run: |
+          npm run build -w @patisserie/meshd
+          npm run build -w @patisserie/orchestrator
+      - name: Names and tags
+        run: |
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          if [[ "$GITHUB_REF" == refs/tags/environment-v* ]]; then
+            version="${GITHUB_REF_NAME#environment-v}"
+            tags=("$version" latest)
+          else
+            version="edge-${GITHUB_SHA::7}"
+            tags=("$version" edge)
+          fi
+          echo "NODE_IMAGE=$registry/patisserie-node:$version" >> "$GITHUB_ENV"
+          for name in node orchestrator; do
+            list=$(printf "$registry/patisserie-$name:%s," "${tags[@]}")
+            echo "${name^^}_TAGS=${list%,}" >> "$GITHUB_ENV"
+          done
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: The thread image
+        uses: docker/build-push-action@v6
+        with:
+          context: packages/meshd
+          file: apps/node/Dockerfile
+          target: node
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.NODE_TAGS }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=The image a Patisserie thread runs in
+      - name: The orchestrator
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/orchestrator
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: CHILD_IMAGE=${{ env.NODE_IMAGE }}
+          tags: ${{ env.ORCHESTRATOR_TAGS }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=A Patisserie server that runs each thread in its own container

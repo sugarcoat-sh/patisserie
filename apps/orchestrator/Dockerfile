@@ -3,6 +3,11 @@
 # holds the orchestrator and meshd bundles):
 #
 #   npm run build && docker build -t patisserie/orchestrator .
+#
+# Published (.github/workflows/images.yml) as ghcr.io/sugarcoat-sh/patisserie-orchestrator, with
+# CHILD_IMAGE naming the thread image published beside it, which it pulls the first time. Run with
+# the Docker socket, its state, the shared volumes and the code folder at the same path as on the
+# host (thread containers mount it by host path). Settings → Run a server elsewhere has the commands.
 
 FROM node:22-alpine
 # util-linux-misc: `script`, the terminal Claude Code's sign-in needs
@@ -12,6 +17,13 @@ COPY dist/package.json /app/package.json
 RUN cd /app && npm install --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY dist/ /app/
 ENV IS_SANDBOX=1
+# The image threads run in, and what they share with it: harness CLIs installed on first use, and
+# Codex's sign-in (`docker exec <it> codex login --device-auth` signs them all in). Mount these
+# volumes by these names
+ARG CHILD_IMAGE=patisserie/node
+ENV MESHD_CHILD_IMAGE=$CHILD_IMAGE
+ENV MESHD_HARNESS_DIR=/opt/harnesses
+ENV MESHD_CHILD_VOLUMES=patisserie-harnesses:/opt/harnesses,patisserie-codex:/root/.codex
 WORKDIR /workspace
 VOLUME /var/lib/meshd
 ENTRYPOINT ["node", "/app/orchestrator.mjs"]

@@ -37,15 +37,18 @@ export async function works(program: string, args: string[]): Promise<boolean> {
 
 /**
  * The image threads run in, built here the first time it's needed (from the folder the desktop app
- * ships, holding its Dockerfile), so there's no registry to pull from. Once per image per process.
+ * ships, holding its Dockerfile), or else pulled from its registry (the published orchestrator's
+ * image names the published thread image). Once per image per process.
  */
 export type ImageBuilderDeps = {
   /** Is the image there? */
   has: (image: string) => Promise<boolean>
   /** Build it from a folder with a Dockerfile */
   build: (image: string, context: string) => Promise<void>
-  /** Where to build each image from; images not listed must already be there */
+  /** Where to build each image from; images not listed are pulled, if there's a pull */
   contexts: Record<string, string>
+  /** Pull it from its registry */
+  pull?: (image: string) => Promise<void>
 }
 
 export class ImageBuilder {
@@ -60,6 +63,12 @@ export class ImageBuilder {
     const pending = this.building.get(image) ?? (async () => {
       if (await this.deps.has(image)) return
       const context = this.deps.contexts[image]
+      if (!context && this.deps.pull) {
+        console.log(`Pulling ${image} (only the first time)…`)
+        await this.deps.pull(image)
+        console.log(`Pulled ${image}.`)
+        return
+      }
       if (!context) throw new Error(`The image ${image} isn’t here, and there’s nothing to build it from`)
       console.log(`Building ${image} from ${context} (only the first time; it takes a few minutes)…`)
       await this.deps.build(image, context)

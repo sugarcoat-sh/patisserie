@@ -41,6 +41,12 @@ export class DockerRuntime implements ContainerRuntime {
       has: (image) => deps.docker.getImage(image).inspect().then(() => true, () => false),
       build: async (image, context) => void await cli('docker', ['build', '-t', image, context], { log: (line) => console.log(`  ${line}`) }),
       contexts: deps.imageContexts ?? {},
+      pull: (image) => new Promise((resolve, reject) => {
+        deps.docker.pull(image, (error: Error | null, stream: NodeJS.ReadableStream) => {
+          if (error) return reject(new Error(`Couldn’t pull ${image}: ${error.message}`))
+          deps.docker.modem.followProgress(stream, (failed: Error | null) => (failed ? reject(new Error(`Couldn’t pull ${image}: ${failed.message}`)) : resolve()))
+        })
+      }),
     })
   }
 
