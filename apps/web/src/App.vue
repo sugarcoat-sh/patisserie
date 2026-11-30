@@ -54,6 +54,21 @@ body,
   overflow: hidden;
 }
 
+/*
+ * iOS home screen app: drawn under the status bar (black-translucent, see index.html), its 100dvh is
+ * still the screen less the status bar, leaving a strip at the bottom. Add it back. Only there
+ * (standalone, and iOS's WebKit: -webkit-touch-callout), since browsers and Android measure right
+ */
+@media (display-mode: standalone) {
+  @supports (-webkit-touch-callout: none) {
+    html,
+    body,
+    #app {
+      height: calc(100dvh + env(safe-area-inset-top));
+    }
+  }
+}
+
 /* The router paints the scene black by default; show the app surface behind transitions instead */
 .nvo-scene {
   background: var(--background);
