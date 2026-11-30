@@ -80,16 +80,21 @@ body,
 }
 
 /*
- * iOS home screen app: drawn under the status bar (black-translucent, see index.html), its 100dvh is
- * still the screen less the status bar, leaving a strip at the bottom. Add it back. Only there
- * (standalone, and iOS's WebKit: -webkit-touch-callout), since browsers and Android measure right
+ * iOS home screen app: drawn under the status bar (black-translucent, see index.html), 100dvh isn't
+ * dependable: sometimes the screen less the status bar (a strip at the bottom), sometimes all of it.
+ * Pinned to the edges instead, the app is whatever the screen is. Only there (standalone, and iOS's
+ * WebKit: -webkit-touch-callout), since browsers and Android measure right
  */
 @media (display-mode: standalone) {
   @supports (-webkit-touch-callout: none) {
     html,
-    body,
+    body {
+      height: 100%;
+    }
     #app {
-      height: calc(100dvh + env(safe-area-inset-top));
+      position: fixed;
+      inset: 0;
+      height: auto;
     }
   }
 }
