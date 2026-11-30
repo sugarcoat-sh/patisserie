@@ -521,7 +521,7 @@ fn show_window(app: &AppHandle) {
 /// current one. PATISSERIE_WEB_URL when the app runs (a local `vite` in development, say), else the
 /// one built in (the same variable when it was built), else the hosted app
 pub(crate) fn web_url() -> Url {
-    const HOSTED: &str = "https://patisserie.harvmaster.com/";
+    const HOSTED: &str = "https://www.patisserie.harvmaster.com/";
     let configured = std::env::var("PATISSERIE_WEB_URL").ok().filter(|url| !url.trim().is_empty()).or(option_env!("PATISSERIE_WEB_URL").map(str::to_string));
     configured
         .and_then(|url| match Url::parse(url.trim()) {

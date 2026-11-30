@@ -1,6 +1,6 @@
 # @patisserie/desktop
 
-Patisserie for macOS and Linux: the hosted web app (https://patisserie.harvmaster.com) in a [Tauri](https://tauri.app) window (the system's own webview: WebKit on macOS, WebKitGTK on Linux), plus **local environments**, servers on this computer. The app is only the window: the web app isn't built into it, so it's always the current one, and needs the network to open. What servers run on is the **local environment**, which the app downloads and installs the first time someone adds one, instead of shipping it:
+Patisserie for macOS and Linux: the hosted web app (https://www.patisserie.harvmaster.com) in a [Tauri](https://tauri.app) window (the system's own webview: WebKit on macOS, WebKitGTK on Linux), plus **local environments**, servers on this computer. The app is only the window: the web app isn't built into it, so it's always the current one, and needs the network to open. What servers run on is the **local environment**, which the app downloads and installs the first time someone adds one, instead of shipping it:
 
 - **Node.js**, from nodejs.org, checked against the SHA-256 in the environment's manifest
 - **the package**: the supervisor, the orchestrator and meshd (about 250 KB of JavaScript, the same on every platform), `npm install`ed on the user's machine so its native module (WebRTC) suits it, and the thread image's build folder
