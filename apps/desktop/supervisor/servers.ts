@@ -4,10 +4,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { app } from 'electron'
-
-import { cli } from '../../../orchestrator/src/runtimes/cli'
-import type { DesktopAccount, LocalServer, LocalServerSpec, NewLocalServer } from '../shared/api'
+import { cli } from '../../orchestrator/src/runtimes/cli'
+import type { DesktopAccount, HarnessId, LocalServer, LocalServerSpec, NewLocalServer, ServerPatch } from '../src/shared/api'
 import { paths } from './paths'
 
 /** Lines of output kept in memory per server, for the logs view */
@@ -29,8 +27,8 @@ type Saved = { account: DesktopAccount | null; servers: LocalServerSpec[] }
 
 /**
  * The orchestrators running on this computer: their settings, their processes (each one the
- * bundled orchestrator, on Electron's own Node), what they report, and their logs. Servers run as
- * long as the app does, and their threads stop with them.
+ * orchestrator beside this file, on the environment's Node), what they report, and their logs.
+ * Servers run as long as the app does, and their threads stop with them.
  */
 export class LocalServers {
   public onchange: () => void = () => {}
@@ -41,6 +39,8 @@ export class LocalServers {
   private readonly processes = new Map<string, Running>()
   private readonly logs = new Map<string, string[]>()
   private readonly restarts = new Map<string, number>()
+  /** What the environment has installed: what a server can offer, and what one set up before choosing gets */
+  private installed: HarnessId[] = []
 
   private get file(): string {
     return join(paths.data, 'servers.json')
@@ -61,7 +61,12 @@ export class LocalServers {
   }
 
   public list(): LocalServer[] {
-    return this.specs.map((spec) => ({ ...spec, status: 'stopped', ...this.live.get(spec.id) }))
+    return this.specs.map((spec) => ({ ...spec, harnesses: this.harnessesOf(spec), status: 'stopped', ...this.live.get(spec.id) }))
+  }
+
+  public setInstalled(harnesses: HarnessId[]): void {
+    this.installed = harnesses
+    this.onchange()
   }
 
   /** The account servers belong to. A different one restarts them, to advertise to it instead */
@@ -90,6 +95,7 @@ export class LocalServers {
     if (!name) throw new Error('Give the server a name')
     if (this.specs.some((spec) => spec.name.toLowerCase() === name.toLowerCase())) throw new Error(`There’s already a server called ${name}`)
     if (!existsSync(server.workspace)) throw new Error(`${server.workspace} doesn’t exist`)
+    this.checkHarnesses(server.harnesses)
     const spec: LocalServerSpec = { ...server, name, id: randomUUID() }
     this.specs.push(spec)
     this.save()
@@ -98,12 +104,19 @@ export class LocalServers {
     return this.list().find((entry) => entry.id === spec.id)!
   }
 
-  public update(id: string, patch: Partial<Pick<LocalServerSpec, 'name' | 'autoStart'>>): void {
+  /** A new set of harnesses restarts it, if it's running, to offer them */
+  public async update(id: string, patch: ServerPatch): Promise<void> {
     const spec = this.require(id)
     if (patch.name !== undefined) spec.name = patch.name.trim() || spec.name
     if (patch.autoStart !== undefined) spec.autoStart = patch.autoStart
+    const harnessesChanged = patch.harnesses !== undefined && JSON.stringify(patch.harnesses) !== JSON.stringify(spec.harnesses)
+    if (harnessesChanged) {
+      this.checkHarnesses(patch.harnesses!)
+      spec.harnesses = patch.harnesses
+    }
     this.save()
     this.onchange()
+    if (harnessesChanged && this.processes.has(id)) await this.restart(id)
   }
 
   public async remove(id: string): Promise<void> {
@@ -122,7 +135,9 @@ export class LocalServers {
     const spec = this.require(id)
     if (this.processes.has(id)) return
     if (!this.account) throw new Error('Sign in to the app first: servers belong to your account')
-    if (!existsSync(paths.orchestrator)) throw new Error(`The server isn’t built (${paths.orchestrator} is missing)`)
+    if (!existsSync(paths.orchestrator)) throw new Error(`The local environment is missing ${paths.orchestrator}: install it again`)
+    const harnesses = this.harnessesOf(spec)
+    if (harnesses.length === 0) throw new Error(`${spec.name} has no harnesses installed: pick one in its settings`)
     const dir = this.dir(id)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     // Codex's sign-in for a server in containers: the app's own, not this computer's ~/.codex. Its
@@ -132,14 +147,13 @@ export class LocalServers {
     if (codexHome) mkdirSync(codexHome, { recursive: true, mode: 0o700 })
 
     this.set(id, { status: 'starting', error: undefined, activity: undefined })
-    this.log(id, `— Starting ${spec.name} (${spec.runtime}) —`)
+    this.log(id, `— Starting ${spec.name} (${spec.runtime}; ${harnesses.join(', ')}) —`)
 
     const child = spawn(process.execPath, [paths.orchestrator], {
       cwd: spec.workspace,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: {
         ...process.env,
-        ELECTRON_RUN_AS_NODE: '1',
         MESHD_ACCOUNT: this.account.pubkey,
         MESHD_RELAYS: this.account.relays.join(','),
         MESHD_NAME: spec.name,
@@ -147,13 +161,14 @@ export class LocalServers {
         // Short: it holds a Unix socket, and their paths have a ~100 character limit
         MESHD_RUN_DIR: join(tmpdir(), `patisserie-${id.slice(0, 8)}`),
         MESHD_WORKSPACE: spec.workspace,
-        MESHD_HARNESS_DIR: join(paths.data, 'harnesses'),
+        MESHD_HARNESS_DIR: paths.harnesses,
+        MESHD_HARNESSES: harnesses.join(','),
         MESHD_SSH: '0',
         MESHD_RUNTIME: spec.runtime,
         MESHD_RUNTIME_OWNER: id,
         MESHD_SUSPEND_CHILDREN: '1',
-        // Tagged with the app's version, so an update builds the image again
-        MESHD_CHILD_IMAGE: `patisserie/node:desktop-${app.getVersion()}`,
+        // Tagged with the environment's version, so an update builds the image again
+        MESHD_CHILD_IMAGE: `patisserie/node:desktop-${paths.version}`,
         MESHD_IMAGE_CONTEXT: paths.imageContext,
         // Shared by every container: harness CLIs installed on first use, and Codex's sign-in (so
         // signing in once, on any server in containers, covers them all and their threads)
@@ -250,6 +265,18 @@ export class LocalServers {
   private lastError(id: string): string | undefined {
     const lines = (this.logs.get(id) ?? []).filter((line) => line.trim() && !line.startsWith('—') && !/^\s+at /.test(line))
     return lines.at(-1)?.trim()
+  }
+
+  /** The ones it was set up with that are installed; all that are, for a server from before choosing */
+  private harnessesOf(spec: LocalServerSpec): HarnessId[] {
+    return spec.harnesses ? spec.harnesses.filter((harness) => this.installed.includes(harness)) : this.installed
+  }
+
+  private checkHarnesses(harnesses: HarnessId[] | undefined): void {
+    if (!harnesses) return
+    if (harnesses.length === 0) throw new Error('Pick at least one harness')
+    const missing = harnesses.filter((harness) => !this.installed.includes(harness))
+    if (missing.length > 0) throw new Error(`Not installed yet: ${missing.join(', ')}`)
   }
 
   private set(id: string, patch: Partial<Omit<LocalServer, keyof LocalServerSpec>>): void {

@@ -5,13 +5,15 @@ import type { Mesh } from "./mesh";
 import type { Settings } from "./settings";
 
 /*
- * The desktop app's API (window.patisserieDesktop). A copy of desktop/src/shared/api.ts: change both together.
+ * The desktop app's API (window.patisserieDesktop, from desktop/src-tauri/src/bridge.js). A copy of desktop/src/shared/api.ts: change both together.
  */
 export type RuntimeId = 'apple' | 'docker' | 'host';
 export type RuntimeStatus = { id: RuntimeId; available: boolean; reason?: string; version?: string };
-export type LocalServerSpec = { id: string; name: string; runtime: RuntimeId; workspace: string; autoStart: boolean };
+export type HarnessId = 'claude' | 'codex' | 'pi';
+export type LocalServerSpec = { id: string; name: string; runtime: RuntimeId; workspace: string; autoStart: boolean; harnesses?: HarnessId[] };
 export type LocalServerStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
 export type LocalServer = LocalServerSpec & {
+  harnesses: HarnessId[];
   status: LocalServerStatus;
   pubkey?: string;
   fingerprint?: string;
@@ -22,15 +24,29 @@ export type LocalServer = LocalServerSpec & {
 export type DesktopAccount = { pubkey: string; relays: string[] };
 export type UpdateStatus = 'off' | 'idle' | 'checking' | 'downloading' | 'ready' | 'error';
 export type UpdateState = { status: UpdateStatus; current: string; version?: string; progress?: number; reason?: string; error?: string; checkedAt?: number };
-export type DesktopState = { account: DesktopAccount | null; servers: LocalServer[]; update: UpdateState; platform: string; hostname: string; home: string };
-export type NewLocalServer = Omit<LocalServerSpec, 'id'>;
+export type EnvironmentStatus = 'missing' | 'installing' | 'ready' | 'error';
+export type EnvironmentState = {
+  status: EnvironmentStatus;
+  version?: string;
+  harnesses: HarnessId[];
+  step?: string;
+  progress?: number;
+  error?: string;
+  update?: string;
+  unavailable?: string;
+};
+export type DesktopState = { account: DesktopAccount | null; servers: LocalServer[]; environment: EnvironmentState; update: UpdateState; platform: string; hostname: string; home: string };
+export type NewLocalServer = Omit<LocalServerSpec, 'id' | 'harnesses'> & { harnesses: HarnessId[] };
+export type ServerPatch = Partial<Pick<LocalServerSpec, 'name' | 'autoStart' | 'harnesses'>>;
 export type DesktopApi = {
   state(): Promise<DesktopState>;
   onState(listener: (state: DesktopState) => void): () => void;
   setAccount(account: DesktopAccount | null): Promise<void>;
   detectRuntimes(): Promise<RuntimeStatus[]>;
+  installEnvironment(harnesses: HarnessId[]): Promise<void>;
+  updateEnvironment(): Promise<void>;
   addServer(server: NewLocalServer): Promise<LocalServer>;
-  updateServer(id: string, patch: Partial<Pick<LocalServerSpec, 'name' | 'autoStart'>>): Promise<void>;
+  updateServer(id: string, patch: ServerPatch): Promise<void>;
   removeServer(id: string): Promise<void>;
   startServer(id: string): Promise<void>;
   stopServer(id: string): Promise<void>;
@@ -72,6 +88,8 @@ export class Desktop {
   public runtimes: Ref<RuntimeStatus[] | null> = ref(null);
   /** The app's own updates */
   public appUpdate: ComputedRef<UpdateState | null> = computed(() => this.state.value?.update ?? null);
+  /** The local environment servers run on: installed when the first one is added, and updated on its own */
+  public environment: ComputedRef<EnvironmentState | null> = computed(() => this.state.value?.environment ?? null);
 
   private readonly api: DesktopApi | null;
   private readonly adopting = new Set<string>();
@@ -111,11 +129,21 @@ export class Desktop {
     return runtimes;
   }
 
+  /** Installs whatever it needs that isn't yet (the environment, its harnesses), then adds and starts it */
   public add(server: NewLocalServer): Promise<LocalServer> {
     return this.require().addServer(server);
   }
 
-  public update(id: string, patch: Partial<Pick<LocalServerSpec, 'name' | 'autoStart'>>): Promise<void> {
+  public installEnvironment(harnesses: HarnessId[]): Promise<void> {
+    return this.require().installEnvironment(harnesses);
+  }
+
+  /** The newer environment: servers stop, and start again on it */
+  public updateEnvironment(): Promise<void> {
+    return this.require().updateEnvironment();
+  }
+
+  public update(id: string, patch: ServerPatch): Promise<void> {
     return this.require().updateServer(id, patch);
   }
 
@@ -148,6 +176,7 @@ export class Desktop {
     return this.require().showInFolder(path);
   }
 
+  /** The app's updates and the environment's */
   public checkForUpdates(): Promise<void> {
     return this.require().checkForUpdates();
   }

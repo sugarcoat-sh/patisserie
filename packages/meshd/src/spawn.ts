@@ -98,6 +98,7 @@ export class Spawner {
         MESHD_ACCOUNT: config.account,
         MESHD_RELAYS: config.relays.join(','),
         MESHD_STUN: config.stun.join(','),
+        ...(config.harnesses ? { MESHD_HARNESSES: config.harnesses.join(',') } : {}),
         MESHD_NAME: name,
         MESHD_PARENT: me.pubkey,
         MESHD_NODE_KEY: toHex(child.secret),

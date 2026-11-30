@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 
-import { parsePubkey, type NewThread, type Pubkey } from '@patisserie/core'
+import { parsePubkey, type HarnessId, type NewThread, type Pubkey } from '@patisserie/core'
 
 export const VERSION = '0.1.0'
 
@@ -23,6 +23,8 @@ export type MeshdConfig = {
   ssh: boolean
   /** Where harness CLIs that aren't on the PATH get installed on first use */
   harnessDir: string
+  /** The harnesses this node offers (MESHD_HARNESSES); all of them when not set */
+  harnesses?: HarnessId[]
 
   /* Set by a spawner for the containers it creates; absent for nodes that wait to be adopted */
   parent?: Pubkey
@@ -62,6 +64,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     workspace: env.MESHD_WORKSPACE ?? (inContainer ? '/workspace' : process.cwd()),
     ssh: env.MESHD_SSH ? env.MESHD_SSH === '1' : inContainer && existsSync('/usr/sbin/sshd'),
     harnessDir: env.MESHD_HARNESS_DIR ?? join(stateDir, 'harnesses'),
+    harnesses: env.MESHD_HARNESSES ? harnessList(env.MESHD_HARNESSES) : undefined,
     parent: env.MESHD_PARENT ? parsePubkey(env.MESHD_PARENT) : undefined,
     nodeKey: env.MESHD_NODE_KEY,
     meshKeys: env.MESHD_MESH_KEY ? list(env.MESHD_MESH_KEY) : undefined,
@@ -75,4 +78,14 @@ export function runDirFromEnv(env: Record<string, string | undefined> = process.
   if (env.MESHD_RUN_DIR) return env.MESHD_RUN_DIR
   if (inContainer) return '/run/meshd'
   return join(env.XDG_RUNTIME_DIR ?? join(tmpdir(), `meshd-${userInfo().uid}`), 'meshd')
+}
+
+const HARNESS_IDS: readonly HarnessId[] = ['claude', 'codex', 'pi']
+
+/** MESHD_HARNESSES: some of claude, codex and pi, comma separated */
+function harnessList(value: string): HarnessId[] {
+  const ids = list(value)
+  const unknown = ids.filter((id) => !HARNESS_IDS.includes(id as HarnessId))
+  if (unknown.length > 0) throw new Error(`MESHD_HARNESSES takes ${HARNESS_IDS.join(', ')}, not ${unknown.join(', ')}`)
+  return ids as HarnessId[]
 }

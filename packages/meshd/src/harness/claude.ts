@@ -3,10 +3,11 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-import {
-  getSessionInfo, query, type CanUseTool, type Options, type PermissionMode, type Query,
-  type SDKAssistantMessage, type SDKMessage, type SDKPartialAssistantMessage, type SDKResultMessage, type SDKUserMessage,
+import type {
+  CanUseTool, Options, PermissionMode, Query,
+  SDKAssistantMessage, SDKMessage, SDKPartialAssistantMessage, SDKResultMessage, SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
 import type { Activity, ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, UserInput } from '@patisserie/core'
@@ -15,6 +16,22 @@ import { AsyncQueue } from '../async-queue'
 import { sleep, which } from '../platform'
 import { startClaudeLogin } from './claude-login'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from './harness'
+
+type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
+
+const SDK = '@anthropic-ai/claude-agent-sdk'
+
+/**
+ * The Agent SDK, loaded when it's first needed rather than with meshd: beside meshd (the images
+ * install it with the bundle), else in the harness folder (the desktop app installs it there only
+ * when Claude is one of the harnesses picked). A node without it just doesn't offer Claude
+ */
+function loadSdk(harnessDir: string | undefined): Promise<ClaudeSdk> {
+  return import(SDK).catch(async (error: unknown) => {
+    if (!harnessDir) throw error
+    return await import(pathToFileURL(createRequire(join(harnessDir, 'package.json')).resolve(SDK)).href) as ClaudeSdk
+  })
+}
 
 type ContentBlock = SDKAssistantMessage['message']['content'][number]
 type ToolUseBlock = Extract<ContentBlock, { type: 'tool_use' }>
@@ -82,12 +99,20 @@ let keychainChecked: { at: number; found: boolean } | null = null
 export class ClaudeHarness implements HarnessAdapter {
   public readonly id = 'claude'
   public readonly supports = { steer: true, approvals: true, resume: true }
+  private readonly harnessDir: string | undefined
+  private sdk: Promise<ClaudeSdk> | undefined
+
+  /** `harnessDir`: where to look for the SDK when it isn't installed beside meshd */
+  public constructor(harnessDir?: string) {
+    this.harnessDir = harnessDir
+  }
 
   public async probe(env: Record<string, string>): Promise<HarnessInfo> {
+    const installed = await this.load().then(() => true, () => false)
     const signedIn = Boolean(env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY) || signedInHere()
     return {
       id: 'claude',
-      installed: true,
+      installed,
       authed: signedIn,
       models: MODELS,
       supports: this.supports,
@@ -95,22 +120,37 @@ export class ClaudeHarness implements HarnessAdapter {
   }
 
   public start(options: StartOptions): HarnessSession {
-    return new ClaudeSession(options)
+    return new ClaudeSession(this.load(), options)
   }
 
   public login(): Promise<LoginFlow> {
-    return startClaudeLogin(claudeExecutable())
+    return startClaudeLogin(claudeExecutable(this.harnessDir))
+  }
+
+  /** Tried again after a failure: it may have been installed since */
+  private load(): Promise<ClaudeSdk> {
+    this.sdk ??= loadSdk(this.harnessDir).catch((error: unknown) => {
+      this.sdk = undefined
+      throw error
+    })
+    return this.sdk
   }
 }
 
-/** The CLI the SDK ships for this platform (one package per platform; only the matching one installs), else one on the PATH */
-function claudeExecutable(): string {
+/**
+ * The CLI the SDK ships for this platform (one package per platform; only the matching one
+ * installs), beside meshd or in the harness folder, else one on the PATH
+ */
+function claudeExecutable(harnessDir: string | undefined): string {
   const platform = `${process.platform}-${process.arch}`
-  for (const name of [platform, `${platform}-musl`]) {
-    try {
-      return createRequire(import.meta.url).resolve(`@anthropic-ai/claude-agent-sdk-${name}/claude`)
-    } catch {
-      // Not this one
+  const from = [import.meta.url, ...(harnessDir ? [join(harnessDir, 'package.json')] : [])]
+  for (const base of from) {
+    for (const name of [platform, `${platform}-musl`]) {
+      try {
+        return createRequire(base).resolve(`${SDK}-${name}/claude`)
+      } catch {
+        // Not this one
+      }
     }
   }
   const onPath = which('claude')
@@ -126,7 +166,9 @@ class ClaudeSession implements HarnessSession {
   public resumeToken: string | undefined
 
   private readonly input = new AsyncQueue<SDKUserMessage>()
-  private readonly query: Query
+  /** The SDK's query, once the SDK has loaded */
+  private readonly query: Promise<Query>
+  private readonly sdk: Promise<ClaudeSdk>
   private readonly translator = new Translator()
   private readonly approvals = new Map<string, (decision: Decision) => void>()
   private interrupting = false
@@ -134,10 +176,11 @@ class ClaudeSession implements HarnessSession {
   private title: string | undefined
   private closed = false
 
-  public constructor(options: StartOptions) {
+  public constructor(sdk: Promise<ClaudeSdk>, options: StartOptions) {
     this.resumeToken = options.resume
     this.cwd = options.cwd
-    this.query = query({ prompt: this.input, options: this.queryOptions(options) })
+    this.sdk = sdk
+    this.query = sdk.then((loaded) => loaded.query({ prompt: this.input, options: this.queryOptions(options) }))
     void this.pump()
   }
 
@@ -151,7 +194,7 @@ class ClaudeSession implements HarnessSession {
 
   public async interrupt(): Promise<void> {
     this.interrupting = true
-    await this.query.interrupt()
+    await (await this.query).interrupt()
   }
 
   public respond(approvalId: string, decision: Decision): void {
@@ -162,7 +205,7 @@ class ClaudeSession implements HarnessSession {
   public close(): void {
     this.closed = true
     this.input.end()
-    this.query.close()
+    this.query.then((query) => query.close(), () => {})
   }
 
   private queryOptions({ cwd, model, effort, resume, approval, env, context }: StartOptions): Options {
@@ -183,7 +226,7 @@ class ClaudeSession implements HarnessSession {
 
   private async pump(): Promise<void> {
     try {
-      for await (const message of this.query) {
+      for await (const message of await this.query) {
         if (message.type === 'system' && message.subtype === 'init') {
           this.resumeToken = message.session_id
           // The CLI is up and has the prompt; nothing back from the model yet
@@ -211,7 +254,7 @@ class ClaudeSession implements HarnessSession {
     for (const delay of TITLE_LOOKUPS_MS) {
       await sleep(delay)
       if (this.closed || !this.resumeToken) return
-      const info = await getSessionInfo(this.resumeToken, { dir: this.cwd }).catch(() => undefined)
+      const info = await (await this.sdk).getSessionInfo(this.resumeToken, { dir: this.cwd }).catch(() => undefined)
       const title = info?.customTitle ?? (info?.summary && info.summary !== info.firstPrompt ? info.summary : undefined)
       if (!title) continue
       if (title !== this.title) {

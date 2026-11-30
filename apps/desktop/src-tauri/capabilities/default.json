@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The app's window: Tauri's core (events, for the state) and the app's own call (desktop_call), which every window has",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

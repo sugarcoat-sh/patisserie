@@ -3,26 +3,22 @@
   "productName": "Patisserie",
   "version": "0.1.0",
   "private": true,
-  "description": "Patisserie on the desktop: the app, plus orchestrators running on this computer",
-  "main": "build/app/main.cjs",
+  "description": "Patisserie on the desktop: the web app in a Tauri window, plus a local environment, downloaded when wanted, for servers on this computer",
   "scripts": {
-    "stage": "node tools/stage.mjs",
-    "build": "node tools/build.mjs",
-    "start": "npm run build && electron .",
-    "dev": "npm run stage && npm run start",
+    "web": "node tools/web.mjs",
+    "environment": "node tools/environment.mjs",
+    "dev": "npm run web && npm run environment && tauri dev --no-watch",
     "typecheck": "tsc",
-    "dist": "npm run stage && npm run build && node tools/dist.mjs",
-    "dist:dir": "npm run stage && npm run build && node tools/dist.mjs --dir"
+    "dist": "npm run web && node tools/dist.mjs",
+    "dist:dir": "npm run web && node tools/dist.mjs --no-bundle",
+    "tauri": "tauri"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^24.19.4",
-    "electron": "^39.2.0",
-    "electron-builder": "^26.0.12",
-    "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
     "typescript": "~6.0.2"
   },
   "author": "Patisserie",
-  "homepage": "https://github.com/sugarcoat-sh/patisserie",
-  "desktopName": "patisserie.desktop"
+  "homepage": "https://github.com/sugarcoat-sh/patisserie"
 }

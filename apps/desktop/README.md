@@ -1,49 +1,75 @@
 # @patisserie/desktop
 
-Patisserie for macOS and Linux: the web app in a window, plus orchestrators running on this computer. Servers are set up in the app (Settings → This computer): a name, a workspace, and how threads run:
+Patisserie for macOS and Linux: the web app in a [Tauri](https://tauri.app) window (the system's own webview: WebKit on macOS, WebKitGTK on Linux), plus **local environments**, servers on this computer. The app is only the window. What servers run on is the **local environment**, which the app downloads and installs the first time someone adds one, instead of shipping it:
+
+- **Node.js**, from nodejs.org, checked against the SHA-256 in the environment's manifest
+- **the package**: the supervisor, the orchestrator and meshd (about 250 KB of JavaScript, the same on every platform), `npm install`ed on the user's machine so its native module (WebRTC) suits it, and the thread image's build folder
+- **the agents picked**: Claude Code, Codex and/or pi, `npm install`ed into the harness folder. Only the ones picked: a server set up with Codex alone never downloads Claude Code
+
+So the app is small (a 5 MB `.deb`), only it needs signing and notarizing (Node.js comes signed and notarized by its publisher; the rest is JavaScript), and the environment updates on its own schedule.
+
+## Adding a local environment
+
+Settings → This computer → *Add local environment*: a name, the folder it's scoped to (threads start there, and container threads can only use folders inside it), the agents it offers, and how threads run:
 
 - **Apple containers** (macOS 26+ on Apple silicon, with Apple's `container` installed): each thread in its own lightweight VM
 - **Docker** (Docker Desktop, or Docker Engine on Linux): each thread in its own container
 - **No container**: threads run directly as you, with your full access (the app says so before you pick it)
 
-A server joins your account by itself: the app tells it the account and relays, and adopts it the moment it advertises, with a spawn grant covering its workspace. Closing the window keeps servers running behind the tray (menu bar) icon; quitting stops them and their threads, and starting the app starts them (and their threads) again.
+One button (*Install and start*) installs whatever's missing, with its progress shown, then starts the server. A server joins your account by itself: the app tells it the account and relays, and adopts it the moment it advertises, with a spawn grant covering its folder. Its agents are its own: meshd offers only those (`MESHD_HARNESSES`), and its threads too. Closing the window keeps servers running behind the tray (menu bar) icon; quitting stops them and their threads, and starting the app starts them (and their threads) again.
 
-The thread image isn't pulled from a registry: the app ships its build folder (`apps/node/Dockerfile` and meshd's bundle) and Docker or `container build` builds `patisserie/node:desktop-<version>` the first time a server needs it, which takes a few minutes. Containers share a harness cache volume and the app's own Codex sign-in (in the app's data folder, `codex/`; never this computer's `~/.codex`), so signing Codex in once, on any server in containers, covers them all. Servers without a container use your own `~/.codex`.
+The thread image isn't pulled from a registry: Docker or `container build` builds `patisserie/node:desktop-<environment version>` from the package's `image/` the first time a server needs it, which takes a few minutes. Containers share a harness cache volume and the app's own Codex sign-in (in the app's data folder, `codex/`; never this computer's `~/.codex`). Servers without a container use your own `~/.codex`.
+
+## How it fits together
+
+```
+src-tauri/            the app (Rust): window, tray, installer, app updates
+  src/lib.rs            window, tray, quitting, and desktop_call: the web app's calls, by name
+  src/bridge.js         window.patisserieDesktop (src/shared/api.ts), over Tauri's IPC
+  src/environment.rs    the local environment: manifest, downloads, unpacking, npm, updates
+  src/supervisor.rs     starts the supervisor and talks to it
+src/shared/api.ts     the API the web app sees (apps/web/src/services/desktop.ts keeps a copy)
+supervisor/           the supervisor (TypeScript, shipped in the environment): runs the servers
+tools/                building the web app, the environment, and the packaged app
+```
+
+The **supervisor** runs on the environment's Node and owns the servers (their settings in `servers.json`, their processes, logs and restarts). The app starts it once the environment is installed and talks to it over stdin/stdout, a JSON message a line; when the app goes, its stdin closes and it stops the servers. It lives in the environment rather than the app so that fixes to running servers ship with meshd, not as app releases.
+
+Data is where the Electron app kept it (`~/.config/Patisserie`, `~/Library/Application Support/Patisserie`), so servers set up there carry over: the app lists them, and offers to install the environment they need. The web app's own storage doesn't carry over (Electron's Chromium and the system webview keep it separately), so the account has to be added to the app again, as a new device.
 
 ## Building
 
+Needs Rust (`rustup`), and on Linux Tauri's build dependencies: `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config`, plus `patchelf` for the AppImage.
+
 ```sh
 npm install           # at the repository root, once
-npm run dev           # stage (build web, meshd, the orchestrator), bundle the main process, run it
-npm run dist          # the same, then package: AppImage and .deb on Linux, a dmg and zip on macOS (arm64)
+npm run dev           # build the web app and the environment, then run the app (debug)
+npm run environment   # just the environment, into build/environment
+npm run dist          # the app, packaged: .deb and AppImage on Linux, .app and .dmg on macOS
 ```
 
-`tools/stage.mjs` assembles `build/resources` (the web build, the server bundles with their native modules installed for this platform, and the image's build folder), so package on each platform you ship for. `tools/dist.mjs` then runs electron-builder (`electron-builder.yml`) with the signing and update settings below.
+In development the app installs the environment from `build/environment` (rebuild it with `npm run environment` to try a change: a new version shows as an update). `PATISSERIE_ENVIRONMENT_FEED` (a URL, or a folder) points it elsewhere. `cargo test -- --ignored` in `src-tauri` installs the environment from there into a temporary folder, with Codex alone, and runs a server on it, without a window.
+
+### Publishing the environment
+
+`npm run environment` writes `manifest.json` and `meshd-<version>.tgz` to `build/environment`: upload both to one folder, and build the app with that folder's URL as `PATISSERIE_ENVIRONMENT_FEED`. The version is `PATISSERIE_ENVIRONMENT_VERSION`, else meshd's and the commit; the Node.js version is `PATISSERIE_NODE_VERSION`, else the one building it. The app checks the feed shortly after starting and every 6 hours; a different version shows as *Update to …* in Settings, and installing it stops the servers, swaps the new version in (a failed download leaves the old one working) and starts them again, reinstalling the agents at the versions that go with it. Where to host it is still open, as for app updates: the code that depends on it is `tools/environment.mjs` and `src-tauri/src/environment.rs`.
 
 ### Signing and notarizing (macOS)
 
-With a **Developer ID Application** certificate in the login keychain, `npm run dist` signs with it (hardened runtime, `assets/entitlements.mac.plist`); without one, it signs ad hoc, and the app opens with right-click → Open the first time. To notarize as well, store an app-specific password for your Apple ID once, then package with that profile:
+With a **Developer ID Application** certificate in the login keychain, `npm run dist` signs with it (hardened runtime, `src-tauri/entitlements.plist`, which only asks for the microphone, for dictation); without one, it signs ad hoc, and the app opens with right-click → Open the first time. To notarize as well, set Apple credentials, which Tauri reads itself: `APPLE_ID` + `APPLE_PASSWORD` (an app-specific password) + `APPLE_TEAM_ID`, or `APPLE_API_ISSUER` + `APPLE_API_KEY` + `APPLE_API_KEY_PATH`. With `APPLE_KEYCHAIN_PROFILE` (`xcrun notarytool store-credentials`) instead, the dmg is notarized and stapled after it's built.
+
+### App updates
+
+The app updates itself with Tauri's updater, from a **feed**: a folder (URL) holding each release and an `update-<os>-<arch>-<bundle>.json` for it. Updates are signed: make a key pair once with `npx tauri signer generate`, then package with
 
 ```sh
-xcrun notarytool store-credentials patisserie --apple-id <apple id> --team-id <team id>   # asks for the app-specific password
-APPLE_KEYCHAIN_PROFILE=patisserie npm run dist
+PATISSERIE_UPDATE_FEED=https://downloads.example.com/patisserie \
+PATISSERIE_UPDATE_PUBKEY="$(cat patisserie.key.pub)" \
+TAURI_SIGNING_PRIVATE_KEY="$(cat patisserie.key)" npm run dist
 ```
 
-(electron-builder also takes `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID`, or an App Store Connect API key: `APPLE_API_KEY` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER`, for CI.)
+and upload what `release/` gets (the installers, the update bundles and their `update-*.json`) to the feed. Without a feed the build doesn't update itself, and Settings says so. The app checks shortly after starting and every 6 hours, downloads by itself, and installs when you choose *Restart to update* (in Settings or the tray menu) or on your next quit; either way its servers stop first, like any quit. The AppImage, the .deb and the macOS app all update (macOS needs a signed app).
 
-### Updates
+On Linux, WebKitGTK leaves WebRTC (how the app reaches servers) and the microphone off by default: the app turns them on for its window. They need a WebKitGTK built with WebRTC (2.40 or later, as current distributions ship).
 
-The app updates itself with electron-updater from a **feed**, set when packaging: `PATISSERIE_UPDATE_FEED`, electron-updater's publish options as JSON, or a URL for a plain HTTPS folder:
-
-```sh
-PATISSERIE_UPDATE_FEED=https://downloads.example.com/patisserie npm run dist
-PATISSERIE_UPDATE_FEED='{"provider":"github","owner":"…","repo":"…"}' npm run dist
-```
-
-The feed is baked into the app (`resources/update-feed.json`), and `release/` gets the `latest-linux.yml` / `latest-mac.yml` it reads: upload them with the AppImage, .deb and mac zip to wherever the feed points. Without a feed the build doesn't update itself, and Settings says so. The app checks shortly after starting and every 6 hours, downloads by itself, and installs when you choose *Restart to update* (in Settings or the tray menu) or on your next quit; either way its servers stop first, like any quit. macOS updates need a signed app (ad hoc builds can't update). `PATISSERIE_UPDATE_FEED` set when running overrides the baked-in feed, for trying one out. Where to host releases is the open question: the code that depends on it is `tools/dist.mjs` (build side) and `src/main/updates.ts` (app side).
-
-Orchestrators run on Electron's own Node (`ELECTRON_RUN_AS_NODE`), one process each, with their settings, state and logs under the app's data folder (`servers/<id>`).
-
-Chromium's own logging (mostly WebRTC trying STUN on every network interface) is limited to fatal errors; `PATISSERIE_DEBUG=1` shows it all.
-
-Without a display (CI, a server), `PATISSERIE_HEADLESS=1` skips the tray and renders offscreen: run with `--ozone-platform=headless --no-sandbox --remote-debugging-port=9333` and drive it over the DevTools protocol. `npx electron tools/icons.cjs` redraws the icons in `assets/`.
+`npx electron tools/icons.cjs` redraws the icons in `assets/`; `npx tauri icon assets/icon.png -o src-tauri/icons` then makes the app's.

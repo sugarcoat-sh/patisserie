@@ -38,10 +38,14 @@ export type MeshdOptions = {
   onadopted?: (adopted: boolean) => void
 }
 
-/** The harnesses a node offers when not told otherwise. Codex and pi install on first use if they aren't on the PATH */
+/**
+ * The harnesses a node offers when not told otherwise: the ones MESHD_HARNESSES names, else all of
+ * them. Codex and pi install on first use if they aren't on the PATH
+ */
 const defaultHarnesses = (config: MeshdConfig): HarnessAdapter[] => {
   const installer = new Installer(config.harnessDir)
-  return [new ClaudeHarness(), new CodexHarness(installer), new PiHarness(installer, join(config.stateDir, 'pi'))]
+  const all = [new ClaudeHarness(config.harnessDir), new CodexHarness(installer), new PiHarness(installer, join(config.stateDir, 'pi'))]
+  return config.harnesses ? all.filter((harness) => config.harnesses!.includes(harness.id)) : all
 }
 
 /** Start the node runtime. Everything is composed here; the modules only know what they're handed */

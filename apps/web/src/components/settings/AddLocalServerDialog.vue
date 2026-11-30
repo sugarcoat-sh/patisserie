@@ -1,7 +1,9 @@
 <!--
- Desktop app only: set up a server on this computer. A name, the folder it works in, and how its
- threads run: in containers (Apple's on macOS, else Docker) or straight on this computer. A way that
- isn't installed is shown greyed out, with how to install it.
+ Desktop app only: add a local environment, a server on this computer. A name, the folder it's
+ scoped to, the agents it offers, and how its threads run: in containers (Apple's on macOS, else
+ Docker) or straight on this computer. A way that isn't installed is shown greyed out, with how to
+ install it. One button installs what's missing (the environment itself the first time, and the
+ agents picked that aren't there yet), then starts it; the app downloads only what's picked.
 -->
 <template>
   <DialogRoot :open="open" @update:open="(value) => emit('update:open', value)">
@@ -11,9 +13,10 @@
         class="fixed top-[8vh] left-1/2 z-50 flex max-h-[84vh] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 flex-col overflow-hidden rounded-2xl border bg-popover text-popover-foreground shadow-2xl outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
       >
         <div class="border-b p-4">
-          <DialogTitle class="text-base font-semibold">New server on this computer</DialogTitle>
+          <DialogTitle class="text-base font-semibold">Add a local environment</DialogTitle>
           <DialogDescription class="text-sm text-muted-foreground">
-            It runs while Patisserie is open (or in the {{ trayWord }}), and joins your account by itself.
+            Agents on this computer, working in a folder you choose. It runs while Patisserie is open (or in the
+            {{ trayWord }}), and joins your account by itself.
           </DialogDescription>
         </div>
 
@@ -24,7 +27,7 @@
           </label>
 
           <div class="flex flex-col gap-1.5">
-            <span class="text-sm font-medium">Workspace</span>
+            <span class="text-sm font-medium">Folder</span>
             <div class="flex gap-2">
               <Input v-model="workspace" class="font-mono text-sm" placeholder="/path/to/folder" spellcheck="false" autocomplete="off" />
               <Button type="button" variant="outline" @click="browse">
@@ -33,6 +36,28 @@
               </Button>
             </div>
             <span class="text-xs text-muted-foreground">Threads start here, and its thread containers can only use folders inside it.</span>
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <span class="text-sm font-medium">Agents</span>
+            <ul class="grid gap-2 sm:grid-cols-3">
+              <li v-for="harness in harnessOptions" :key="harness.id">
+                <label
+                  :class="cn(
+                    'flex h-full cursor-pointer flex-col gap-0.5 rounded-xl border p-3 transition-colors',
+                    harnesses.includes(harness.id) ? 'border-brand bg-brand/5' : 'hover:bg-accent/50',
+                  )"
+                >
+                  <span class="flex items-center gap-2 text-sm font-medium">
+                    <input v-model="harnesses" type="checkbox" class="accent-brand" :value="harness.id">
+                    {{ harness.label }}
+                  </span>
+                  <span class="text-xs text-muted-foreground">{{ harness.description }}</span>
+                  <span v-if="installedHarnesses.includes(harness.id)" class="mt-1 text-[10px] font-medium text-status-done">Installed</span>
+                </label>
+              </li>
+            </ul>
+            <span class="text-xs text-muted-foreground">Only the ones you pick are downloaded. You can add more later.</span>
           </div>
 
           <div class="flex flex-col gap-1.5">
@@ -97,12 +122,27 @@
             </div>
           </div>
 
+          <div v-if="installing" class="flex flex-col gap-1.5 rounded-xl border p-3">
+            <span class="text-sm font-medium">{{ environment?.step ?? 'Getting ready…' }}</span>
+            <div class="h-1.5 overflow-hidden rounded-full bg-muted">
+              <div
+                :class="cn('h-full rounded-full bg-brand transition-[width]', environment?.progress === undefined && 'w-1/3 animate-pulse')"
+                :style="environment?.progress !== undefined ? { width: `${environment.progress}%` } : undefined"
+              />
+            </div>
+            <span class="text-xs text-muted-foreground">You can close this: it carries on, and the environment starts once it’s done.</span>
+          </div>
+          <p v-else-if="toInstall" class="text-xs text-muted-foreground">{{ toInstall }}</p>
+
+          <p v-if="environment?.unavailable" class="text-sm text-destructive">{{ environment.unavailable }}</p>
           <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
         </form>
 
         <div class="flex justify-end gap-2 border-t p-3">
           <Button variant="ghost" @click="emit('update:open', false)">Cancel</Button>
-          <Button :disabled="!canCreate || creating" @click="create">{{ creating ? 'Starting…' : 'Create and start' }}</Button>
+          <Button :disabled="!canCreate || creating" @click="create">
+            {{ creating ? (installing ? 'Installing…' : 'Starting…') : toInstall ? 'Install and start' : 'Create and start' }}
+          </Button>
         </div>
       </DialogContent>
     </DialogPortal>
@@ -118,7 +158,7 @@ import {
 
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
-import type { RuntimeId, RuntimeStatus } from '@/services/desktop'
+import type { HarnessId, RuntimeId, RuntimeStatus } from '@/services/desktop'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
@@ -128,6 +168,27 @@ const emit = defineEmits<{ 'update:open': [open: boolean] }>()
 const desktop = useAppService().desktop
 const mac = computed(() => desktop.platform === 'darwin')
 const trayWord = computed(() => (mac.value ? 'menu bar' : 'system tray'))
+
+const environment = computed(() => desktop.environment.value)
+const installedHarnesses = computed(() => (environment.value?.status === 'ready' || environment.value?.status === 'installing' ? environment.value.harnesses : []))
+const installing = computed(() => creating.value && environment.value?.status === 'installing')
+
+const harnessOptions: { id: HarnessId; label: string; description: string }[] = [
+  { id: 'claude', label: 'Claude Code', description: 'Anthropic’s coding agent.' },
+  { id: 'codex', label: 'Codex', description: 'OpenAI’s coding agent.' },
+  { id: 'pi', label: 'pi', description: 'A small agent for any model.' },
+]
+const harnesses = ref<HarnessId[]>([])
+
+/** What pressing the button will download first, if anything */
+const toInstall = computed(() => {
+  const missing = harnessOptions.filter((harness) => harnesses.value.includes(harness.id) && !installedHarnesses.value.includes(harness.id)).map((harness) => harness.label)
+  const base = environment.value?.status !== 'ready'
+  if (!base && missing.length === 0) return ''
+  const agents = missing.length ? missing.join(' and ') : ''
+  if (base) return `Downloads the local environment (Node.js and Patisserie’s server)${agents ? ` and ${agents}` : ''}, once.`
+  return `Downloads ${agents} first.`
+})
 
 const name = ref('')
 const workspace = ref('')
@@ -194,6 +255,7 @@ watch(() => props.open, (open) => {
   error.value = null
   name.value = desktop.servers.value.length === 0 ? (desktop.state.value?.hostname ?? '') : ''
   workspace.value = desktop.state.value?.home ?? ''
+  harnesses.value = installedHarnesses.value.length ? [...installedHarnesses.value] : ['claude']
   runtimes.value = null
   void detect()
 }, { immediate: true })
@@ -206,14 +268,24 @@ const browse = async () => {
   }
 }
 
-const canCreate = computed(() => name.value.trim() && workspace.value.trim().startsWith('/') && options.value.find((option) => option.id === runtime.value)?.status.available)
+const canCreate = computed(() => name.value.trim()
+  && workspace.value.trim().startsWith('/')
+  && harnesses.value.length > 0
+  && !environment.value?.unavailable
+  && options.value.find((option) => option.id === runtime.value)?.status.available)
 
 const create = async () => {
   if (!canCreate.value || creating.value) return
   creating.value = true
   error.value = null
   try {
-    await desktop.add({ name: name.value.trim(), workspace: workspace.value.trim().replace(/(.)\/+$/, '$1'), runtime: runtime.value, autoStart: true })
+    await desktop.add({
+      name: name.value.trim(),
+      workspace: workspace.value.trim().replace(/(.)\/+$/, '$1'),
+      runtime: runtime.value,
+      harnesses: [...harnesses.value],
+      autoStart: true,
+    })
     emit('update:open', false)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)

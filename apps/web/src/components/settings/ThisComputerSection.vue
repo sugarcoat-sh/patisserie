@@ -1,5 +1,6 @@
 <!--
- Desktop app only: the servers running on this computer. Each one's state, how its threads run,
+ Desktop app only: the local environments (servers) running on this computer, and the environment
+ they run on, which the app installs and updates by itself. Each one's state, how its threads run,
  its workspace, and start/stop, logs and remove. They join the account by themselves (see the
  Desktop service), so they also show under Servers once adopted.
 -->
@@ -16,6 +17,7 @@
             <span class="flex items-center gap-2 truncate text-sm font-medium">
               {{ server.name }}
               <span class="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">{{ runtimeLabels[server.runtime] }}</span>
+              <span class="truncate text-[10px] font-normal text-muted-foreground">{{ server.harnesses.map((harness) => harnessLabels[harness]).join(' · ') }}</span>
             </span>
             <button type="button" class="truncate text-left font-mono text-xs text-muted-foreground hover:text-foreground" :title="`Open ${server.workspace}`" @click="desktop.showInFolder(server.workspace)">
               {{ server.workspace }}
@@ -54,9 +56,32 @@
       </p>
       <div class="flex items-center gap-2 px-4 py-3">
         <Button size="sm" @click="adding = true">
-          <RiAddLine /> New server
+          <RiAddLine /> Add local environment
         </Button>
         <p v-if="error" class="text-xs text-destructive">{{ error }}</p>
+      </div>
+
+      <div v-if="environment && environment.status !== 'missing'" class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-4 py-3">
+        <span class="flex min-w-0 flex-1 flex-col">
+          <span class="text-sm font-medium">Local environment{{ environment.version ? ` ${environment.version}` : '' }}</span>
+          <span :class="cn('text-xs', environment.error ? 'text-destructive' : 'text-muted-foreground')">{{ environmentText }}</span>
+          <div v-if="environment.status === 'installing' && environment.progress !== undefined" class="mt-1 h-1 max-w-60 overflow-hidden rounded-full bg-muted">
+            <div class="h-full rounded-full bg-brand transition-[width]" :style="{ width: `${environment.progress}%` }" />
+          </div>
+        </span>
+        <Button v-if="environment.update && environment.status === 'ready'" size="sm" @click="run(() => desktop.updateEnvironment())">
+          <RiRestartLine /> Update to {{ environment.update }}
+        </Button>
+        <Button v-else-if="environment.status === 'error'" variant="ghost" size="sm" @click="run(() => desktop.installEnvironment([]))">
+          Try again
+        </Button>
+      </div>
+      <div v-else-if="environment?.status === 'missing' && desktop.servers.value.length" class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-4 py-3">
+        <span class="flex min-w-0 flex-1 flex-col">
+          <span class="text-sm font-medium">The local environment isn’t installed</span>
+          <span class="text-xs text-muted-foreground">These servers run on it. It downloads once, with the agents they use.</span>
+        </span>
+        <Button size="sm" :disabled="Boolean(environment.unavailable)" @click="run(() => desktop.installEnvironment(neededHarnesses))">Install</Button>
       </div>
     </template>
 
@@ -102,7 +127,7 @@ import { RiAddLine, RiComputerLine, RiFileTextLine, RiPlayLine, RiRestartLine, R
 
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
-import type { LocalServer, LocalServerStatus, RuntimeId } from '@/services/desktop'
+import type { HarnessId, LocalServer, LocalServerStatus, RuntimeId } from '@/services/desktop'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
@@ -116,6 +141,25 @@ const confirming = ref<string | null>(null)
 const error = ref<string | null>(null)
 
 const runtimeLabels: Record<RuntimeId, string> = { apple: 'Apple containers', docker: 'Docker', host: 'No container' }
+const harnessLabels: Record<HarnessId, string> = { claude: 'Claude Code', codex: 'Codex', pi: 'pi' }
+
+const environment = desktop.environment
+const environmentText = computed(() => {
+  const state = environment.value
+  if (!state) return ''
+  if (state.status === 'installing') return `${state.step ?? 'Installing…'}${state.progress !== undefined ? ` · ${state.progress}%` : ''}`
+  if (state.error) return state.status === 'ready' ? `Couldn’t update: ${state.error}` : state.error
+  if (state.update) {
+    const running = desktop.servers.value.some((server) => server.status === 'running')
+    return `${state.update} is available.${running ? ' Updating restarts this computer’s servers and their threads.' : ''}`
+  }
+  return state.harnesses.length ? `With ${state.harnesses.map((harness) => harnessLabels[harness]).join(', ')}. Updates by itself when you say.` : 'Updates by itself when you say.'
+})
+/** What servers from before (set up in the Electron app) need: what they picked, else Claude */
+const neededHarnesses = computed<HarnessId[]>(() => {
+  const picked = new Set(desktop.servers.value.flatMap((server) => server.harnesses))
+  return picked.size ? [...picked] : ['claude']
+})
 
 const statuses: Record<LocalServerStatus, { label: string; dot: string }> = {
   running: { label: 'Running', dot: 'bg-status-done' },
