@@ -4,7 +4,7 @@ The image a spawned thread runs in, and nothing else: there is no code here, onl
 
 ```sh
 (cd ../meshd && npm run build)
-docker build -f Dockerfile -t agint/node ../meshd
+docker build -f Dockerfile -t patisserie/node ../meshd
 ```
 
 The context needs nothing but `dist/`, so the same Dockerfile builds with Apple's `container build` too; the desktop app ships such a folder and builds the image on the user's machine the first time a server needs it.
