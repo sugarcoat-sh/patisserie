@@ -5,6 +5,7 @@
   - Devices: this account's admin devices; add one (pairing) or remove one (both need the account key)
   - Desktop app: its downloads (in a browser; inside the app, This computer has its updates)
   - Servers: adopted servers and their connection state; adopt ones that are advertising, allow thread containers, or remove one
+  - Run a server elsewhere: the command that installs one on another computer
   - Credentials: the vault harnesses run with
   - Links: who may SSH into whom, and requests for access
   - Account: account ID, account key on this device, relays, sign out of this device
@@ -149,9 +150,11 @@
         </ul>
       </template>
       <p v-else class="border-t px-4 py-3 text-xs text-muted-foreground">
-        To add a server, run meshd on it with your account ID (below). It appears here to adopt.
+        To add a server, run one on another computer (Run a server elsewhere, below). It appears here to adopt.
       </p>
     </SettingsSection>
+
+    <RemoteServerSection />
 
     <CredentialsSection />
 
@@ -243,6 +246,7 @@ import CredentialsSection from '@/components/settings/CredentialsSection.vue'
 import LinksSection from '@/components/settings/LinksSection.vue'
 import ThisComputerSection from '@/components/settings/ThisComputerSection.vue'
 import DownloadSection from '@/components/settings/DownloadSection.vue'
+import RemoteServerSection from '@/components/settings/RemoteServerSection.vue'
 import AccountKeyForm from '@/components/auth/AccountKeyForm.vue'
 import ThreadGroupingEditor from '@/components/settings/ThreadGroupingEditor.vue'
 import SegmentedControl from '@/components/ui/segmented/SegmentedControl.vue'
