@@ -5,7 +5,7 @@
   "version": "../package.json",
   "identifier": "com.patisserie.desktop",
   "build": {
-    "frontendDist": "../build/web"
+    "frontendDist": "https://patisserie.harvmaster.com"
   },
   "app": {
     "withGlobalTauri": true,

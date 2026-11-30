@@ -1,0 +1,4 @@
+# Local to each machine: the account and relays, and what the test nodes work in
+.env
+code/
+devbox/

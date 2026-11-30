@@ -1,0 +1,28 @@
+# A test mesh: the orchestrator package's stack, with this folder's .env, plus one standalone node.
+# Threads on the orchestrator work in ./code; the devbox works in ./devbox. Start with `docker compose up -d` here.
+name: patisserie-test
+
+include:
+  - path: ../apps/orchestrator/docker-compose.yml
+    env_file: .env
+
+services:
+  # A plain node, adopted on its own: something for the orchestrator's agents to link (SSH) to
+  devbox:
+    image: patisserie/node
+    restart: unless-stopped
+    environment:
+      MESHD_ACCOUNT: ${MESHD_ACCOUNT}
+      MESHD_RELAYS: ${MESHD_RELAYS}
+      MESHD_NAME: test-devbox
+      MESHD_HARNESS_DIR: /opt/harnesses
+    volumes:
+      - devbox:/var/lib/meshd
+      - harnesses:/opt/harnesses
+      - ./devbox:/workspace
+    tmpfs:
+      - /run/meshd:mode=0700
+    networks: [patisserie]
+
+volumes:
+  devbox:

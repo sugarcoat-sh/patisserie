@@ -35,7 +35,7 @@ export type EnvironmentState = {
   update?: string;
   unavailable?: string;
 };
-export type DesktopState = { account: DesktopAccount | null; servers: LocalServer[]; environment: EnvironmentState; update: UpdateState; platform: string; hostname: string; home: string };
+export type DesktopState = { account: DesktopAccount | null; servers: LocalServer[]; environment: EnvironmentState; update: UpdateState; platform: string; hostname: string; home: string; api?: number };
 export type NewLocalServer = Omit<LocalServerSpec, 'id' | 'harnesses'> & { harnesses: HarnessId[] };
 export type ServerPatch = Partial<Pick<LocalServerSpec, 'name' | 'autoStart' | 'harnesses'>>;
 export type DesktopApi = {

@@ -99,6 +99,8 @@ export type DesktopState = {
   platform: string
   hostname: string
   home: string
+  /** What this app's API offers: 2 has the environment and the choice of harnesses. Absent before */
+  api?: number
 }
 
 export type DesktopApi = {

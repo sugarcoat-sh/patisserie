@@ -1,6 +1,6 @@
 # @patisserie/desktop
 
-Patisserie for macOS and Linux: the web app in a [Tauri](https://tauri.app) window (the system's own webview: WebKit on macOS, WebKitGTK on Linux), plus **local environments**, servers on this computer. The app is only the window. What servers run on is the **local environment**, which the app downloads and installs the first time someone adds one, instead of shipping it:
+Patisserie for macOS and Linux: the hosted web app (https://patisserie.harvmaster.com) in a [Tauri](https://tauri.app) window (the system's own webview: WebKit on macOS, WebKitGTK on Linux), plus **local environments**, servers on this computer. The app is only the window: the web app isn't built into it, so it's always the current one, and needs the network to open. What servers run on is the **local environment**, which the app downloads and installs the first time someone adds one, instead of shipping it:
 
 - **Node.js**, from nodejs.org, checked against the SHA-256 in the environment's manifest
 - **the package**: the supervisor, the orchestrator and meshd (about 250 KB of JavaScript, the same on every platform), `npm install`ed on the user's machine so its native module (WebRTC) suits it, and the thread image's build folder
@@ -30,12 +30,16 @@ src-tauri/            the app (Rust): window, tray, installer, app updates
   src/supervisor.rs     starts the supervisor and talks to it
 src/shared/api.ts     the API the web app sees (apps/web/src/services/desktop.ts keeps a copy)
 supervisor/           the supervisor (TypeScript, shipped in the environment): runs the servers
-tools/                building the web app, the environment, and the packaged app
+tools/                building the environment and the packaged app
 ```
 
 The **supervisor** runs on the environment's Node and owns the servers (their settings in `servers.json`, their processes, logs and restarts). The app starts it once the environment is installed and talks to it over stdin/stdout, a JSON message a line; when the app goes, its stdin closes and it stops the servers. It lives in the environment rather than the app so that fixes to running servers ship with meshd, not as app releases.
 
 Data is where the Electron app kept it (`~/.config/Patisserie`, `~/Library/Application Support/Patisserie`), so servers set up there carry over: the app lists them, and offers to install the environment they need. The web app's own storage doesn't carry over (Electron's Chromium and the system webview keep it separately), so the account has to be added to the app again, as a new device.
+
+### The web app
+
+The window loads `PATISSERIE_WEB_URL` (when the app runs, else as it was built), by default the hosted app. Only that origin can call the app: a capability added at startup (`allow_web_app` in `src-tauri/src/lib.rs`) grants it `desktop_call` and the state event, and Tauri refuses commands from any other page; links elsewhere open in the browser. `bridge.js` defines `window.patisserieDesktop` on every load, and the web app uses it when it's there, as before. Because the web app and the app now update separately, `state()` says which API the app has (`api`: 2 has the environment and the choice of agents), and the app accepts a server without agents from an older web app (it gets all of them). To work on the web app and the desktop app together, run the web app's dev server and point the window at it: `PATISSERIE_WEB_URL=http://localhost:5173 npm run dev`.
 
 ## Building
 
@@ -43,12 +47,12 @@ Needs Rust (`rustup`), and on Linux Tauri's build dependencies: `sudo apt instal
 
 ```sh
 npm install           # at the repository root, once
-npm run dev           # build the web app and the environment, then run the app (debug)
+npm run dev           # build the environment, then run the app (debug), showing the hosted web app
 npm run environment   # just the environment, into build/environment
 npm run dist          # the app, packaged: .deb and AppImage on Linux, .app and .dmg on macOS
 ```
 
-In development the app installs the environment from `build/environment` (rebuild it with `npm run environment` to try a change: a new version shows as an update). `PATISSERIE_ENVIRONMENT_FEED` (a URL, or a folder) points it elsewhere. `npm run web && npm run environment`, then `cargo test -- --ignored` in `src-tauri` (it compiles the app, which needs the web build), installs the environment from there into a temporary folder, with Codex alone, and runs a server on it, without a window.
+In development the app installs the environment from `build/environment` (rebuild it with `npm run environment` to try a change: a new version shows as an update). `PATISSERIE_ENVIRONMENT_FEED` (a URL, or a folder) points it elsewhere. `npm run environment`, then `cargo test -- --ignored` in `src-tauri`, installs the environment from there into a temporary folder, with Codex alone, and runs a server on it, without a window.
 
 ### Publishing the environment
 

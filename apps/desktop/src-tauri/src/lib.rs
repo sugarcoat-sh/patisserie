@@ -105,6 +105,8 @@ impl Desktop {
             "platform": if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS },
             "hostname": gethostname::gethostname().to_string_lossy(),
             "home": std::env::var("HOME").unwrap_or_default(),
+            // What this app's API offers, for a web app newer or older than it: 2 has the environment and harness choice
+            "api": 2,
         })
     }
 
@@ -162,6 +164,11 @@ impl Desktop {
             }
             "addServer" => {
                 let server = arg(0);
+                let mut server = server;
+                // From a web app older than the choice: all of them, as servers offered before
+                if server.get("harnesses").is_none_or(Value::is_null) {
+                    server["harnesses"] = json!(HARNESSES);
+                }
                 let harnesses = harness_list(&server["harnesses"])?;
                 if harnesses.is_empty() {
                     return Err("Pick at least one harness".into());
@@ -510,13 +517,39 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-/// The app itself: tauri://localhost on macOS and Linux, or in development (`tauri dev`) the dev
-/// server it's served from (Tauri's own, http://127.0.0.1:1430, without a devUrl)
-fn is_app(url: &Url, dev: Option<&Url>) -> bool {
-    url.scheme() == "tauri"
-        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"))
-        || url.as_str() == "about:blank"
-        || dev.is_some_and(|dev| url.origin() == dev.origin())
+/// The web app the window shows: the hosted one, not a copy inside the app, so it's always the
+/// current one. PATISSERIE_WEB_URL when the app runs (a local `vite` in development, say), else the
+/// one built in (the same variable when it was built), else the hosted app
+pub(crate) fn web_url() -> Url {
+    const HOSTED: &str = "https://patisserie.harvmaster.com/";
+    let configured = std::env::var("PATISSERIE_WEB_URL").ok().filter(|url| !url.trim().is_empty()).or(option_env!("PATISSERIE_WEB_URL").map(str::to_string));
+    configured
+        .and_then(|url| match Url::parse(url.trim()) {
+            Ok(url) if matches!(url.scheme(), "http" | "https") => Some(url),
+            _ => {
+                eprintln!("PATISSERIE_WEB_URL isn’t an http(s) URL ({url}): using {HOSTED}");
+                None
+            }
+        })
+        .unwrap_or_else(|| Url::parse(HOSTED).expect("a URL"))
+}
+
+/// The web app itself: anything else opens in the browser
+fn is_app(url: &Url, web: &Url) -> bool {
+    url.origin() == web.origin() || url.as_str() == "about:blank"
+}
+
+/// Only the web app's origin may call the app (desktop_call) and hear its state: the bridge's
+/// calls, nothing else. Tauri refuses any command from a remote page that no capability grants
+fn allow_web_app(app: &AppHandle) -> tauri::Result<()> {
+    app.add_capability(
+        tauri::ipc::CapabilityBuilder::new("web-app")
+            .remote(web_url().origin().ascii_serialization())
+            .window("main")
+            .permission("allow-desktop-call")
+            .permission("core:event:allow-listen")
+            .permission("core:event:allow-unlisten"),
+    )
 }
 
 fn open_elsewhere(url: &Url) {
@@ -526,8 +559,8 @@ fn open_elsewhere(url: &Url) {
 }
 
 fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    let dev = if cfg!(debug_assertions) { app.config().build.dev_url.clone() } else { None };
-    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let web = web_url();
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(web.clone()))
         .title("Patisserie")
         .inner_size(1280.0, 860.0)
         .min_inner_size(380.0, 500.0)
@@ -535,7 +568,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .initialization_script(include_str!("bridge.js"))
         // Links to elsewhere open in the browser
         .on_navigation(move |url| {
-            if is_app(url, dev.as_ref()) {
+            if is_app(url, &web) {
                 return true;
             }
             open_elsewhere(url);
@@ -624,6 +657,7 @@ pub fn run() {
             let desktop = Desktop::new(app.handle())?;
             app.manage(desktop.clone());
             create_tray(app.handle())?;
+            allow_web_app(app.handle())?;
             create_window(app.handle())?;
             desktop.update_tray();
             // Servers set to start with the app start with the supervisor

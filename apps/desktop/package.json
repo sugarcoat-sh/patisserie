@@ -3,14 +3,13 @@
   "productName": "Patisserie",
   "version": "0.1.0",
   "private": true,
-  "description": "Patisserie on the desktop: the web app in a Tauri window, plus a local environment, downloaded when wanted, for servers on this computer",
+  "description": "Patisserie on the desktop: the hosted web app in a Tauri window, plus a local environment, downloaded when wanted, for servers on this computer",
   "scripts": {
-    "web": "node tools/web.mjs",
     "environment": "node tools/environment.mjs",
-    "dev": "npm run web && npm run environment && tauri dev --no-watch",
+    "dev": "npm run environment && tauri dev --no-watch",
     "typecheck": "tsc",
-    "dist": "npm run web && node tools/dist.mjs",
-    "dist:dir": "npm run web && node tools/dist.mjs --no-bundle",
+    "dist": "node tools/dist.mjs",
+    "dist:dir": "node tools/dist.mjs --no-bundle",
     "tauri": "tauri"
   },
   "devDependencies": {

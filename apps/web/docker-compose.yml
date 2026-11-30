@@ -16,7 +16,7 @@ services:
       # Its own node_modules: the host's are built for glibc, this image is musl
       - web-node-modules:/repo/node_modules
       - web-app-node-modules:/repo/apps/web/node_modules
-    # Only web's dependencies (and core's), not the desktop app's Electron
+    # Only web's dependencies (and core's), not the desktop app's tooling
     command: sh -c "npm install --no-audit --no-fund -w @patisserie/web && npm run dev"
     labels:
       - "traefik.enable=true"
