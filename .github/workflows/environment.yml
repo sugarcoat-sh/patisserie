@@ -1,0 +1,53 @@
+# Builds the local environment (what servers on users' computers run on: meshd, the orchestrator,
+# the supervisor) and releases it as environment-v<version>, then publishes the site, from which
+# desktop apps install and update it (https://patisserie.sugarcoat.sh/environment/).
+#
+# Release: push a tag environment-v<version>, e.g. `git tag environment-v0.1.1 && git push origin environment-v0.1.1`.
+# The version becomes the environment's (apps say "Update to <version>"). Run it by hand to just build it.
+name: Environment
+
+on:
+  push:
+    tags: ['environment-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # The Node.js the environment installs is the one building it (tools/environment.mjs)
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: The version, from the tag
+        if: startsWith(github.ref, 'refs/tags/environment-v')
+        run: echo "PATISSERIE_ENVIRONMENT_VERSION=${GITHUB_REF_NAME#environment-v}" >> "$GITHUB_ENV"
+      - name: Build the environment
+        run: npm run environment -w @patisserie/desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: environment
+          path: apps/desktop/build/environment/
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/environment-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#environment-v}"
+          gh release create "$GITHUB_REF_NAME" apps/desktop/build/environment/* --title "Environment $version" --notes "The local environment, $version, which the desktop app installs and updates."
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/environment-v')
+    needs: build
+    uses: ./.github/workflows/pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

@@ -54,25 +54,38 @@ npm run dist          # the app, packaged: .deb and AppImage on Linux, .app and 
 
 In development the app installs the environment from `build/environment` (rebuild it with `npm run environment` to try a change: a new version shows as an update). `PATISSERIE_ENVIRONMENT_FEED` (a URL, or a folder) points it elsewhere. `npm run environment`, then `cargo test -- --ignored` in `src-tauri`, installs the environment from there into a temporary folder, with Codex alone, and runs a server on it, without a window.
 
-### Publishing the environment
+## Releasing
 
-`npm run environment` writes `manifest.json` and `meshd-<version>.tgz` to `build/environment`: upload both to one folder, and build the app with that folder's URL as `PATISSERIE_ENVIRONMENT_FEED`. The version is `PATISSERIE_ENVIRONMENT_VERSION`, else meshd's and the commit; the Node.js version is `PATISSERIE_NODE_VERSION`, else the one building it. The app checks the feed shortly after starting and every 6 hours; a different version shows as *Update to …* in Settings, and installing it stops the servers, swaps the new version in (a failed download leaves the old one working) and starts them again, reinstalling the agents at the versions that go with it. Where to host it is still open, as for app updates: the code that depends on it is `tools/environment.mjs` and `src-tauri/src/environment.rs`.
-
-### Signing and notarizing (macOS)
-
-With a **Developer ID Application** certificate in the login keychain, `npm run dist` signs with it (hardened runtime, `src-tauri/entitlements.plist`, which only asks for the microphone, for dictation); without one, it signs ad hoc, and the app opens with right-click → Open the first time. To notarize as well, set Apple credentials, which Tauri reads itself: `APPLE_ID` + `APPLE_PASSWORD` (an app-specific password) + `APPLE_TEAM_ID`, or `APPLE_API_ISSUER` + `APPLE_API_KEY` + `APPLE_API_KEY_PATH`. With `APPLE_KEYCHAIN_PROFILE` (`xcrun notarytool store-credentials`) instead, the dmg is notarized and stapled after it's built.
-
-### App updates
-
-The app updates itself with Tauri's updater, from a **feed**: a folder (URL) holding each release and an `update-<os>-<arch>-<bundle>.json` for it. Updates are signed: make a key pair once with `npx tauri signer generate`, then package with
+Releases are built by GitHub Actions and published at **https://patisserie.sugarcoat.sh** (GitHub Pages): the download page (`site/`), the desktop app's installers and update feed (`/desktop/`), and the environment (`/environment/`). The repository is private, so the apps download from the site, never from the releases themselves. The app and the environment release separately:
 
 ```sh
-PATISSERIE_UPDATE_FEED=https://downloads.example.com/patisserie \
-PATISSERIE_UPDATE_PUBKEY="$(cat patisserie.key.pub)" \
-TAURI_SIGNING_PRIVATE_KEY="$(cat patisserie.key)" npm run dist
+git tag environment-v0.1.1 && git push origin environment-v0.1.1   # the environment (.github/workflows/environment.yml)
+git tag desktop-v0.1.0 && git push origin desktop-v0.1.0           # the app, at apps/desktop/package.json's version (.github/workflows/desktop.yml)
 ```
 
-and upload what `release/` gets (the installers, the update bundles and their `update-*.json`) to the feed. Without a feed the build doesn't update itself, and Settings says so. The app checks shortly after starting and every 6 hours, downloads by itself, and installs when you choose *Restart to update* (in Settings or the tray menu) or on your next quit; either way its servers stop first, like any quit. The AppImage, the .deb and the macOS app all update (macOS needs a signed app).
+Each builds, makes a GitHub release of that tag, then republishes the site from the newest release of each kind (`.github/workflows/pages.yml`, which can also be run by hand). A new environment shows in apps as *Update to …* within 6 hours; a new app downloads by itself and installs on *Restart to update* or the next quit. Both workflows can be run by hand to build without releasing.
+
+The desktop build needs these in the repository's settings (Secrets and variables → Actions):
+
+| Name | Kind | What |
+| --- | --- | --- |
+| `APPLE_CERTIFICATE` | secret | The Developer ID Application certificate with its private key, exported from Keychain Access as a .p12, base64 (`base64 -i cert.p12 \| pbcopy`) |
+| `APPLE_CERTIFICATE_PASSWORD` | secret | The password the .p12 was exported with |
+| `APPLE_SIGNING_IDENTITY` | variable | The certificate's name, e.g. `Developer ID Application: Harvey Zuccon (G698BP272N)` |
+| `APPLE_ID` | secret | The Apple ID that notarizes |
+| `APPLE_PASSWORD` | secret | An app-specific password for it (appleid.apple.com → Sign-In and Security) |
+| `APPLE_TEAM_ID` | secret | The team, e.g. `G698BP272N` |
+| `TAURI_SIGNING_PRIVATE_KEY` | secret | The private key that signs updates, matching `updater-key.pub` |
+
+GitHub Pages: Settings → Pages → Source *GitHub Actions*, custom domain `patisserie.sugarcoat.sh` (with a DNS `CNAME` record for it pointing to `sugarcoat-sh.github.io`), and *Enforce HTTPS*. Pages from a private repository needs a paid GitHub plan for the organization.
+
+### Update signing
+
+Updates are signed with a minisign key pair (`npx tauri signer generate`). The public key is `updater-key.pub`, built into every app; the private key belongs in the `TAURI_SIGNING_PRIVATE_KEY` secret and somewhere safe. Losing it means installed apps can't be updated any more (they'd have to be reinstalled); replacing it the same. Apps only take an update signed for the version it announces, so an old release can't be passed off as new.
+
+### Building a release by hand
+
+`npm run dist` reads the same settings from the environment: `PATISSERIE_ENVIRONMENT_FEED`, `PATISSERIE_UPDATE_FEED` with `TAURI_SIGNING_PRIVATE_KEY`, and Apple's (see `tools/dist.mjs`). On a Mac with the Developer ID in the keychain it signs with it (hardened runtime, `src-tauri/entitlements.plist`, which only asks for the microphone, for dictation); without one, it signs ad hoc, and the app opens with right-click → Open the first time. To notarize as well, set `APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID` (Tauri notarizes as it builds), or use a notarytool keychain profile (`xcrun notarytool store-credentials patisserie` once, then `APPLE_KEYCHAIN_PROFILE=patisserie npm run dist`): the dmg is notarized after it's built, the dmg and app stapled, and the update bundle made again from the stapled app.
 
 On Linux, WebKitGTK leaves WebRTC (how the app reaches servers) and the microphone off by default: the app turns them on for its window. They need a WebKitGTK built with WebRTC (2.40 or later, as current distributions ship).
 

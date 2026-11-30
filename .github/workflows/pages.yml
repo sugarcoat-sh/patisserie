@@ -1,0 +1,66 @@
+# Publishes https://patisserie.sugarcoat.sh with GitHub Pages, from the latest releases:
+#
+#   /                   the download page (site/)
+#   /desktop/           the newest desktop-v* release: installers, update bundles, and the
+#                       update-<os>-<arch>-<bundle>.json the apps check; latest.json for the page
+#   /environment/       the newest environment-v* release: manifest.json and its package
+#
+# The other workflows run it after releasing; run it by hand to publish again. The repository is
+# private, so the site is where the apps download from, not the releases.
+name: Pages
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: site
+      - name: Assemble the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir _site
+          cp -r site/. _site/
+          latest() {
+            gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --exclude-drafts --exclude-pre-releases --json tagName,createdAt \
+              --jq "[.[] | select(.tagName | startswith(\"$1\"))] | sort_by(.createdAt) | last | .tagName // empty"
+          }
+          environment=$(latest environment-v)
+          if [ -n "$environment" ]; then
+            gh release download "$environment" --repo "$GITHUB_REPOSITORY" --dir _site/environment
+            echo "Environment: $environment"
+          fi
+          desktop=$(latest desktop-v)
+          if [ -n "$desktop" ]; then
+            gh release download "$desktop" --repo "$GITHUB_REPOSITORY" --dir _site/desktop
+            ls _site/desktop | jq -R . | jq -s --arg version "${desktop#desktop-v}" '{version: $version, files: .}' > _site/desktop/latest.json
+            echo "Desktop: $desktop"
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
