@@ -80,23 +80,14 @@ body,
 }
 
 /*
- * iOS home screen app: drawn under the status bar (black-translucent, see index.html), 100dvh isn't
- * dependable: sometimes the screen less the status bar (a strip at the bottom), sometimes all of it.
- * Pinned to the edges instead, the app is whatever the screen is. Only there (standalone, and iOS's
- * WebKit: -webkit-touch-callout), since browsers and Android measure right
+ * iPhone home screen app: drawn under the status bar (black-translucent), iOS's viewport (100dvh,
+ * even position: fixed) is sometimes the screen less the status bar, leaving a strip at the bottom.
+ * Such an app is always the whole screen, so index.html sets --app-height from the screen's size
  */
-@media (display-mode: standalone) {
-  @supports (-webkit-touch-callout: none) {
-    html,
-    body {
-      height: 100%;
-    }
-    #app {
-      position: fixed;
-      inset: 0;
-      height: auto;
-    }
-  }
+html,
+body,
+#app {
+  height: var(--app-height, 100dvh);
 }
 
 /* The router paints the scene black by default; show the app surface behind transitions instead */

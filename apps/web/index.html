@@ -34,6 +34,21 @@
         document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
       })()
 
+      // An iPhone home screen app is the whole screen, but iOS's viewport is sometimes the screen less
+      // the status bar (a strip at the bottom): size the app from the screen instead (App.vue)
+      ;(function () {
+        var standalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches
+        if (!standalone || !/iPhone|iPod/.test(navigator.userAgent)) return
+        var landscape = window.matchMedia('(orientation: landscape)')
+        function size() {
+          var long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height)
+          document.documentElement.style.setProperty('--app-height', (landscape.matches ? short : long) + 'px')
+        }
+        size()
+        window.addEventListener('resize', size)
+        window.addEventListener('orientationchange', size)
+      })()
+
       // iOS Safari ignores user-scalable=no for pinch gestures; cancel them directly
       ;['gesturestart', 'gesturechange', 'gestureend'].forEach(function (type) {
         document.addEventListener(type, function (event) { event.preventDefault() }, { passive: false })
