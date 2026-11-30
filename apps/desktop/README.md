@@ -48,7 +48,7 @@ npm run environment   # just the environment, into build/environment
 npm run dist          # the app, packaged: .deb and AppImage on Linux, .app and .dmg on macOS
 ```
 
-In development the app installs the environment from `build/environment` (rebuild it with `npm run environment` to try a change: a new version shows as an update). `PATISSERIE_ENVIRONMENT_FEED` (a URL, or a folder) points it elsewhere. `cargo test -- --ignored` in `src-tauri` installs the environment from there into a temporary folder, with Codex alone, and runs a server on it, without a window.
+In development the app installs the environment from `build/environment` (rebuild it with `npm run environment` to try a change: a new version shows as an update). `PATISSERIE_ENVIRONMENT_FEED` (a URL, or a folder) points it elsewhere. `npm run web && npm run environment`, then `cargo test -- --ignored` in `src-tauri` (it compiles the app, which needs the web build), installs the environment from there into a temporary folder, with Codex alone, and runs a server on it, without a window.
 
 ### Publishing the environment
 
