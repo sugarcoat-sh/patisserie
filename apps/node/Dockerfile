@@ -3,7 +3,7 @@
 # (`npm run build` in meshd makes it; the desktop app ships one), so it builds with Docker or with
 # Apple's `container build`:
 #
-#   docker build -f ../node/Dockerfile --target <target> -t patisserie/node ../meshd
+#   docker build -f apps/node/Dockerfile --target <target> -t patisserie/node packages/meshd   (from the repository root)
 #
 #   --target node    (the default) meshd with sshd, socat and git on Node: what an orchestrator starts
 #   --target alpine  meshd on node:alpine, for small images

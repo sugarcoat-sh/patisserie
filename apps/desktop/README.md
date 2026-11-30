@@ -8,12 +8,12 @@ Patisserie for macOS and Linux: the web app in a window, plus orchestrators runn
 
 A server joins your account by itself: the app tells it the account and relays, and adopts it the moment it advertises, with a spawn grant covering its workspace. Closing the window keeps servers running behind the tray (menu bar) icon; quitting stops them and their threads, and starting the app starts them (and their threads) again.
 
-The thread image isn't pulled from a registry: the app ships its build folder (`node/Dockerfile` and meshd's bundle) and Docker or `container build` builds `patisserie/node:desktop-<version>` the first time a server needs it, which takes a few minutes. Containers share a harness cache volume and the app's own Codex sign-in (in the app's data folder, `codex/`; never this computer's `~/.codex`), so signing Codex in once, on any server in containers, covers them all. Servers without a container use your own `~/.codex`.
+The thread image isn't pulled from a registry: the app ships its build folder (`apps/node/Dockerfile` and meshd's bundle) and Docker or `container build` builds `patisserie/node:desktop-<version>` the first time a server needs it, which takes a few minutes. Containers share a harness cache volume and the app's own Codex sign-in (in the app's data folder, `codex/`; never this computer's `~/.codex`), so signing Codex in once, on any server in containers, covers them all. Servers without a container use your own `~/.codex`.
 
 ## Building
 
 ```sh
-npm install
+npm install           # at the repository root, once
 npm run dev           # stage (build web, meshd, the orchestrator), bundle the main process, run it
 npm run dist          # the same, then package: AppImage and .deb on Linux, a dmg and zip on macOS (arm64)
 ```

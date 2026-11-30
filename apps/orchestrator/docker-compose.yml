@@ -54,8 +54,8 @@ services:
   # Not a service: builds the image thread containers run in
   node-image:
     build:
-      context: ../meshd
-      dockerfile: ../node/Dockerfile
+      context: ../../packages/meshd
+      dockerfile: ../../apps/node/Dockerfile
       target: node
     image: patisserie/node
     profiles: [build]

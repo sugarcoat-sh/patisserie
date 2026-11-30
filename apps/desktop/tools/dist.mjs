@@ -14,12 +14,14 @@
  * the installers is the distribution's job; nothing is published from here.
  */
 import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 
 import { build } from 'electron-builder'
 
 import { updateFeed } from './update-feed.mjs'
 
-const config = {}
+// The Electron installed (at the workspace root, where electron-builder doesn't look for it)
+const config = { electronVersion: createRequire(import.meta.url)('electron/package.json').version }
 
 if (process.platform === 'darwin') {
   const identity = developerId()

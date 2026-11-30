@@ -4,8 +4,9 @@ What every Patisserie package shares: keys, Nostr plumbing, mesh records and how
 
 It runs anywhere: no Node or DOM globals in `src` beyond `WebSocket` and `crypto`, which browsers and Node 22 both have. It ships as TypeScript source, which esbuild, tsx and Vite take as is.
 
+`npm install` at the repository root installs it with the rest of the workspace; run the commands below in this folder.
+
 ```sh
-npm install
 npm run typecheck
 npm test
 npm run relay        # an in-memory Nostr relay on ws://localhost:7777, for development only

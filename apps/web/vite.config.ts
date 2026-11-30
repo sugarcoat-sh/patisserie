@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { defineConfig, searchForWorkspaceRoot } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
@@ -14,7 +13,7 @@ export default defineConfig({
   server: {
     host: true,
     allowedHosts: true,
-    // @patisserie/core may be linked from a sibling folder (file:../core) rather than installed
-    fs: { allow: [searchForWorkspaceRoot(process.cwd()), realpathSync(path.resolve(import.meta.dirname, 'node_modules/@patisserie/core'))] },
+    // The repository root, so @patisserie/core (packages/core, linked by the workspace) can be served
+    fs: { allow: [searchForWorkspaceRoot(process.cwd())] },
   }
 })

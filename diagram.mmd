@@ -1,0 +1,117 @@
+flowchart TD
+
+    %% ─────────────────────────────────────
+    %% USER IDENTITY
+    %% ─────────────────────────────────────
+
+    U["User Identity<br/>uPriv / uPub"]
+
+    %% ─────────────────────────────────────
+    %% DEVICES
+    %% ─────────────────────────────────────
+
+    D1["Device 1<br/>d1Priv / d1Pub"]
+    D2["Device 2<br/>d2Priv / d2Pub"]
+
+    U -->|"sign(d1Pub, uPriv)"| D1
+    U -->|"sign(d2Pub, uPriv)"| D2
+
+
+    %% ─────────────────────────────────────
+    %% SERVER DISCOVERY / ADOPTION
+    %% ─────────────────────────────────────
+
+    subgraph DISCOVERY["Public Server Discovery"]
+        S1["Server 1<br/>s1Priv / s1Pub"]
+        S2["Server 2<br/>s2Priv / s2Pub"]
+        SX["Unknown / Malicious Server<br/>sxPub"]
+    end
+
+    DISCOVERY --> AVAILABLE["Client sees available servers"]
+
+    AVAILABLE -->|"User chooses Server 1"| ADOPT["Adopt Server 1"]
+
+    U -->|"Sign server authorization"| AUTH1
+
+    AUTH1["Server Authorization Certificate<br/><br/>serverPub = s1Pub<br/>userPub = uPub<br/>signature = Sign(uPriv, serverPub + metadata)"]
+
+    ADOPT --> AUTH1
+
+    AUTH1 -->|"Given/published to Server 1"| S1
+
+
+    %% ─────────────────────────────────────
+    %% SERVER ADVERTISES TO DEVICES
+    %% ─────────────────────────────────────
+
+    S1 -->|"DH(s1Priv, d1Pub)"| R11["R(s1,d1)<br/>= H(DH(s1Priv,d1Pub))"]
+    D1 -->|"DH(d1Priv, s1Pub)"| R11
+
+    S1 -->|"DH(s1Priv, d2Pub)"| R12["R(s1,d2)<br/>= H(DH(s1Priv,d2Pub))"]
+    D2 -->|"DH(d2Priv, s1Pub)"| R12
+
+
+    %% ─────────────────────────────────────
+    %% NOSTR
+    %% ─────────────────────────────────────
+
+    N["Nostr Relays"]
+
+    S1 -->|"Publish encrypted advert<br/>for Device 1"| R11
+    S1 -->|"Publish encrypted advert<br/>for Device 2"| R12
+
+    R11 --> N
+    R12 --> N
+
+    N -->|"Query R(s1,d1)"| D1
+    N -->|"Query R(s1,d2)"| D2
+
+
+    %% ─────────────────────────────────────
+    %% AUTHORIZATION CHECK
+    %% ─────────────────────────────────────
+
+    D1 --> VERIFY1{"Valid server authorization<br/>signed by uPub?"}
+    D2 --> VERIFY2{"Valid server authorization<br/>signed by uPub?"}
+
+    VERIFY1 -->|"Yes"| CONNECT1["Accept Server 1"]
+    VERIFY2 -->|"Yes"| CONNECT2["Accept Server 1"]
+
+    VERIFY1 -->|"No"| DROP1["Ignore advert<br/>Do NOT connect"]
+    VERIFY2 -->|"No"| DROP2["Ignore advert<br/>Do NOT connect"]
+
+
+    %% ─────────────────────────────────────
+    %% WEBRTC SIGNALING
+    %% ─────────────────────────────────────
+
+    CONNECT1 --> SIG1["Per-device signaling<br/>sessionId = random"]
+    CONNECT2 --> SIG2["Per-device signaling<br/>sessionId = random"]
+
+    SIG1 <-->|"Offer / Answer / ICE<br/>via Nostr"| S1
+    SIG2 <-->|"Offer / Answer / ICE<br/>via Nostr"| S1
+
+    SIG1 --> W1["WebRTC DataChannel<br/>Device 1 ↔ Server 1"]
+    SIG2 --> W2["WebRTC DataChannel<br/>Device 2 ↔ Server 1"]
+
+
+    %% ─────────────────────────────────────
+    %% NEW DEVICE PAIRING
+    %% ─────────────────────────────────────
+
+    subgraph PAIRING["Adding a New Device"]
+        OLD["Existing Authorized Device"]
+        QR["One-time QR Code<br/><br/>sessionId<br/>ephemeralPub<br/>pairingSecret<br/>expiry"]
+        NEW["New Device"]
+
+        OLD -->|"Display"| QR
+        QR -->|"Scan"| NEW
+
+        OLD <-->|"Authenticated encrypted<br/>temporary WebRTC channel"| NEW
+
+        OLD -->|"Transfer uPriv / account state"| NEW
+
+        NEW -->|"Generate d3Priv / d3Pub"| D3["Device 3<br/>d3Priv / d3Pub"]
+
+        U -->|"Sign(d3Pub, uPriv)"| D3
+    end

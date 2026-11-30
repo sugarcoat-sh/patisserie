@@ -1,0 +1,9 @@
+{
+  "name": "@patisserie/node",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The image a thread runs in (patisserie/node), built from meshd's bundle",
+  "scripts": {
+    "image": "npm run build -w @patisserie/meshd && docker build -f Dockerfile -t patisserie/node ../../packages/meshd"
+  }
+}

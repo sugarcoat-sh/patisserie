@@ -1,22 +1,23 @@
 # The web client behind Traefik: a Vite dev server and the static build.
-# @patisserie/core is linked from the sibling folder (file:../core), so that is mounted beside the app.
+# The dev server runs in the whole repository (mounted at /repo), since @patisserie/core comes from the workspace.
 
 services:
   web-dev:
     image: node:24-alpine
     container_name: dev.patisserie-web
-    working_dir: /home/node/web
+    working_dir: /repo/apps/web
     restart: unless-stopped
     tty: true
     stdin_open: true
     networks:
       - traefik
     volumes:
-      - .:/home/node/web
-      - ../core:/home/node/core
+      - ../..:/repo
       # Its own node_modules: the host's are built for glibc, this image is musl
-      - web-node-modules:/home/node/web/node_modules
-    command: sh -c "npm install --no-audit --no-fund && npm run dev"
+      - web-node-modules:/repo/node_modules
+      - web-app-node-modules:/repo/apps/web/node_modules
+    # Only web's dependencies (and core's), not the desktop app's Electron
+    command: sh -c "npm install --no-audit --no-fund -w @patisserie/web && npm run dev"
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=traefik" # https://doc.traefik.io/traefik/reference/routing-configuration/other-providers/docker/#specific-provider-options
@@ -64,6 +65,7 @@ configs:
 
 volumes:
   web-node-modules:
+  web-app-node-modules:
 
 networks:
   traefik:

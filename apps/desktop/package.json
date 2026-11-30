@@ -23,6 +23,6 @@
     "typescript": "~6.0.2"
   },
   "author": "Patisserie",
-  "homepage": "https://git.harvmaster.com/patisserie/desktop",
+  "homepage": "https://github.com/sugarcoat-sh/patisserie",
   "desktopName": "patisserie.desktop"
 }

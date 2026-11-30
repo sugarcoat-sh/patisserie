@@ -1,10 +1,9 @@
 # node
 
-The image a spawned thread runs in, and nothing else: there is no code here, only the `Dockerfile`. The image is built from meshd's bundle (`npm run build` in meshd makes `meshd/dist`), with meshd's folder as the build context:
+The image a spawned thread runs in, and nothing else: there is no code here, only the `Dockerfile`. The image is built from meshd's bundle (`npm run build` in meshd makes `packages/meshd/dist`), with meshd's folder as the build context:
 
 ```sh
-(cd ../meshd && npm run build)
-docker build -f Dockerfile -t patisserie/node ../meshd
+npm run image        # builds meshd's bundle, then: docker build -f Dockerfile -t patisserie/node ../../packages/meshd
 ```
 
 The context needs nothing but `dist/`, so the same Dockerfile builds with Apple's `container build` too; the desktop app ships such a folder and builds the image on the user's machine the first time a server needs it.

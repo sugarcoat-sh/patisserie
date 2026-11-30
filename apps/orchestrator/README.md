@@ -8,7 +8,7 @@ meshd that starts a child node for each new thread, reached through the orchestr
 | `apple`  | in its own Apple container (macOS 26+ on Apple silicon, through the `container` CLI)  |
 | `host`   | as a plain meshd process on this machine, in its folder, with the user's full access  |
 
-It links `@patisserie/core` and `@patisserie/meshd` from the sibling folders. `npm run build` bundles it, with meshd beside it (the host runtime runs that), into `dist/`.
+It uses `@patisserie/core` and `@patisserie/meshd` from the workspace (`npm install` at the repository root). `npm run build` bundles it, with meshd beside it (the host runtime runs that), into `dist/`.
 
 ## Running it in Docker
 

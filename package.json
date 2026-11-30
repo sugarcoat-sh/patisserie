@@ -1,0 +1,28 @@
+{
+  "name": "patisserie",
+  "private": true,
+  "description": "A decentralised mesh of agent nodes, driven from a web app",
+  "workspaces": [
+    "packages/core",
+    "packages/meshd",
+    "apps/orchestrator",
+    "apps/node",
+    "apps/web",
+    "apps/desktop"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm test --workspaces --if-present",
+    "check": "npm run typecheck && npm test",
+    "relay": "npm run relay -w @patisserie/core",
+    "web": "npm run dev -w @patisserie/web",
+    "meshd": "npm start -w @patisserie/meshd",
+    "desktop": "npm run dev -w @patisserie/desktop",
+    "dist": "npm run dist -w @patisserie/desktop",
+    "images": "npm run images -w @patisserie/orchestrator"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

@@ -8,13 +8,13 @@
     "start": "tsx src/main.ts",
     "build": "node tools/build.mjs",
     "typecheck": "tsc",
-    "images": "npm run build && npm --prefix ../meshd run build && docker compose --profile build build",
+    "images": "npm run build && npm run build -w @patisserie/meshd && docker compose --profile build build",
     "smoke": "tsx tools/smoke.ts",
     "smoke:local": "tsx tools/host-smoke.ts"
   },
   "dependencies": {
-    "@patisserie/core": "file:../core",
-    "@patisserie/meshd": "file:../meshd",
+    "@patisserie/core": "*",
+    "@patisserie/meshd": "*",
     "@anthropic-ai/claude-agent-sdk": "^0.3.332",
     "dockerode": "^5.0.1",
     "node-datachannel": "^0.33.6"
