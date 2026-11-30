@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import type { ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@agint/core'
+import type { ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../../async-queue'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from '../harness'

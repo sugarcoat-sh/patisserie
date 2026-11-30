@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 
-import { parsePubkey, type NewThread, type Pubkey } from '@agint/core'
+import { parsePubkey, type NewThread, type Pubkey } from '@patisserie/core'
 
 export const VERSION = '0.1.0'
 

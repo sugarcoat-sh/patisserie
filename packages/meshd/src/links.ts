@@ -1,4 +1,4 @@
-import { parsePubkey, RpcClient, type Api, type MeshSync, type NodeRecord, type Pubkey } from '@agint/core'
+import { parsePubkey, RpcClient, type Api, type MeshSync, type NodeRecord, type Pubkey } from '@patisserie/core'
 
 import { hostAlias } from './ssh'
 

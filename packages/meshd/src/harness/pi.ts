@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 
 import type { AgentSessionEvent, RpcCommand, RpcResponse } from '@mariozechner/pi-coding-agent'
 
-import type { Decision, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@agint/core'
+import type { Decision, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, StartOptions } from './harness'

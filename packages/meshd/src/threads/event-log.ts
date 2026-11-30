@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 
-import type { Envelope, ThreadEvent, ThreadMeta } from '@agint/core'
+import type { Envelope, ThreadEvent, ThreadMeta } from '@patisserie/core'
 
 /** Durable thread state: every durable event, numbered per thread, plus each thread's current meta */
 export class EventLog {

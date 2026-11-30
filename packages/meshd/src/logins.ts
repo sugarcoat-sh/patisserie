@@ -1,4 +1,4 @@
-import { RpcError, type HarnessId, type HarnessLogin } from '@agint/core'
+import { RpcError, type HarnessId, type HarnessLogin } from '@patisserie/core'
 
 import type { HarnessAdapter, LoginFlow } from './harness/harness'
 

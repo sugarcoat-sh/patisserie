@@ -2,7 +2,7 @@ import {
   RpcError, summarize,
   type Channel, type Decision, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
   type SendResult, type StreamMessage, type Subscribe, type ThreadEvent, type ThreadMeta, type UserInput,
-} from '@agint/core'
+} from '@patisserie/core'
 
 import type { Credentials } from '../credentials'
 import type { HarnessAdapter, HarnessEvent, HarnessSession } from '../harness/harness'

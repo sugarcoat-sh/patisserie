@@ -6,7 +6,7 @@ import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import {
   ADVERT_INTERVAL_SECONDS, createAdvert, fingerprint, fromHex, MeshSync, Peers, RelayPool, RpcClient, serveRpc, toNpub,
   type Api, type Capability, type Channel, type PeerInfo, type Pubkey,
-} from '@agint/core'
+} from '@patisserie/core'
 
 import { createChannelRouter } from './channels'
 import { VERSION, type MeshdConfig } from './config'

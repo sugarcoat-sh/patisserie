@@ -1,7 +1,7 @@
 import {
   generateKeypair, matchesScope, now, RpcError, toHex,
   type Api, type HarnessId, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild,
-} from '@agint/core'
+} from '@patisserie/core'
 
 import type { MeshdConfig } from './config'
 import type { Credentials } from './credentials'

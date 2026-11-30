@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { generateKeypair, keypairFrom, toHex, type Keypair } from '@agint/core'
+import { generateKeypair, keypairFrom, toHex, type Keypair } from '@patisserie/core'
 
 import type { MeshdConfig } from './config'
 import { run } from './exec'

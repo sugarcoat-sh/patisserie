@@ -1,4 +1,4 @@
-import type { ApprovalPolicy, ApprovalRequest, Decision, HarnessId, HarnessInfo, Item, LiveEvent, TurnStatus, Usage, UserInput } from '@agint/core'
+import type { ApprovalPolicy, ApprovalRequest, Decision, HarnessId, HarnessInfo, Item, LiveEvent, TurnStatus, Usage, UserInput } from '@patisserie/core'
 
 /**
  * What an adapter reports while a harness runs: items, live deltas, approval requests, and the end

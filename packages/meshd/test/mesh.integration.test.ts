@@ -8,13 +8,13 @@ import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import {
   advertFilter, eventsChannel, THREADS_CHANNEL, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
   type Api, type Envelope, type SeenAdvert, type SpawnedChild, type StreamMessage, type ThreadMeta, type ThreadsMessage, type UserInput,
-} from '@agint/core'
+} from '@patisserie/core'
 
 import { callLocal } from '../src/local'
 import { configFromEnv, startMeshd, type ContainerRuntime, type HarnessAdapter, type HarnessEvent } from '../src'
 import { AsyncQueue } from '../src/async-queue'
 import { sleep } from '../src/platform'
-import { startRelay } from '@agint/core/dev-relay'
+import { startRelay } from '@patisserie/core/dev-relay'
 
 /*
  * The whole path, in one process: a node advertises, an admin adopts it over Nostr, connects over

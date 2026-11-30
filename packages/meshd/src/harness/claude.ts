@@ -9,7 +9,7 @@ import {
   type SDKAssistantMessage, type SDKMessage, type SDKPartialAssistantMessage, type SDKResultMessage, type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
-import type { Activity, ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, UserInput } from '@agint/core'
+import type { Activity, ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
 import { sleep, which } from '../platform'

@@ -1,4 +1,4 @@
-import { CHILD_THREADS_CHANNEL, type Channel, type Peers, type Pubkey, type ThreadMeta, type ThreadsMessage } from '@agint/core'
+import { CHILD_THREADS_CHANNEL, type Channel, type Peers, type Pubkey, type ThreadMeta, type ThreadsMessage } from '@patisserie/core'
 
 import { sleep } from '../platform'
 import type { Threads } from './threads'

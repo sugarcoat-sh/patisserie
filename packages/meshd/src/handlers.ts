@@ -3,7 +3,7 @@ import { mkdir, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
-import { RpcError, type Api, type Delegation, type FsEntry, type Handlers, type Hello, type MeshSync, type PeerInfo, type Pubkey } from '@agint/core'
+import { RpcError, type Api, type Delegation, type FsEntry, type Handlers, type Hello, type MeshSync, type PeerInfo, type Pubkey } from '@patisserie/core'
 
 import type { Credentials } from './credentials'
 import type { Links } from './links'

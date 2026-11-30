@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 
-import type { Channel, MeshView, NodeRecord, Pubkey } from '@agint/core'
+import type { Channel, MeshView, NodeRecord, Pubkey } from '@patisserie/core'
 
 import type { SshKey } from './identity'
 

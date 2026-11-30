@@ -2,8 +2,8 @@ import { afterAll, expect, test } from 'vitest'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
-import { generateKeypair, Peers, RelayPool, type Keypair } from '@agint/core'
-import { startRelay } from '@agint/core/dev-relay'
+import { generateKeypair, Peers, RelayPool, type Keypair } from '@patisserie/core'
+import { startRelay } from '@patisserie/core/dev-relay'
 
 import { sleep } from '../src/platform'
 

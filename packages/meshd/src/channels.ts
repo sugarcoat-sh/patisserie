@@ -1,4 +1,4 @@
-import { CHILD_THREADS_CHANNEL, forwardedLabel, parseRoutedLabel, pipe, THREADS_CHANNEL, type Channel, type MeshSync, type Peers, type Pubkey } from '@agint/core'
+import { CHILD_THREADS_CHANNEL, forwardedLabel, parseRoutedLabel, pipe, THREADS_CHANNEL, type Channel, type MeshSync, type Peers, type Pubkey } from '@patisserie/core'
 
 export type ChannelRouterDeps = {
   me: Pubkey

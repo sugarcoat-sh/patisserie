@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { FileChange } from '@agint/core'
+import type { FileChange } from '@patisserie/core'
 
 import { run } from '../exec'
 
