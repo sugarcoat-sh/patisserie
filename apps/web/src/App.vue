@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { shallowRef, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
+import { RiCloseLine } from '@remixicon/vue'
 import { OriginScene, createOriginScene, originView } from '@native-vue-router/core'
 
 import MainLayout from '@/layouts/MainLayout.vue'
@@ -7,6 +8,8 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAppService } from '@/services/app'
 import { scene } from '@/scene'
 import WelcomePage from '@/pages/onboarding/WelcomePage.vue'
+import { Button } from '@/components/ui/button'
+import { updateReady } from '@/lib/app-update'
 
 const identity = useAppService().identity
 
@@ -21,6 +24,10 @@ const onboardingScene = shallowRef(createOnboardingScene())
 watch(identity.signedIn, (signedIn) => {
   if (!signedIn) onboardingScene.value = createOnboardingScene()
 })
+
+/** A newer version is published (lib/app-update.ts): offer it until reloaded, or put off */
+const updateDismissed = ref(false)
+const reload = () => window.location.reload()
 </script>
 
 <template>
@@ -38,6 +45,24 @@ watch(identity.signedIn, (signedIn) => {
       </MainLayout>
       <div v-else key="onboarding" class="h-full">
         <OriginScene :scene="onboardingScene" />
+      </div>
+    </Transition>
+
+    <!-- A newer version: reload for it -->
+    <Transition
+      enter-active-class="transition duration-300"
+      leave-active-class="transition duration-200"
+      enter-from-class="-translate-y-4 opacity-0"
+      leave-to-class="-translate-y-4 opacity-0"
+    >
+      <div v-if="updateReady && !updateDismissed" class="pointer-events-none fixed inset-x-0 top-0 z-[100] flex justify-center px-3 pt-[calc(0.5rem+env(safe-area-inset-top))]">
+        <div role="status" class="pointer-events-auto flex items-center gap-2 rounded-full border bg-card py-1.5 pr-1.5 pl-4 text-sm shadow-lg">
+          <span>A new version is available</span>
+          <Button size="sm" class="rounded-full" @click="reload">Reload</Button>
+          <button type="button" aria-label="Later" class="grid size-7 place-items-center rounded-full text-muted-foreground hover:bg-accent" @click="updateDismissed = true">
+            <RiCloseLine size="16" />
+          </button>
+        </div>
       </div>
     </Transition>
   </TooltipProvider>

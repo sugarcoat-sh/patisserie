@@ -15,9 +15,10 @@ import { readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import type { Plugin } from 'vite'
 
-const SKIP = new Set(['install.sh', 'sw.js'])
+const SKIP = new Set(['install.sh', 'sw.js', 'version.json'])
 
-export function serviceWorker(): Plugin {
+/** `build`: this build's ID, written to version.json, which the app checks for a newer one (lib/app-update.ts) */
+export function serviceWorker(build: string): Plugin {
   let outDir = 'dist'
   return {
     name: 'patisserie-service-worker',
@@ -29,6 +30,7 @@ export function serviceWorker(): Plugin {
       const files = walk(outDir).map((path) => `/${relative(outDir, path).split(sep).join('/')}`).filter((path) => !SKIP.has(path.slice(1))).sort()
       const version = createHash('sha256').update(files.join('\n')).digest('hex').slice(0, 12)
       writeFileSync(join(outDir, 'sw.js'), worker(version, ['/', ...files]))
+      writeFileSync(join(outDir, 'version.json'), `${JSON.stringify({ build })}\n`)
     },
   }
 }
@@ -43,8 +45,8 @@ function walk(dir: string): string[] {
 const worker = (version: string, files: string[]) => `// The app, for offline use: built by tools/service-worker.ts
 const CACHE = 'patisserie-${version}'
 const FILES = ${JSON.stringify(files)}
-/** Not the app's: the site's downloads */
-const ELSEWHERE = /^\\/(desktop|environment)\\/|^\\/install\\.sh$/
+/** Not the app's: the site's downloads, and version.json (always from the network: lib/app-update.ts) */
+const ELSEWHERE = /^\\/(desktop|environment)\\/|^\\/(install\\.sh|version\\.json)$/
 /** How long a page may take from the network before the cached app opens instead */
 const NETWORK_MS = 4000
 

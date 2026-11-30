@@ -214,6 +214,8 @@
         </div>
       </div>
     </SettingsSection>
+
+    <p class="px-1 pb-2 text-center text-xs text-muted-foreground">Patisserie · version <span class="font-mono">{{ BUILD_ID }}</span></p>
   </PageShell>
 </template>
 
@@ -237,6 +239,7 @@ import {
 } from '@remixicon/vue'
 
 import { cn } from '@/lib/utils'
+import { BUILD_ID } from '@/lib/app-update'
 import { useAppService } from '@/services/app'
 import type { ConnectionState } from '@/services/servers'
 
