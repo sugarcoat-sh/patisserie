@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import Docker from 'dockerode'
 
-import type { ContainerRuntime, MeshdConfig } from '@agint/meshd'
+import type { ContainerRuntime, MeshdConfig } from '@patisserie/meshd'
 
 import { AppleRuntime } from './apple'
 import { dockerSocket, type RuntimeId } from './detect'
@@ -17,7 +17,7 @@ const list = (value: string | undefined) => value?.split(',').map((item) => item
 
 /**
  * The runtime the environment asks for (MESHD_RUNTIME: docker, the default; apple; or host).
- *   MESHD_CHILD_IMAGE     the image threads run in (agint/node)
+ *   MESHD_CHILD_IMAGE     the image threads run in (patisserie/node)
  *   MESHD_IMAGE_CONTEXT   a folder with that image's Dockerfile, to build it if it isn't there
  *   MESHD_CHILD_VOLUMES   named volumes every child shares, comma separated `name:/path`
  *   MESHD_CHILD_NETWORK   Docker only: the children's network
@@ -25,7 +25,7 @@ const list = (value: string | undefined) => value?.split(',').map((item) => item
  */
 export async function runtimeFromEnv(config: MeshdConfig, meshd: string[], env = process.env): Promise<ContainerRuntime> {
   const id = (env.MESHD_RUNTIME ?? 'docker') as RuntimeId
-  const image = env.MESHD_CHILD_IMAGE ?? 'agint/node'
+  const image = env.MESHD_CHILD_IMAGE ?? 'patisserie/node'
   const imageContexts = env.MESHD_IMAGE_CONTEXT ? { [image]: env.MESHD_IMAGE_CONTEXT } : {}
   const volumes = list(env.MESHD_CHILD_VOLUMES)
   const owner = env.MESHD_RUNTIME_OWNER

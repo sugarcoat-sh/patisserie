@@ -19,9 +19,9 @@ import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import {
   advertFilter, eventsChannel, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
   type Api, type SeenAdvert, type StreamMessage,
-} from '@agint/core'
+} from '@patisserie/core'
 
-const PROJECT = 'agint-smoke'
+const PROJECT = 'patisserie-smoke'
 const RELAY = 'ws://localhost:7777'
 const root = join(import.meta.dirname, '..')
 
@@ -142,7 +142,7 @@ try {
   peers.stop()
   admin.stop()
   // Only what this run made: the shared harness and Codex volumes belong to the real stack
-  if (spawned) spawnSync('sh', ['-c', `docker rm -f $(docker ps -aq --filter label=agint.node=${spawned}) 2>/dev/null`], { stdio: 'ignore' })
+  if (spawned) spawnSync('sh', ['-c', `docker rm -f $(docker ps -aq --filter label=patisserie.node=${spawned}) 2>/dev/null`], { stdio: 'ignore' })
   compose('down')
   spawnSync('docker', ['volume', 'rm', `${PROJECT}_orchestrator`], { stdio: 'ignore' })
   rmSync(codeDir, { recursive: true, force: true })

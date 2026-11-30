@@ -2,8 +2,8 @@ import { isAbsolute } from 'node:path'
 
 import type Docker from 'dockerode'
 
-import type { Pubkey, SpawnedChild } from '@agint/core'
-import type { ChildSpec, ContainerRuntime } from '@agint/meshd'
+import type { Pubkey, SpawnedChild } from '@patisserie/core'
+import type { ChildSpec, ContainerRuntime } from '@patisserie/meshd'
 
 import { cli, ImageBuilder } from './cli'
 
@@ -24,9 +24,9 @@ export type DockerRuntimeDeps = {
   owner?: string
 }
 
-const LABEL_NODE = 'agint.node'
-const LABEL_THREAD = 'agint.thread'
-const LABEL_OWNER = 'agint.owner'
+const LABEL_NODE = 'patisserie.node'
+const LABEL_THREAD = 'patisserie.thread'
+const LABEL_OWNER = 'patisserie.owner'
 
 const STATES: Record<string, SpawnedChild['state']> = { created: 'starting', restarting: 'starting', running: 'running' }
 
@@ -50,7 +50,7 @@ export class DockerRuntime implements ContainerRuntime {
     await this.images.ensure(image)
 
     const container = await this.deps.docker.createContainer({
-      name: `agint-thread-${threadId.slice(0, 8)}-${node.slice(0, 6)}`,
+      name: `patisserie-thread-${threadId.slice(0, 8)}-${node.slice(0, 6)}`,
       Image: image,
       Env: Object.entries(env).map(([name, value]) => `${name}=${value}`),
       Labels: { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) },

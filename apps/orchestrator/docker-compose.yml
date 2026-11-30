@@ -1,7 +1,7 @@
 # The mesh, on one Docker host: an orchestrator that starts one container per thread.
 #
 #   1. Copy .env.example to .env and fill it in (your account key comes from the app: Settings → Account)
-#   2. npm run images   # builds the bundles, then this image and agint/node (the image threads run in)
+#   2. npm run images   # builds the bundles, then this image and patisserie/node (the image threads run in)
 #   3. docker compose up -d
 #   4. In the app, adopt the orchestrator (compare the fingerprint in `docker compose logs orchestrator`)
 
@@ -9,17 +9,17 @@ services:
   orchestrator:
     build:
       context: .
-    image: agint/orchestrator
+    image: patisserie/orchestrator
     restart: unless-stopped
     environment:
       MESHD_ACCOUNT: ${MESHD_ACCOUNT:?set MESHD_ACCOUNT in .env}
       MESHD_RELAYS: ${MESHD_RELAYS:?set MESHD_RELAYS in .env}
       MESHD_NAME: ${MESHD_NAME:-orchestrator}
       MESHD_WORKSPACE: ${CODE_DIR:?set CODE_DIR in .env}
-      MESHD_CHILD_IMAGE: agint/node
-      MESHD_CHILD_NETWORK: agint
+      MESHD_CHILD_IMAGE: patisserie/node
+      MESHD_CHILD_NETWORK: patisserie
       # Shared with every thread container: harness CLIs installed on first use, and Codex's login
-      MESHD_CHILD_VOLUMES: agint-harnesses:/opt/harnesses,agint-codex:/root/.codex
+      MESHD_CHILD_VOLUMES: patisserie-harnesses:/opt/harnesses,patisserie-codex:/root/.codex
       MESHD_HARNESS_DIR: /opt/harnesses
       DOCKER_HOST: tcp://docker:2375
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
@@ -34,7 +34,7 @@ services:
       - ${CODE_DIR}:${CODE_DIR}
     tmpfs:
       - /run/meshd:mode=0700
-    networks: [agint]
+    networks: [patisserie]
     depends_on: [docker]
 
   # Only the orchestrator gets Docker, and only the container API, through a proxy
@@ -49,7 +49,7 @@ services:
       DELETE: 1
     volumes:
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
-    networks: [agint]
+    networks: [patisserie]
 
   # Not a service: builds the image thread containers run in
   node-image:
@@ -57,7 +57,7 @@ services:
       context: ../meshd
       dockerfile: ../node/Dockerfile
       target: node
-    image: agint/node
+    image: patisserie/node
     profiles: [build]
 
   # A throwaway relay for trying things locally (docker compose --profile local-relay up)
@@ -65,15 +65,15 @@ services:
     image: scsibug/nostr-rs-relay:latest
     profiles: [local-relay]
     ports: ["7777:8080"]
-    networks: [agint]
+    networks: [patisserie]
 
 volumes:
   orchestrator:
   harnesses:
-    name: agint-harnesses
+    name: patisserie-harnesses
   codex:
-    name: agint-codex
+    name: patisserie-codex
 
 networks:
-  agint:
-    name: agint
+  patisserie:
+    name: patisserie

@@ -18,12 +18,12 @@ import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import {
   advertFilter, eventsChannel, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
   type Api, type SeenAdvert, type StreamMessage,
-} from '@agint/core'
-import { startRelay } from '@agint/core/dev-relay'
+} from '@patisserie/core'
+import { startRelay } from '@patisserie/core/dev-relay'
 
 const runtime = process.argv[2] ?? 'host'
 const root = join(import.meta.dirname, '..')
-const scratch = mkdtempSync(join(process.env.SMOKE_DIR ?? tmpdir(), 'agint-smoke-'))
+const scratch = mkdtempSync(join(process.env.SMOKE_DIR ?? tmpdir(), 'patisserie-smoke-'))
 const home = join(scratch, 'home')
 const project = join(scratch, 'project')
 mkdirSync(home)

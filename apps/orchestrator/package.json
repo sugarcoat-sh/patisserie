@@ -1,5 +1,5 @@
 {
-  "name": "@agint/orchestrator",
+  "name": "@patisserie/orchestrator",
   "version": "0.1.0",
   "private": true,
   "description": "meshd with a Docker runtime: one container per thread",
@@ -13,8 +13,8 @@
     "smoke:local": "tsx tools/host-smoke.ts"
   },
   "dependencies": {
-    "@agint/core": "file:../core",
-    "@agint/meshd": "file:../meshd",
+    "@patisserie/core": "file:../core",
+    "@patisserie/meshd": "file:../meshd",
     "@anthropic-ai/claude-agent-sdk": "^0.3.332",
     "dockerode": "^5.0.1",
     "node-datachannel": "^0.33.6"

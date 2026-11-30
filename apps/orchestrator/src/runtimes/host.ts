@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, c
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 
-import type { Pubkey, SpawnedChild } from '@agint/core'
-import type { ChildSpec, ContainerRuntime } from '@agint/meshd'
+import type { Pubkey, SpawnedChild } from '@patisserie/core'
+import type { ChildSpec, ContainerRuntime } from '@patisserie/meshd'
 
 export type HostRuntimeDeps = {
   /** The orchestrator's state folder: children keep theirs under it */
@@ -79,7 +79,7 @@ export class HostRuntime implements ContainerRuntime {
     const dir = this.childDir(spec.node)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     // Sockets: a short path of its own (Unix sockets have a ~100 character limit)
-    const runDir = join(tmpdir(), `agint-${spec.node.slice(0, 12)}`)
+    const runDir = join(tmpdir(), `patisserie-${spec.node.slice(0, 12)}`)
     const log = openSync(join(dir, 'meshd.log'), 'a')
     const [program, ...args] = this.deps.meshd as [string, ...string[]]
     const child = spawn(program, args, {

@@ -1,20 +1,20 @@
-# @agint/orchestrator
+# @patisserie/orchestrator
 
 meshd that starts a child node for each new thread, reached through the orchestrator. Where the child runs is the runtime (`MESHD_RUNTIME`):
 
 | Runtime  | Each thread runs                                                                 |
 | -------- | -------------------------------------------------------------------------------- |
-| `docker` | (the default) in its own `agint/node` container, seeing only its folder (`/workspace`) |
+| `docker` | (the default) in its own `patisserie/node` container, seeing only its folder (`/workspace`) |
 | `apple`  | in its own Apple container (macOS 26+ on Apple silicon, through the `container` CLI)  |
 | `host`   | as a plain meshd process on this machine, in its folder, with the user's full access  |
 
-It links `@agint/core` and `@agint/meshd` from the sibling folders. `npm run build` bundles it, with meshd beside it (the host runtime runs that), into `dist/`.
+It links `@patisserie/core` and `@patisserie/meshd` from the sibling folders. `npm run build` bundles it, with meshd beside it (the host runtime runs that), into `dist/`.
 
 ## Running it in Docker
 
 ```sh
 cp .env.example .env              # MESHD_ACCOUNT, MESHD_RELAYS, CODE_DIR, credentials
-npm run images                    # bundles, then builds agint/orchestrator (node:alpine) and agint/node
+npm run images                    # bundles, then builds patisserie/orchestrator (node:alpine) and patisserie/node
 docker compose up -d              # add --profile local-relay for a relay of your own
 ```
 
@@ -29,7 +29,7 @@ The orchestrator reaches Docker only through a socket proxy limited to the conta
 | Variable                 | What it does                                                                      |
 | ------------------------ | --------------------------------------------------------------------------------- |
 | `MESHD_RUNTIME`          | `docker`, `apple` or `host`                                                       |
-| `MESHD_CHILD_IMAGE`      | the image threads run in (`agint/node`)                                           |
+| `MESHD_CHILD_IMAGE`      | the image threads run in (`patisserie/node`)                                           |
 | `MESHD_IMAGE_CONTEXT`    | a folder holding that image's Dockerfile and `dist/`, to build it if it's missing |
 | `MESHD_CHILD_VOLUMES`    | `name:/path` or `/host/path:/path`, comma separated, mounted in every child        |
 | `MESHD_CHILD_NETWORK`    | Docker only: the children's network                                              |

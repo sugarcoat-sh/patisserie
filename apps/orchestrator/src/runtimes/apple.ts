@@ -2,8 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 
-import type { Pubkey, SpawnedChild } from '@agint/core'
-import type { ChildSpec, ContainerRuntime } from '@agint/meshd'
+import type { Pubkey, SpawnedChild } from '@patisserie/core'
+import type { ChildSpec, ContainerRuntime } from '@patisserie/meshd'
 
 import { cli, ImageBuilder } from './cli'
 
@@ -20,9 +20,9 @@ export type AppleRuntimeDeps = {
   command?: string
 }
 
-const LABEL_NODE = 'agint.node'
-const LABEL_THREAD = 'agint.thread'
-const LABEL_OWNER = 'agint.owner'
+const LABEL_NODE = 'patisserie.node'
+const LABEL_THREAD = 'patisserie.thread'
+const LABEL_OWNER = 'patisserie.owner'
 
 /** What `container list --format json` says about one container (only the parts used here) */
 type Listed = {
@@ -57,14 +57,14 @@ export class AppleRuntime implements ContainerRuntime {
     await this.images.ensure(image)
 
     // Secrets go in a file only this user can read, not on the command line where `ps` shows them
-    const dir = mkdtempSync(join(tmpdir(), 'agint-env-'))
+    const dir = mkdtempSync(join(tmpdir(), 'patisserie-env-'))
     const envFile = join(dir, 'env')
     writeFileSync(envFile, Object.entries(env).map(([name, value]) => `${name}=${value.replace(/\n/g, '\\n')}`).join('\n') + '\n', { mode: 0o600 })
     try {
       const labels = { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) }
       await this.cli([
         'run', '--detach',
-        '--name', `agint-thread-${threadId.slice(0, 8)}-${node.slice(0, 6)}`,
+        '--name', `patisserie-thread-${threadId.slice(0, 8)}-${node.slice(0, 6)}`,
         '--env-file', envFile,
         ...Object.entries(labels).flatMap(([name, value]) => ['--label', `${name}=${value}`]),
         // The folder and nothing else from the host

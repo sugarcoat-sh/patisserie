@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { fingerprint } from '@agint/core'
-import { configFromEnv, quietExperimentalWarnings, startMeshd } from '@agint/meshd'
+import { fingerprint } from '@patisserie/core'
+import { configFromEnv, quietExperimentalWarnings, startMeshd } from '@patisserie/meshd'
 
 import { meshdCommand, runtimeFromEnv } from './runtimes'
 

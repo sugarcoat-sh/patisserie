@@ -2,7 +2,7 @@
 # The orchestrator on node:alpine. The build context is this folder after `npm run build` (dist/
 # holds the orchestrator and meshd bundles):
 #
-#   npm run build && docker build -t agint/orchestrator .
+#   npm run build && docker build -t patisserie/orchestrator .
 
 FROM node:22-alpine
 # util-linux-misc: `script`, the terminal Claude Code's sign-in needs
