@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { join, normalize, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -19,14 +20,18 @@ import { Updates } from './updates'
 
 /** The bundled UI's origin. Standard and secure, so storage and WebCrypto work as on https */
 /** For automated test runs without a display: no tray, and the window renders offscreen */
-const HEADLESS = process.env.AGINT_HEADLESS === '1'
+const HEADLESS = process.env.PATISSERIE_HEADLESS === '1'
 
+// Still the app's first name: the web app's storage (its account, on this computer) belongs to its
+// origin, so a new scheme would sign everyone out
 const SCHEME = 'agint'
 const ORIGIN = `${SCHEME}://app`
 
 // Chromium's own log (stderr) is mostly WebRTC narrating each attempt: every network interface tried
 // against every STUN server, lookups that fail, bindings that time out. Errors only, unless debugging
-if (process.env.AGINT_DEBUG !== '1') app.commandLine.appendSwitch('log-level', '3')
+if (process.env.PATISSERIE_DEBUG !== '1') app.commandLine.appendSwitch('log-level', '3')
+
+moveDataFromOldName()
 
 protocol.registerSchemesAsPrivileged([
   { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -92,7 +97,7 @@ function showWindow(): void {
     height: 860,
     minWidth: 380,
     minHeight: 500,
-    title: 'Agint',
+    title: 'Patisserie',
     icon: paths.icon,
     backgroundColor: '#0a0a0a',
     autoHideMenuBar: true,
@@ -122,7 +127,7 @@ function createTray(): void {
   const icon = nativeImage.createFromPath(paths.trayIcon)
   if (process.platform === 'darwin') icon.setTemplateImage(true)
   tray = new Tray(icon)
-  tray.setToolTip('Agint')
+  tray.setToolTip('Patisserie')
   tray.on('click', () => showWindow())
   updateTray()
 }
@@ -148,24 +153,24 @@ function updateTray(): void {
     ? [{ label: `Restart to update to ${update.version}`, click: () => void installUpdate().catch(showError) }, { type: 'separator' }]
     : []
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open Agint', click: () => showWindow() },
+    { label: 'Open Patisserie', click: () => showWindow() },
     { type: 'separator' },
     ...updateItems,
     ...serverItems,
     { type: 'separator' },
     { label: servers.running > 0 ? 'Quit (stops servers and their threads)' : 'Quit', click: () => void quit() },
   ]))
-  tray.setToolTip(`Agint — ${list.filter((server) => server.status === 'running').length} of ${list.length} servers running`)
+  tray.setToolTip(`Patisserie — ${list.filter((server) => server.status === 'running').length} of ${list.length} servers running`)
 }
 
 function showError(error: unknown): void {
-  dialog.showErrorBox('Agint', error instanceof Error ? error.message : String(error))
+  dialog.showErrorBox('Patisserie', error instanceof Error ? error.message : String(error))
 }
 
 async function quit(): Promise<void> {
   if (quitting) return
   quitting = true
-  tray?.setToolTip('Agint — stopping servers…')
+  tray?.setToolTip('Patisserie — stopping servers…')
   await servers.stopAll()
   if (!updates?.installOnQuit()) app.exit(0)
 }
@@ -175,7 +180,7 @@ async function installUpdate(): Promise<void> {
   if (updates.current.status !== 'ready') throw new Error('There’s no update ready')
   if (quitting) return
   quitting = true
-  tray?.setToolTip('Agint — stopping servers to update…')
+  tray?.setToolTip('Patisserie — stopping servers to update…')
   await servers.stopAll()
   updates.restartToInstall()
 }
@@ -224,4 +229,22 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   void main()
+}
+
+/**
+ * The app was called Agint, and kept its data (servers, their keys and state, the web app's storage)
+ * in a folder of that name. Move whatever's there into this name's folder, before anything opens it
+ */
+function moveDataFromOldName(): void {
+  const old = join(app.getPath('appData'), 'Agint')
+  if (old === paths.data || !existsSync(old)) return
+  try {
+    mkdirSync(paths.data, { recursive: true })
+    for (const entry of readdirSync(old)) {
+      if (!existsSync(join(paths.data, entry))) renameSync(join(old, entry), join(paths.data, entry))
+    }
+    if (readdirSync(old).length === 0) rmdirSync(old)
+  } catch (error) {
+    console.error(`Couldn't move ${old} to ${paths.data}:`, error)
+  }
 }

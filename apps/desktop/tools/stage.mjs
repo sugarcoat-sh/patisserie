@@ -7,7 +7,7 @@
  *            installs harness CLIs on first use
  *   image/   what the thread image is built from on the user's machine: node/Dockerfile and
  *            meshd's bundle, as one folder (Docker and Apple's `container build` both take it)
- *   update-feed.json  where the app looks for updates: AGINT_UPDATE_FEED (electron-updater publish
+ *   update-feed.json  where the app looks for updates: PATISSERIE_UPDATE_FEED (electron-updater publish
  *            options as JSON, or a URL for a generic feed), or null for none (src/main/updates.ts)
  *
  * Builds web, meshd and the orchestrator first. Web builds into build/web, not web/dist (which is
@@ -62,6 +62,6 @@ cpSync(join(root, 'meshd', 'dist'), join(image, 'dist'), { recursive: true, filt
 step('Staging update-feed.json')
 const feed = updateFeed()
 writeFileSync(join(out, 'update-feed.json'), `${JSON.stringify(feed)}\n`)
-console.log(feed ? `  ${JSON.stringify(feed)}` : '  none: this build won’t update itself (set AGINT_UPDATE_FEED)')
+console.log(feed ? `  ${JSON.stringify(feed)}` : '  none: this build won’t update itself (set PATISSERIE_UPDATE_FEED)')
 
 console.log(`\n✓ Staged in ${out}`)

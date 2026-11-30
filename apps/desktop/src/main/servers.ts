@@ -145,7 +145,7 @@ export class LocalServers {
         MESHD_NAME: spec.name,
         MESHD_STATE_DIR: join(dir, 'state'),
         // Short: it holds a Unix socket, and their paths have a ~100 character limit
-        MESHD_RUN_DIR: join(tmpdir(), `agint-${id.slice(0, 8)}`),
+        MESHD_RUN_DIR: join(tmpdir(), `patisserie-${id.slice(0, 8)}`),
         MESHD_WORKSPACE: spec.workspace,
         MESHD_HARNESS_DIR: join(paths.data, 'harnesses'),
         MESHD_SSH: '0',
@@ -153,11 +153,11 @@ export class LocalServers {
         MESHD_RUNTIME_OWNER: id,
         MESHD_SUSPEND_CHILDREN: '1',
         // Tagged with the app's version, so an update builds the image again
-        MESHD_CHILD_IMAGE: `agint/node:desktop-${app.getVersion()}`,
+        MESHD_CHILD_IMAGE: `patisserie/node:desktop-${app.getVersion()}`,
         MESHD_IMAGE_CONTEXT: paths.imageContext,
         // Shared by every container: harness CLIs installed on first use, and Codex's sign-in (so
         // signing in once, on any server in containers, covers them all and their threads)
-        ...(codexHome ? { CODEX_HOME: codexHome, MESHD_CHILD_VOLUMES: `agint-harnesses:/opt/harnesses,${codexHome}:/root/.codex` } : {}),
+        ...(codexHome ? { CODEX_HOME: codexHome, MESHD_CHILD_VOLUMES: `patisserie-harnesses:/opt/harnesses,${codexHome}:/root/.codex` } : {}),
       },
     })
 
@@ -276,11 +276,11 @@ export class LocalServers {
 /** A removed server's thread containers go too (a host server's children went when it stopped) */
 async function purgeChildren(spec: LocalServerSpec): Promise<void> {
   if (spec.runtime === 'docker') {
-    const ids = (await cli('docker', ['ps', '-aq', '--filter', `label=agint.owner=${spec.id}`])).split('\n').filter(Boolean)
+    const ids = (await cli('docker', ['ps', '-aq', '--filter', `label=patisserie.owner=${spec.id}`])).split('\n').filter(Boolean)
     if (ids.length > 0) await cli('docker', ['rm', '-f', ...ids])
   } else if (spec.runtime === 'apple') {
     const listed = JSON.parse(await cli('container', ['list', '--all', '--format', 'json']) || '[]') as { configuration?: { id?: string; labels?: Record<string, string> } }[]
-    const ids = listed.filter((entry) => entry.configuration?.labels?.['agint.owner'] === spec.id).map((entry) => entry.configuration!.id!)
+    const ids = listed.filter((entry) => entry.configuration?.labels?.['patisserie.owner'] === spec.id).map((entry) => entry.configuration!.id!)
     if (ids.length > 0) await cli('container', ['delete', '--force', ...ids])
   }
 }

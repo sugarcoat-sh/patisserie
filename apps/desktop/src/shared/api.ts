@@ -1,5 +1,5 @@
 /*
- * What the desktop app offers the web app it shows (window.agintDesktop, from the preload script).
+ * What the desktop app offers the web app it shows (window.patisserieDesktop, from the preload script).
  * web/src/services/desktop.ts keeps a copy of these types: change both together.
  */
 
@@ -91,6 +91,6 @@ export type DesktopApi = {
 
 /** IPC channel names */
 export const IPC = {
-  state: 'agint:state',
-  call: 'agint:call',
+  state: 'patisserie:state',
+  call: 'patisserie:call',
 } as const

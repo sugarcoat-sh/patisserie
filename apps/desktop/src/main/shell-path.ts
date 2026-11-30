@@ -11,7 +11,7 @@ export function adoptShellPath(): void {
   const shell = process.env.SHELL || userInfo().shell || '/bin/sh'
   let fromShell = ''
   try {
-    const marker = '__AGINT_PATH__'
+    const marker = '__PATISSERIE_PATH__'
     const output = execFileSync(shell, ['-ilc', `printf '${marker}%s${marker}' "$PATH"`], {
       encoding: 'utf8',
       timeout: 5_000,

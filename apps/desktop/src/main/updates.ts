@@ -10,12 +10,12 @@ import { paths } from './paths'
  * Keeping the app up to date, with electron-updater. Where updates come from isn't decided yet, so
  * it's one setting, the feed: electron-updater's publish options as JSON, e.g.
  *
- *   {"provider":"generic","url":"https://downloads.example.com/agint"}
+ *   {"provider":"generic","url":"https://downloads.example.com/patisserie"}
  *   {"provider":"github","owner":"…","repo":"…"}
  *   {"provider":"s3","bucket":"…","region":"…"}
  *
- * A build bakes one in (AGINT_UPDATE_FEED when staging: see tools/stage.mjs and tools/dist.mjs, which
- * also makes the matching latest*.yml files to upload beside each release). AGINT_UPDATE_FEED when
+ * A build bakes one in (PATISSERIE_UPDATE_FEED when staging: see tools/stage.mjs and tools/dist.mjs, which
+ * also makes the matching latest*.yml files to upload beside each release). PATISSERIE_UPDATE_FEED when
  * the app runs overrides it, for trying a feed out; a plain URL means a generic feed. No feed: no
  * updates, and the app says so.
  *
@@ -27,7 +27,7 @@ const FIRST_CHECK_MS = 15_000
 const CHECK_EVERY_MS = 6 * 60 * 60_000
 
 export function readFeed(): UpdateFeed | null {
-  const override = process.env.AGINT_UPDATE_FEED?.trim()
+  const override = process.env.PATISSERIE_UPDATE_FEED?.trim()
   if (override) return parseFeed(override)
   try {
     return parseFeed(readFileSync(paths.updateFeed, 'utf8'))
@@ -59,7 +59,7 @@ export class Updates {
       reason = `The update feed isn’t valid: ${error instanceof Error ? error.message : String(error)}`
     }
     if (!feed) reason ??= 'This build doesn’t get updates'
-    else if (!app.isPackaged && process.env.AGINT_UPDATE_DEV !== '1') reason = 'Updates are for the packaged app'
+    else if (!app.isPackaged && process.env.PATISSERIE_UPDATE_DEV !== '1') reason = 'Updates are for the packaged app'
     else if (process.platform === 'linux' && !process.env.APPIMAGE && !isDeb()) reason = 'Updates need the AppImage or the .deb'
 
     this.state = reason ? { status: 'off', current, reason } : { status: 'idle', current }

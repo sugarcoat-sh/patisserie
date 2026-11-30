@@ -3,7 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { IPC, type DesktopApi, type DesktopState } from '../shared/api'
 
 /*
- * The bridge the web app sees as window.agintDesktop: the DesktopApi, each method a call to the
+ * The bridge the web app sees as window.patisserieDesktop: the DesktopApi, each method a call to the
  * main process. Errors come back as plain messages, without Electron's "Error invoking remote
  * method" wrapping.
  */
@@ -38,4 +38,4 @@ const api: DesktopApi = {
   installUpdate: () => call('installUpdate'),
 }
 
-contextBridge.exposeInMainWorld('agintDesktop', api)
+contextBridge.exposeInMainWorld('patisserieDesktop', api)

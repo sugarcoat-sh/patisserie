@@ -1,9 +1,9 @@
 {
-  "name": "@agint/desktop",
-  "productName": "Agint",
+  "name": "@patisserie/desktop",
+  "productName": "Patisserie",
   "version": "0.1.0",
   "private": true,
-  "description": "Agint on the desktop: the app, plus orchestrators running on this computer",
+  "description": "Patisserie on the desktop: the app, plus orchestrators running on this computer",
   "main": "build/app/main.cjs",
   "scripts": {
     "stage": "node tools/stage.mjs",
@@ -22,7 +22,7 @@
     "esbuild": "^0.28.2",
     "typescript": "~6.0.2"
   },
-  "author": "Agint",
-  "homepage": "https://github.com/agint",
-  "desktopName": "agint.desktop"
+  "author": "Patisserie",
+  "homepage": "https://git.harvmaster.com/patisserie/desktop",
+  "desktopName": "patisserie.desktop"
 }

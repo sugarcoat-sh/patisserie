@@ -9,7 +9,7 @@
  * itself: APPLE_KEYCHAIN_PROFILE (from `xcrun notarytool store-credentials`), or APPLE_ID +
  * APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID, or APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER.
  *
- * Updates. AGINT_UPDATE_FEED (as for tools/stage.mjs, which bakes it into the app) becomes the
+ * Updates. PATISSERIE_UPDATE_FEED (as for tools/stage.mjs, which bakes it into the app) becomes the
  * publish settings, so release/ also gets the latest*.yml files the app checks. Uploading them with
  * the installers is the distribution's job; nothing is published from here.
  */
@@ -41,7 +41,7 @@ if (feed) {
   console.log(`▸ Update feed: ${JSON.stringify(feed)}`)
   config.publish = feed
 } else {
-  console.log('▸ No update feed (AGINT_UPDATE_FEED): this build won’t update itself')
+  console.log('▸ No update feed (PATISSERIE_UPDATE_FEED): this build won’t update itself')
 }
 
 await build({ config, publish: 'never', dir: process.argv.includes('--dir') })

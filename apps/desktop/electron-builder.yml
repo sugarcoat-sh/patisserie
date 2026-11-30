@@ -1,9 +1,9 @@
 # Packages the app: `npm run dist` (stages resources, builds, packages) on each platform you ship for,
 # since the server's native modules are installed for the platform it's staged on. tools/dist.mjs
 # runs electron-builder with this, plus signing and update settings for the machine it runs on.
-appId: com.agint.desktop
-productName: Agint
-copyright: Agint
+appId: com.patisserie.desktop
+productName: Patisserie
+copyright: Patisserie
 directories:
   output: release
   buildResources: assets
@@ -29,14 +29,14 @@ linux:
   target: [AppImage, deb]
   category: Development
   icon: assets/icon.png
-  executableName: agint
-  maintainer: Agint
+  executableName: patisserie
+  maintainer: Patisserie
   syncDesktopName: true
   synopsis: Your agents, on your own servers
 deb:
-  packageName: agint
-  # Not from package.json's name, which is scoped (@agint/desktop)
-  artifactName: agint_${version}_${arch}.${ext}
+  packageName: patisserie
+  # Not from package.json's name, which is scoped (@patisserie/desktop)
+  artifactName: patisserie_${version}_${arch}.${ext}
   depends: [libnotify4, libxtst6, libnss3, util-linux]
 mac:
   target:
@@ -55,4 +55,4 @@ mac:
   extendInfo:
     LSUIElement: false
 dmg:
-  title: Agint
+  title: Patisserie
