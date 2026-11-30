@@ -5,8 +5,8 @@
 #                       update-<os>-<arch>-<bundle>.json the apps check; latest.json for the page
 #   /environment/       the newest environment-v* release: manifest.json and its package
 #
-# The other workflows run it after releasing; run it by hand to publish again. The repository is
-# private, so the site is where the apps download from, not the releases.
+# The other workflows run it after releasing; run it by hand to publish again. Apps download from
+# the site, so its addresses stay the same whatever hosts the releases.
 name: Pages
 
 on:

@@ -56,7 +56,7 @@ In development the app installs the environment from `build/environment` (rebuil
 
 ## Releasing
 
-Releases are built by GitHub Actions and published at **https://patisserie.sugarcoat.sh** (GitHub Pages): the download page (`site/`), the desktop app's installers and update feed (`/desktop/`), and the environment (`/environment/`). The repository is private, so the apps download from the site, never from the releases themselves. The app and the environment release separately:
+Releases are built by GitHub Actions and published at **https://patisserie.sugarcoat.sh** (GitHub Pages): the download page (`site/`), the desktop app's installers and update feed (`/desktop/`), and the environment (`/environment/`). Apps download from the site, not from the releases, so where releases live can change without them noticing. The app and the environment release separately:
 
 ```sh
 git tag environment-v0.1.1 && git push origin environment-v0.1.1   # the environment (.github/workflows/environment.yml)
@@ -70,14 +70,14 @@ The desktop build needs these in the repository's settings (Secrets and variable
 | Name | Kind | What |
 | --- | --- | --- |
 | `APPLE_CERTIFICATE` | secret | The Developer ID Application certificate with its private key, exported from Keychain Access as a .p12, base64 (`base64 -i cert.p12 \| pbcopy`) |
-| `APPLE_CERTIFICATE_PASSWORD` | secret | The password the .p12 was exported with |
+| `APPLE_CERTIFICATE_PASSWORD` | secret | The password the .p12 was exported with (leave it out if it has none) |
 | `APPLE_SIGNING_IDENTITY` | variable | The certificate's name, e.g. `Developer ID Application: Harvey Zuccon (G698BP272N)` |
 | `APPLE_ID` | secret | The Apple ID that notarizes |
 | `APPLE_PASSWORD` | secret | An app-specific password for it (appleid.apple.com → Sign-In and Security) |
 | `APPLE_TEAM_ID` | secret | The team, e.g. `G698BP272N` |
 | `TAURI_SIGNING_PRIVATE_KEY` | secret | The private key that signs updates, matching `updater-key.pub` |
 
-GitHub Pages: Settings → Pages → Source *GitHub Actions*, custom domain `patisserie.sugarcoat.sh` (with a DNS `CNAME` record for it pointing to `sugarcoat-sh.github.io`), and *Enforce HTTPS*. Pages from a private repository needs a paid GitHub plan for the organization.
+GitHub Pages: Settings → Pages → Source *GitHub Actions*, custom domain `patisserie.sugarcoat.sh` (with a DNS `CNAME` record for it pointing to `sugarcoat-sh.github.io`), and *Enforce HTTPS*.
 
 ### Update signing
 
