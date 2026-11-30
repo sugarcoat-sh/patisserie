@@ -3,6 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/src/assets/logo.svg" />
+    <!--
+      Installable (Chromium's install prompt, Add to Home Screen): the manifest and its icons, in
+      public/. The maskable and Apple icons are the logo with its background to the edges, since the
+      system cuts them to its own shape. Regenerate them from src/assets/logo.svg with `tauri icon -p`
+    -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Patisserie" />
+    <!-- The app pads itself for the notch (env(safe-area-inset-*)), so it can draw under the status bar -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#181513" media="(prefers-color-scheme: dark)" />
     <!-- App-like: no zooming (iOS still allows pinch here, so it's also blocked below) -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Patisserie</title>
