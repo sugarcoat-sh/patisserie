@@ -25,8 +25,8 @@
         aria-label="Expand sidebar"
         @click="expand()"
       >
-        <!-- The app icon is drawn with a margin around its tile: this size makes the tile 28px -->
-        <img :src="logo" alt="" class="size-[30px] group-hover/logo:hidden" />
+        <!-- The app icon is drawn with a margin around its tile (macOS's grid: 80% of it): this size makes the tile 28px -->
+        <img :src="logo" alt="" class="size-[35px] group-hover/logo:hidden" />
         <RiSidebarUnfoldLine size="18" class="hidden text-muted-foreground group-hover/logo:block" />
       </button>
       <!-- The logo: tapped 7 times quickly, it turns on developer mode -->
@@ -38,7 +38,7 @@
         @click="app.dev.tap()"
       >
         <span class="grid size-10 shrink-0 place-items-center">
-          <img :src="logo" alt="" class="size-[30px]" />
+          <img :src="logo" alt="" class="size-[35px]" />
         </span>
         <span :class="cn(labelClass, 'font-semibold tracking-tight')">Patisserie</span>
       </button>
