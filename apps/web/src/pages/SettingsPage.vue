@@ -3,6 +3,7 @@
   - Appearance: theme
   - Thread list: composable grouping, archive panel height
   - Devices: this account's admin devices; add one (pairing) or remove one (both need the account key)
+  - Desktop app: its downloads (in a browser; inside the app, This computer has its updates)
   - Servers: adopted servers and their connection state; adopt ones that are advertising, allow thread containers, or remove one
   - Credentials: the vault harnesses run with
   - Links: who may SSH into whom, and requests for access
@@ -97,6 +98,8 @@
     </SettingsSection>
 
     <ThisComputerSection />
+
+    <DownloadSection />
 
     <SettingsSection title="Servers" :icon="RiServerLine">
       <ul class="divide-y">
@@ -239,6 +242,7 @@ import SettingsSection from '@/components/settings/SettingsSection.vue'
 import CredentialsSection from '@/components/settings/CredentialsSection.vue'
 import LinksSection from '@/components/settings/LinksSection.vue'
 import ThisComputerSection from '@/components/settings/ThisComputerSection.vue'
+import DownloadSection from '@/components/settings/DownloadSection.vue'
 import AccountKeyForm from '@/components/auth/AccountKeyForm.vue'
 import ThreadGroupingEditor from '@/components/settings/ThreadGroupingEditor.vue'
 import SegmentedControl from '@/components/ui/segmented/SegmentedControl.vue'

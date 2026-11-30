@@ -1,6 +1,6 @@
 # @patisserie/desktop
 
-Patisserie for macOS and Linux: the hosted web app (https://www.patisserie.harvmaster.com) in a [Tauri](https://tauri.app) window (the system's own webview: WebKit on macOS, WebKitGTK on Linux), plus **local environments**, servers on this computer. The app is only the window: the web app isn't built into it, so it's always the current one, and needs the network to open. What servers run on is the **local environment**, which the app downloads and installs the first time someone adds one, instead of shipping it:
+Patisserie for macOS and Linux: the hosted web app (https://patisserie.sugarcoat.sh; `npm run dev` shows the development server, https://www.patisserie.harvmaster.com) in a [Tauri](https://tauri.app) window (the system's own webview: WebKit on macOS, WebKitGTK on Linux), plus **local environments**, servers on this computer. The app is only the window: the web app isn't built into it, so it's always the current one, and needs the network to open. What servers run on is the **local environment**, which the app downloads and installs the first time someone adds one, instead of shipping it:
 
 - **Node.js**, from nodejs.org, checked against the SHA-256 in the environment's manifest
 - **the package**: the supervisor, the orchestrator and meshd (about 250 KB of JavaScript, the same on every platform), `npm install`ed on the user's machine so its native module (WebRTC) suits it, and the thread image's build folder
@@ -39,7 +39,7 @@ Data is where the Electron app kept it (`~/.config/Patisserie`, `~/Library/Appli
 
 ### The web app
 
-The window loads `PATISSERIE_WEB_URL` (when the app runs, else as it was built), by default the hosted app. Only that origin can call the app: a capability added at startup (`allow_web_app` in `src-tauri/src/lib.rs`) grants it `desktop_call` and the state event, and Tauri refuses commands from any other page; links elsewhere open in the browser. `bridge.js` defines `window.patisserieDesktop` on every load, and the web app uses it when it's there, as before. Because the web app and the app now update separately, `state()` says which API the app has (`api`: 2 has the environment and the choice of agents), and the app accepts a server without agents from an older web app (it gets all of them). To work on the web app and the desktop app together, run the web app's dev server and point the window at it: `PATISSERIE_WEB_URL=http://localhost:5173 npm run dev`.
+The window loads `PATISSERIE_WEB_URL` (when the app runs, else as it was built), by default the hosted app: https://patisserie.sugarcoat.sh in a release build, the development server (https://www.patisserie.harvmaster.com) in a debug one. Only that origin can call the app: a capability added at startup (`allow_web_app` in `src-tauri/src/lib.rs`) grants it `desktop_call` and the state event, and Tauri refuses commands from any other page; links elsewhere open in the browser. `bridge.js` defines `window.patisserieDesktop` on every load, and the web app uses it when it's there, as before. Because the web app and the app now update separately, `state()` says which API the app has (`api`: 2 has the environment and the choice of agents), and the app accepts a server without agents from an older web app (it gets all of them). To work on the web app and the desktop app together, run the web app's dev server and point the window at it: `PATISSERIE_WEB_URL=http://localhost:5173 npm run dev`.
 
 ## Building
 
@@ -56,7 +56,7 @@ In development the app installs the environment from `build/environment` (rebuil
 
 ## Releasing
 
-Releases are built by GitHub Actions and published at **https://patisserie.sugarcoat.sh** (GitHub Pages): the download page (`site/`), the desktop app's installers and update feed (`/desktop/`), and the environment (`/environment/`). Apps download from the site, not from the releases, so where releases live can change without them noticing. The app and the environment release separately:
+Releases are built by GitHub Actions and published at **https://patisserie.sugarcoat.sh** (GitHub Pages): the web app (`apps/web`, with a Download section in Settings), the desktop app's installers and update feed (`/desktop/`), and the environment (`/environment/`). Apps download from the site, not from the releases, so where releases live can change without them noticing. The app and the environment release separately:
 
 ```sh
 git tag environment-v0.1.1 && git push origin environment-v0.1.1   # the environment (.github/workflows/environment.yml)

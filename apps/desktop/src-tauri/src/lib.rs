@@ -519,9 +519,10 @@ fn show_window(app: &AppHandle) {
 
 /// The web app the window shows: the hosted one, not a copy inside the app, so it's always the
 /// current one. PATISSERIE_WEB_URL when the app runs (a local `vite` in development, say), else the
-/// one built in (the same variable when it was built), else the hosted app
+/// one built in (the same variable when it was built), else the hosted app: the published one
+/// (https://patisserie.sugarcoat.sh) in a release build, the development server in a debug build
 pub(crate) fn web_url() -> Url {
-    const HOSTED: &str = "https://www.patisserie.harvmaster.com/";
+    const HOSTED: &str = if cfg!(debug_assertions) { "https://www.patisserie.harvmaster.com/" } else { "https://patisserie.sugarcoat.sh/" };
     let configured = std::env::var("PATISSERIE_WEB_URL").ok().filter(|url| !url.trim().is_empty()).or(option_env!("PATISSERIE_WEB_URL").map(str::to_string));
     configured
         .and_then(|url| match Url::parse(url.trim()) {
