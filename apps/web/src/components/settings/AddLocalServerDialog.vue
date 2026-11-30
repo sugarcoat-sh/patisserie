@@ -13,7 +13,7 @@
         <div class="border-b p-4">
           <DialogTitle class="text-base font-semibold">New server on this computer</DialogTitle>
           <DialogDescription class="text-sm text-muted-foreground">
-            It runs while Agint is open (or in the {{ trayWord }}), and joins your account by itself.
+            It runs while Patisserie is open (or in the {{ trayWord }}), and joins your account by itself.
           </DialogDescription>
         </div>
 

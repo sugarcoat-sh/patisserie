@@ -1,6 +1,6 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { reactive, watch } from "vue";
-import type { HarnessId, HarnessInfo } from "@agint/core";
+import type { HarnessId, HarnessInfo } from "@patisserie/core";
 
 import type { Servers } from "./servers";
 import type { Threads } from "./threads";

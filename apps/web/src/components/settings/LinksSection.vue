@@ -132,7 +132,7 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
 import { RiShareForwardLine } from '@remixicon/vue'
-import type { Pubkey } from '@agint/core'
+import type { Pubkey } from '@patisserie/core'
 
 import { cn } from '@/lib/utils'
 import { GRAPH_HEIGHT, GRAPH_WIDTH, arrowPath, circleLayout, clampToGraph, hit, nodeBox, type Box, type Point } from '@/lib/link-graph'

@@ -25,9 +25,8 @@
         aria-label="Expand sidebar"
         @click="expand()"
       >
-        <span class="grid size-7 place-items-center rounded-lg bg-brand text-brand-foreground group-hover/logo:hidden">
-          <RiSparkling2Fill size="16" />
-        </span>
+        <!-- The app icon is drawn with a margin around its tile: this size makes the tile 28px -->
+        <img :src="logo" alt="" class="size-[30px] group-hover/logo:hidden" />
         <RiSidebarUnfoldLine size="18" class="hidden text-muted-foreground group-hover/logo:block" />
       </button>
       <!-- The logo: tapped 7 times quickly, it turns on developer mode -->
@@ -35,15 +34,13 @@
         v-else
         type="button"
         class="flex min-w-0 items-center rounded-lg select-none [-webkit-tap-highlight-color:transparent]"
-        aria-label="Agint"
+        aria-label="Patisserie"
         @click="app.dev.tap()"
       >
         <span class="grid size-10 shrink-0 place-items-center">
-          <span class="grid size-7 place-items-center rounded-lg bg-brand text-brand-foreground">
-            <RiSparkling2Fill size="16" />
-          </span>
+          <img :src="logo" alt="" class="size-[30px]" />
         </span>
-        <span :class="cn(labelClass, 'font-semibold tracking-tight')">Agint</span>
+        <span :class="cn(labelClass, 'font-semibold tracking-tight')">Patisserie</span>
       </button>
       <span
         v-if="settings.devMode.value && !collapsed"
@@ -216,10 +213,10 @@ import {
   RiSettings3Line,
   RiSidebarFoldLine,
   RiSidebarUnfoldLine,
-  RiSparkling2Fill,
   RiSunLine,
 } from '@remixicon/vue'
 
+import logo from '@/assets/logo.svg'
 import { cn } from '@/lib/utils'
 import { threadGroupTree } from '@/lib/thread-grouping'
 import { useAppService } from '@/services/app'

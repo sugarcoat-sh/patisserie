@@ -1,4 +1,4 @@
-import { KIND, seal, toHex, unseal, type Pubkey, type Relays } from "@agint/core";
+import { KIND, seal, toHex, unseal, type Pubkey, type Relays } from "@patisserie/core";
 
 import { decodeRequest, encodeInvite, encodeReply, type PairingMessage } from "@/lib/pairing";
 import type { Device, Identity } from "./identity";

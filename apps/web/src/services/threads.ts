@@ -1,6 +1,6 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
-import { summarize, THREADS_CHANNEL, type Activity, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@agint/core";
+import { summarize, THREADS_CHANNEL, type Activity, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@patisserie/core";
 
 import { threadStatus } from "@/lib/thread-projection";
 import type { Connections } from "./connections";
@@ -26,7 +26,7 @@ export type Thread = {
   serverId: string;
   /** Where the thread actually runs: the server itself, or a container it spawned */
   nodeId: string;
-  /** Working directory on that server, e.g. /home/me/code/agint */
+  /** Working directory on that server, e.g. /home/me/code/patisserie */
   folder: string;
   /** Epoch ms of the last activity */
   updatedAt: number;

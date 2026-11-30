@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from 'vitest'
 
-import { RelayPool } from '@agint/core'
+import { RelayPool } from '@patisserie/core'
 
 import { BaseStorage } from '@/utils/base-storage'
 import { Connections } from '@/services/connections'
@@ -10,7 +10,7 @@ import { Pairing } from '@/services/pairing'
 import { Servers } from '@/services/servers'
 import { Settings } from '@/services/settings'
 import { Vault } from '@/services/vault'
-import { startRelay } from '@agint/core/dev-relay'
+import { startRelay } from '@patisserie/core/dev-relay'
 
 /*
  * Two devices, as the app composes them, against a relay in this process: one creates the account

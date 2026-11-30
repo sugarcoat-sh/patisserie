@@ -1,10 +1,10 @@
 # The web client behind Traefik: a Vite dev server and the static build.
-# @agint/core is linked from the sibling folder (file:../core), so that is mounted beside the app.
+# @patisserie/core is linked from the sibling folder (file:../core), so that is mounted beside the app.
 
 services:
   web-dev:
     image: node:24-alpine
-    container_name: dev.agint-web
+    container_name: dev.patisserie-web
     working_dir: /home/node/web
     restart: unless-stopped
     tty: true
@@ -20,16 +20,16 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=traefik" # https://doc.traefik.io/traefik/reference/routing-configuration/other-providers/docker/#specific-provider-options
-      - "traefik.http.routers.agint-web-dev.service=agint-web-dev"
-      - "traefik.http.routers.agint-web-dev.rule=Host(`dev.www.${BASE_DOMAIN}`)"
-      - "traefik.http.routers.agint-web-dev.entrypoints=websecure"
-      - "traefik.http.routers.agint-web-dev.tls=true"
-      - "traefik.http.routers.agint-web-dev.tls.certresolver=mytlschallenge"
-      - "traefik.http.services.agint-web-dev.loadbalancer.server.port=5173"
+      - "traefik.http.routers.patisserie-web-dev.service=patisserie-web-dev"
+      - "traefik.http.routers.patisserie-web-dev.rule=Host(`dev.www.${BASE_DOMAIN}`)"
+      - "traefik.http.routers.patisserie-web-dev.entrypoints=websecure"
+      - "traefik.http.routers.patisserie-web-dev.tls=true"
+      - "traefik.http.routers.patisserie-web-dev.tls.certresolver=mytlschallenge"
+      - "traefik.http.services.patisserie-web-dev.loadbalancer.server.port=5173"
 
   web:
     image: nginx:latest
-    container_name: agint-web
+    container_name: patisserie-web
     configs:
       - source: web_nginx_config
         target: /etc/nginx/conf.d/default.conf
@@ -40,12 +40,12 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=traefik"
-      - "traefik.http.routers.agint-web.service=agint-web"
-      - "traefik.http.routers.agint-web.rule=Host(`www.${BASE_DOMAIN}`)"
-      - "traefik.http.routers.agint-web.entrypoints=websecure"
-      - "traefik.http.routers.agint-web.tls=true"
-      - "traefik.http.routers.agint-web.tls.certresolver=mytlschallenge"
-      - "traefik.http.services.agint-web.loadbalancer.server.port=80"
+      - "traefik.http.routers.patisserie-web.service=patisserie-web"
+      - "traefik.http.routers.patisserie-web.rule=Host(`www.${BASE_DOMAIN}`)"
+      - "traefik.http.routers.patisserie-web.entrypoints=websecure"
+      - "traefik.http.routers.patisserie-web.tls=true"
+      - "traefik.http.routers.patisserie-web.tls.certresolver=mytlschallenge"
+      - "traefik.http.services.patisserie-web.loadbalancer.server.port=80"
 
 configs:
   web_nginx_config:

@@ -1,4 +1,4 @@
-import type { Envelope, Item } from "@agint/core";
+import type { Envelope, Item } from "@patisserie/core";
 
 import { downloadText } from "@/lib/utils";
 import type { Message, Messages } from "./messages";
@@ -67,7 +67,7 @@ export class Dev {
     const server = this.servers.get(thread.serverId);
     const { events, messages, ...state } = this.messages.snapshot(threadId);
     const header = {
-      kind: 'agint-transcript',
+      kind: 'patisserie-transcript',
       version: 1,
       format,
       exportedAt: new Date().toISOString(),
@@ -90,7 +90,7 @@ export class Dev {
 
   public download(threadId: string, format: TranscriptFormat = 'standard'): void {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    downloadText(`agint-transcript-${threadId.slice(0, 8)}-${stamp}-${format}.json`, this.transcript(threadId, format));
+    downloadText(`patisserie-transcript-${threadId.slice(0, 8)}-${stamp}-${format}.json`, this.transcript(threadId, format));
   }
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { computed, ref } from 'vue'
-import type { ThreadMeta, ThreadsMessage } from '@agint/core'
+import type { ThreadMeta, ThreadsMessage } from '@patisserie/core'
 
 import { Threads, type ThreadsDeps } from '../src/services/threads'
 

@@ -5,7 +5,7 @@ import { wordlist } from "@scure/bip39/wordlists/english.js";
 import {
   accountKeyFromSeed, fromHex, generateKeypair, KIND, keypairFrom, meshKeysTag, randomKey, seal, sealRecord, toHex, toNpub,
   unseal, unwrapKeys, vaultKeysTag, wrapKeys, wrappedKeysFilter, type Keypair, type Pubkey, type Relays,
-} from "@agint/core";
+} from "@patisserie/core";
 
 import { decodeInvite, decodeReply, encodeRequest, type PairingMessage } from "@/lib/pairing";
 import type { Settings } from "./settings";
@@ -14,7 +14,7 @@ import type { Settings } from "./settings";
  * The user's identity on this device.
  *
  * The account key is a random 32-byte seed, shown as 24 words (BIP-39). The account's root Nostr key
- * is derived from it (see @agint/core). The account key is only needed to add or remove devices, so
+ * is derived from it (see @patisserie/core). The account key is only needed to add or remove devices, so
  * by default a device forgets it after setup; the user can choose to keep it on one trusted device.
  * What every device keeps is its own key; the mesh and vault keys are wrapped for it on the relays.
  *
@@ -22,7 +22,9 @@ import type { Settings } from "./settings";
  * lib/pairing). This service is the joining side; the Pairing service is the signed-in side.
  */
 
-export const BACKUP_FILE_FORMAT = 'agint-account-key';
+export const BACKUP_FILE_FORMAT = 'patisserie-account-key';
+/** Backups made when the app was called Agint: the same, by another name */
+const OLD_BACKUP_FILE_FORMAT = 'agint-account-key';
 export const BACKUP_FILE_VERSION = 1;
 
 /** The 24-word list, for validating words as they're typed */
@@ -148,13 +150,13 @@ export class Identity {
     try {
       parsed = JSON.parse(await file.text());
     } catch {
-      throw new Error('That file isn’t an Agint key backup.');
+      throw new Error('That file isn’t a Patisserie key backup.');
     }
-    if (parsed.format !== BACKUP_FILE_FORMAT || typeof parsed.words !== 'string') {
-      throw new Error('That file isn’t an Agint key backup.');
+    if ((parsed.format !== BACKUP_FILE_FORMAT && parsed.format !== OLD_BACKUP_FILE_FORMAT) || typeof parsed.words !== 'string') {
+      throw new Error('That file isn’t a Patisserie key backup.');
     }
     if (parsed.version !== BACKUP_FILE_VERSION) {
-      throw new Error('This backup was made by a newer version of Agint.');
+      throw new Error('This backup was made by a newer version of Patisserie.');
     }
     return this.restoreFromWords(splitKeyWords(parsed.words));
   }

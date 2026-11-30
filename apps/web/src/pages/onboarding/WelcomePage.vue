@@ -1,7 +1,7 @@
 <!-- First screen when signed out: create an account, or log in to an existing one -->
 <template>
   <OnboardingShell
-    title="Welcome to Agint"
+    title="Welcome to Patisserie"
     description="Your agents, running on your own servers, from any of your devices."
   >
     <div class="flex items-start gap-3 rounded-xl border bg-card p-4 text-sm">

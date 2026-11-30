@@ -1,4 +1,4 @@
-import type { Envelope, Item, ThreadMeta, TurnStatus, UserInput } from '@agint/core'
+import type { Envelope, Item, ThreadMeta, TurnStatus, UserInput } from '@patisserie/core'
 
 import type { Message, MessagePart, ToolState } from '@/services/messages'
 import type { ThreadStatus } from '@/services/threads'

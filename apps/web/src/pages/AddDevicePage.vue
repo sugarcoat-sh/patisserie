@@ -23,7 +23,7 @@
 
     <template v-else>
       <p class="text-[15px] leading-relaxed text-muted-foreground">
-        On the new device, open Agint and choose <span class="font-medium text-foreground">I already have an account</span>.
+        On the new device, open Patisserie and choose <span class="font-medium text-foreground">I already have an account</span>.
       </p>
 
       <SegmentedControl v-model="method" label="Pairing method" :options="methods" />
@@ -51,12 +51,12 @@
       <template v-else>
         <section class="flex flex-col gap-2.5 rounded-xl border bg-card p-4">
           <h2 class="text-sm font-medium"><span class="text-muted-foreground">1.</span> Paste the code from the new device</h2>
-          <p class="text-sm text-muted-foreground">It’s under Log in → Pair with a code, and starts with AGINT-REQ-.</p>
+          <p class="text-sm text-muted-foreground">It’s under Log in → Pair with a code, and starts with PATISSERIE-REQ-.</p>
           <textarea
             v-model="request"
             rows="2"
             aria-label="Code from the new device"
-            placeholder="AGINT-REQ-…"
+            placeholder="PATISSERIE-REQ-…"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"

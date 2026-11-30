@@ -2,7 +2,7 @@ import { computed, shallowRef, watch, type ComputedRef, type ShallowRef } from "
 import {
   ADVERT_INTERVAL_SECONDS, advertFilter, fingerprint, MeshSync, now, readAdvert,
   type Keypair, type LinkRequest, type MeshView, type NodeRecord, type Pubkey, type Relays, type Scope, type SeenAdvert, type Signed,
-} from "@agint/core";
+} from "@patisserie/core";
 
 import { thisDeviceName, type Device, type DeviceKeys, type Identity } from "./identity";
 

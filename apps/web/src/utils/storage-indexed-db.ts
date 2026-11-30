@@ -7,6 +7,7 @@ export class StorageIndexedDB extends BaseStorage {
   public constructor(name: string) {
     super();
     this.db = new Promise((resolve, reject) => {
+      // The app's first name: a database by any other name would be empty, signing everyone out
       const request = indexedDB.open(`agint:${name}`, 1);
       request.onupgradeneeded = () => request.result.createObjectStore('kv');
       request.onsuccess = () => resolve(request.result);

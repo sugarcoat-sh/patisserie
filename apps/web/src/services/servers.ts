@@ -1,5 +1,5 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
-import type { Capability, PeerInfo, Pubkey } from "@agint/core";
+import type { Capability, PeerInfo, Pubkey } from "@patisserie/core";
 
 import { withTimeout, type ConnectionState, type Connections } from "./connections";
 import type { Mesh } from "./mesh";

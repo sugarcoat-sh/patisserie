@@ -245,7 +245,7 @@ import SegmentedControl from '@/components/ui/segmented/SegmentedControl.vue'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Input } from '@/components/ui/input'
-import type { SeenAdvert } from '@agint/core'
+import type { SeenAdvert } from '@patisserie/core'
 
 const app = useAppService()
 const settings = app.settings

@@ -1,6 +1,6 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { ref, watch, type Ref } from "vue";
-import { eventsChannel, type Channel, type Envelope, type Item, type NewThread, type StreamMessage, type TurnStatus, type UserInput } from "@agint/core";
+import { eventsChannel, type Channel, type Envelope, type Item, type NewThread, type StreamMessage, type TurnStatus, type UserInput } from "@patisserie/core";
 
 import { projectMessages, turnTimings, type PendingApprovals } from "@/lib/thread-projection";
 import type { ComposerOptions } from "./composer";

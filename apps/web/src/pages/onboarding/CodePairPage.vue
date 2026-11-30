@@ -25,7 +25,7 @@
         v-model="reply"
         rows="2"
         aria-label="Reply code"
-        placeholder="AGINT-REPLY-…"
+        placeholder="PATISSERIE-REPLY-…"
         autocomplete="off"
         autocapitalize="off"
         spellcheck="false"

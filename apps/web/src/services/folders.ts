@@ -1,5 +1,5 @@
 import { computed, ref, type ComputedRef, type Ref } from "vue";
-import type { FsEntry } from "@agint/core";
+import type { FsEntry } from "@patisserie/core";
 
 import type { Connections } from "./connections";
 import type { Servers } from "./servers";

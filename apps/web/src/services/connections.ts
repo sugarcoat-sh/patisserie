@@ -1,5 +1,5 @@
 import { ref, watch, type Ref } from "vue";
-import { Peers, RpcClient, type Api, type Channel, type Pubkey, type Relays } from "@agint/core";
+import { Peers, RpcClient, type Api, type Channel, type Pubkey, type Relays } from "@patisserie/core";
 
 import type { DeviceKeys, Identity } from "./identity";
 import type { Mesh } from "./mesh";

@@ -14,7 +14,7 @@ export default defineConfig({
   server: {
     host: true,
     allowedHosts: true,
-    // @agint/core may be linked from a sibling folder (file:../core) rather than installed
-    fs: { allow: [searchForWorkspaceRoot(process.cwd()), realpathSync(path.resolve(import.meta.dirname, 'node_modules/@agint/core'))] },
+    // @patisserie/core may be linked from a sibling folder (file:../core) rather than installed
+    fs: { allow: [searchForWorkspaceRoot(process.cwd()), realpathSync(path.resolve(import.meta.dirname, 'node_modules/@patisserie/core'))] },
   }
 })

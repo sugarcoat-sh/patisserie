@@ -1,5 +1,5 @@
 {
-  "name": "@agint/web",
+  "name": "@patisserie/web",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -11,7 +11,7 @@
     "test": "vitest run --configLoader runner"
   },
   "dependencies": {
-    "@agint/core": "file:../core",
+    "@patisserie/core": "file:../core",
     "@native-vue-router/core": "^0.1.0-experimental.0.dev.20261008050949226",
     "@remixicon/vue": "^4.9.0",
     "@scure/bip39": "^2.4.0",

@@ -13,7 +13,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import type { HarnessId } from '@agint/core'
+import type { HarnessId } from '@patisserie/core'
 
 import { formatDuration } from '@/lib/format'
 import { HARNESS_NAMES } from '@/services/composer'

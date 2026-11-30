@@ -21,7 +21,7 @@ describe('splitPath', () => {
 })
 
 test('into and asInput keep one trailing slash', () => {
-  expect(into('/code', 'agint')).toBe('/code/agint/')
+  expect(into('/code', 'patisserie')).toBe('/code/patisserie/')
   expect(into('/', 'code')).toBe('/code/')
   expect(asInput('/code')).toBe('/code/')
   expect(asInput('/code/')).toBe('/code/')

@@ -5,7 +5,7 @@ import type { Mesh } from "./mesh";
 import type { Settings } from "./settings";
 
 /*
- * The desktop app's API (window.agintDesktop). A copy of desktop/src/shared/api.ts: change both together.
+ * The desktop app's API (window.patisserieDesktop). A copy of desktop/src/shared/api.ts: change both together.
  */
 export type RuntimeId = 'apple' | 'docker' | 'host';
 export type RuntimeStatus = { id: RuntimeId; available: boolean; reason?: string; version?: string };
@@ -43,7 +43,7 @@ export type DesktopApi = {
 
 declare global {
   interface Window {
-    agintDesktop?: DesktopApi;
+    patisserieDesktop?: DesktopApi;
   }
 }
 
@@ -80,7 +80,7 @@ export class Desktop {
     this.identity = deps.identity;
     this.mesh = deps.mesh;
     this.settings = deps.settings;
-    this.api = typeof window !== 'undefined' ? window.agintDesktop ?? null : null;
+    this.api = typeof window !== 'undefined' ? window.patisserieDesktop ?? null : null;
     this.available = this.api !== null;
     if (!this.api) return;
 

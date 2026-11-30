@@ -1,4 +1,4 @@
-import { parsePubkey, type Pubkey } from "@agint/core";
+import { parsePubkey, type Pubkey } from "@patisserie/core";
 
 /*
  * Pairing a new device with one that's already signed in. The signed-in device appoints the new one
@@ -19,9 +19,18 @@ export type PairingMessage =
 export type Invite = { inviter: Pubkey; secret: string; relays: string[] };
 export type Reply = { account: Pubkey; relays: string[] };
 
-const INVITE_PREFIX = 'agint-pair:v1:';
-const REQUEST_PREFIX = 'AGINT-REQ-';
-const REPLY_PREFIX = 'AGINT-REPLY-';
+const INVITE_PREFIX = 'patisserie-pair:v1:';
+const REQUEST_PREFIX = 'PATISSERIE-REQ-';
+const REPLY_PREFIX = 'PATISSERIE-REPLY-';
+/** What the codes started with when the app was called Agint: a device not yet updated still makes them */
+const OLD_PREFIXES = { invite: 'agint-pair:v1:', request: 'AGINT-REQ-', reply: 'AGINT-REPLY-' };
+
+/** The code without its prefix (this name's or the old one), or null if it has neither */
+const strip = (code: string, prefix: string, old: string, caseless = false): string | null => {
+  const head = caseless ? code.toUpperCase() : code;
+  for (const candidate of [prefix, old]) if (head.startsWith(candidate)) return code.slice(candidate.length);
+  return null;
+};
 
 const toBase64Url = (value: unknown) => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const fromBase64Url = (text: string) => JSON.parse(atob(text.replace(/-/g, '+').replace(/_/g, '/')));
@@ -29,8 +38,9 @@ const fromBase64Url = (text: string) => JSON.parse(atob(text.replace(/-/g, '+').
 export const encodeInvite = ({ inviter, secret, relays }: Invite): string => `${INVITE_PREFIX}${inviter}:${secret}:${toBase64Url(relays)}`;
 
 export function decodeInvite(payload: string): Invite {
-  if (!payload.startsWith(INVITE_PREFIX)) throw new Error('That QR code isn’t an Agint pairing code.');
-  const [inviter, secret, relays] = payload.slice(INVITE_PREFIX.length).split(':');
+  const rest = strip(payload, INVITE_PREFIX, OLD_PREFIXES.invite);
+  if (rest === null) throw new Error('That QR code isn’t a Patisserie pairing code.');
+  const [inviter, secret, relays] = rest.split(':');
   try {
     return { inviter: parsePubkey(inviter!), secret: secret!, relays: fromBase64Url(relays!) };
   } catch {
@@ -42,9 +52,10 @@ export const encodeRequest = (device: Pubkey): string => `${REQUEST_PREFIX}${dev
 
 export function decodeRequest(code: string): Pubkey {
   const trimmed = code.trim();
-  if (!trimmed.toUpperCase().startsWith(REQUEST_PREFIX)) throw new Error('That doesn’t look like a pairing code. It starts with AGINT-REQ-.');
+  const rest = strip(trimmed, REQUEST_PREFIX, OLD_PREFIXES.request, true);
+  if (rest === null) throw new Error('That doesn’t look like a pairing code. It starts with PATISSERIE-REQ-.');
   try {
-    return parsePubkey(trimmed.slice(REQUEST_PREFIX.length).toLowerCase());
+    return parsePubkey(rest.toLowerCase());
   } catch {
     throw new Error('That pairing code is incomplete. Copy all of it.');
   }
@@ -54,9 +65,10 @@ export const encodeReply = (reply: Reply): string => `${REPLY_PREFIX}${toBase64U
 
 export function decodeReply(code: string): Reply {
   const trimmed = code.trim();
-  if (!trimmed.startsWith(REPLY_PREFIX)) throw new Error('That doesn’t look like a reply code. It starts with AGINT-REPLY-.');
+  const rest = strip(trimmed, REPLY_PREFIX, OLD_PREFIXES.reply);
+  if (rest === null) throw new Error('That doesn’t look like a reply code. It starts with PATISSERIE-REPLY-.');
   try {
-    const { a, r } = fromBase64Url(trimmed.slice(REPLY_PREFIX.length));
+    const { a, r } = fromBase64Url(rest);
     return { account: parsePubkey(a), relays: r };
   } catch {
     throw new Error('That reply code is incomplete. Copy all of it.');

@@ -72,7 +72,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { HarnessId } from '@agint/core'
+import type { HarnessId } from '@patisserie/core'
 
 import { useAppService } from '@/services/app'
 import type { PendingLogin } from '@/services/vault'

@@ -1,8 +1,8 @@
-# @agint/web
+# @patisserie/web
 
-The Agint app (Vue 3 and Vite): account and pairing, adopting servers, credentials, links, threads and chat. It talks to nodes over the mesh, so it needs no server of its own: the static build can be hosted anywhere.
+The Patisserie app (Vue 3 and Vite): account and pairing, adopting servers, credentials, links, threads and chat. It talks to nodes over the mesh, so it needs no server of its own: the static build can be hosted anywhere.
 
-It links `@agint/core` from `../core`, so install that first.
+It links `@patisserie/core` from `../core`, so install that first.
 
 ```sh
 npm install

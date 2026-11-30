@@ -2,7 +2,7 @@ import { ref, shallowRef, watch, type Ref, type ShallowRef } from "vue";
 import {
   KIND, now, openWithKeys, randomKey, sealWithKey, unwrapKeys, VAULT_TAG, vaultKeysTag, wrapKeys,
   type Event, type HarnessId, type HarnessLogin, type Pubkey, type Relays, type Vault as VaultContents,
-} from "@agint/core";
+} from "@patisserie/core";
 
 import type { Connections } from "./connections";
 import type { DeviceKeys, Identity } from "./identity";
@@ -21,7 +21,7 @@ export type VaultDeps = {
 }
 
 /**
- * The credential vault (see @agint/core vault): the secrets harnesses run with, readable by every
+ * The credential vault (see @patisserie/core vault): the secrets harnesses run with, readable by every
  * admin device and no node. Admins push its contents to their servers, which pass them on to the
  * containers they start.
  */

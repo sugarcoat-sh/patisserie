@@ -42,7 +42,7 @@ export type ThreadGroupingContext = {
 /** `rank` puts groups in a fixed order instead of newest first */
 type GroupInfo = Pick<ThreadGroup, 'label' | 'detail' | 'title'> & { key: string, rank?: number }
 
-/** Last segment of a working directory: ~/code/agint -> agint */
+/** Last segment of a working directory: ~/code/patisserie -> patisserie */
 export const folderName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
 
 const DAY = 24 * 60 * 60 * 1000

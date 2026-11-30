@@ -1,6 +1,6 @@
 import { StorageLocalStorage } from "@/utils/storage-local-storage";
 import { StorageIndexedDB } from "@/utils/storage-indexed-db";
-import { RelayPool } from "@agint/core";
+import { RelayPool } from "@patisserie/core";
 import { Settings } from "./settings";
 import { Threads } from "./threads";
 import { Messages } from "./messages";
@@ -117,6 +117,6 @@ export class App {
 // Use this to inject our app into the vue contexts
 export function useAppService(): App {
   const app = inject<App>('app-service')
-  if (!app) throw new Error('Agint App Service was not provided')
+  if (!app) throw new Error('Patisserie App Service was not provided')
   return app
 }

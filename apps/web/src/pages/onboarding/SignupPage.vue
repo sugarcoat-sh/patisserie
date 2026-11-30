@@ -70,7 +70,7 @@ onMounted(async () => {
 })
 
 const download = () => {
-  if (key.value) downloadText(`agint-key-${key.value.accountId}.json`, key.value.backupFile)
+  if (key.value) downloadText(`patisserie-key-${key.value.accountId}.json`, key.value.backupFile)
 }
 
 const create = () => {

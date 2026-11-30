@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import type { Envelope, Item } from '@agint/core'
+import type { Envelope, Item } from '@patisserie/core'
 
 import { projectMessages, turnTimings } from '@/lib/thread-projection'
 

@@ -62,7 +62,7 @@
 
     <div v-if="update" class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-4 py-3">
       <span class="flex min-w-0 flex-1 flex-col">
-        <span class="text-sm font-medium">Agint {{ update.current }}</span>
+        <span class="text-sm font-medium">Patisserie {{ update.current }}</span>
         <span :class="cn('text-xs', update.status === 'error' ? 'text-destructive' : 'text-muted-foreground')">{{ updateText }}</span>
       </span>
       <Button v-if="update.status === 'ready'" size="sm" @click="run(() => desktop.installUpdate())">
