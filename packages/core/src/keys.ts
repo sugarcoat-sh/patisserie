@@ -23,7 +23,8 @@ export const keypairFrom = (secret: Uint8Array | string): Keypair => {
 
 /**
  * The account's root key, from the 32-byte seed behind its 24 words.
- * Never change what a label derives: a new scheme gets a new label.
+ * Never change what a label derives: a new scheme gets a new label. (The label keeps the app's first
+ * name, Agint: renaming it would make every account key a different key.)
  */
 export const accountKeyFromSeed = (seed: Uint8Array): Keypair =>
   keypairFrom(hkdf(sha256, seed, undefined, utf8ToBytes('agint/v1/nostr'), 32))

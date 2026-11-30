@@ -1,7 +1,7 @@
 {
-  "name": "@agint/core",
+  "name": "@patisserie/core",
   "version": "0.1.0",
-  "description": "Shared by every Agint package: keys, mesh records, transport, RPC and the thread event model",
+  "description": "Shared by every Patisserie package: keys, mesh records, transport, RPC and the thread event model",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",

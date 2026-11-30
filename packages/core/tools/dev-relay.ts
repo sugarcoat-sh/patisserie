@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
  * A minimal in-memory Nostr relay for local development and tests. Not for production:
- * it keeps everything in memory and forgets it on exit. Usage: npm run relay [-- port], or import { startRelay } from '@agint/core/dev-relay'
+ * it keeps everything in memory and forgets it on exit. Usage: npm run relay [-- port], or import { startRelay } from '@patisserie/core/dev-relay'
  */
 import { verifyEvent, type Event } from 'nostr-tools/pure'
 import { matchFilter, type Filter } from 'nostr-tools/filter'
