@@ -29,7 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          # Apple silicon; whichever macOS GitHub runs now (named images get retired)
+          - os: macos-latest
           # The oldest glibc Tauri supports well, so the AppImage runs on older distributions too
           - os: ubuntu-22.04
     runs-on: ${{ matrix.os }}
