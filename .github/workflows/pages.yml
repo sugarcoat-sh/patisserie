@@ -5,12 +5,11 @@
 #                       update-<os>-<arch>-<bundle>.json the apps check; latest.json for the page
 #   /environment/       the newest environment-v* release: manifest.json and its package
 #
-# The other workflows run it after releasing; run it by hand to publish again. Apps download from
+# The other workflows start it (on main) after releasing; run it by hand to publish again. Apps download from
 # the site, so its addresses stay the same whatever hosts the releases.
 name: Pages
 
 on:
-  workflow_call:
   workflow_dispatch:
 
 permissions:
