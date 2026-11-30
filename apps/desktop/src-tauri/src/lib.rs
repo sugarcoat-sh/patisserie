@@ -510,9 +510,13 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-/// The app itself: tauri://localhost on macOS and Linux
-fn is_app(url: &Url) -> bool {
-    url.scheme() == "tauri" || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost")) || url.as_str() == "about:blank"
+/// The app itself: tauri://localhost on macOS and Linux, or in development (`tauri dev`) the dev
+/// server it's served from (Tauri's own, http://127.0.0.1:1430, without a devUrl)
+fn is_app(url: &Url, dev: Option<&Url>) -> bool {
+    url.scheme() == "tauri"
+        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"))
+        || url.as_str() == "about:blank"
+        || dev.is_some_and(|dev| url.origin() == dev.origin())
 }
 
 fn open_elsewhere(url: &Url) {
@@ -522,6 +526,7 @@ fn open_elsewhere(url: &Url) {
 }
 
 fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let dev = if cfg!(debug_assertions) { app.config().build.dev_url.clone() } else { None };
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Patisserie")
         .inner_size(1280.0, 860.0)
@@ -529,8 +534,8 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .background_color(tauri::window::Color(10, 10, 10, 255))
         .initialization_script(include_str!("bridge.js"))
         // Links to elsewhere open in the browser
-        .on_navigation(|url| {
-            if is_app(url) {
+        .on_navigation(move |url| {
+            if is_app(url, dev.as_ref()) {
                 return true;
             }
             open_elsewhere(url);
