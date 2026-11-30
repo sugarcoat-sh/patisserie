@@ -1,55 +1,101 @@
 /*
- * Renders the app and tray icons (assets/*.png) from the SVGs below, with Electron itself:
+ * Renders the app and tray icons (assets/*.png, and assets/icon.svg) from the SVGs below, with Electron itself:
  *   npx electron tools/icons.cjs   (ICONS_OUT=<dir> to draw them somewhere else, to look at)
  */
 const { app, BrowserWindow } = require('electron')
 const { writeFileSync, mkdirSync } = require('node:fs')
 const { join } = require('node:path')
 
-// Three pastries, linked like the nodes of a mesh: a croissant, a macaron and a slice of tart. Each is
-// drawn white on black in a mask, the black cutting the lines between its parts (the croissant's
-// ridges, the macaron's filling, the tart's crust), so the mark works in one colour (the tray's)
-const croissant = `
-  <g transform="translate(256 150)">
-    <path d="M-86 62 C-116 4 -66 -52 0 -52 C66 -52 116 4 86 62 C70 26 40 10 0 10 C-40 10 -70 26 -86 62 Z"/>
-    <g fill="none" stroke-linecap="round"><path d="M-25 44 Q-73 26 -110 -9"/><path d="M-10 32 Q-37 -12 -44 -62"/><path d="M10 32 Q37 -12 44 -62"/><path d="M25 44 Q73 26 110 -9"/></g>
-  </g>`
-const macaron = `
-  <g transform="translate(146 344)">
-    <path d="M-62 -10 C-62 -36 -34 -46 0 -46 C34 -46 62 -36 62 -10 Z"/>
-    <rect x="-54" y="-4" width="108" height="8" rx="4"/>
-    <path d="M-62 10 L62 10 C62 36 34 46 0 46 C-34 46 -62 36 -62 10 Z"/>
-  </g>`
-const tart = `
-  <g transform="translate(366 348)">
-    <path d="M-76 -2 L8 -38 L66 -20 L66 40 L-76 50 Z"/>
-    <g fill="none"><path d="M-84 0 L72 -21"/><path d="M-84 28 L72 14"/></g>
-    <circle cx="18" cy="-46" r="18"/>
-  </g>`
-const nodes = [[256, 150], [146, 344], [366, 348]]
+/*
+ * The mark: a swirl, like rolled pastry seen from above, thickening as it goes out. Its centre is solid
+ * and its outer layers see-through; just past the end of its tail, a dot, leaving it.
+ */
+const f = (n) => n.toFixed(1)
+const TURNS = 2.1
+/** How far along the spiral the line stops, and how thick it is at each end */
+const END = 0.88
+const W_START = 12
+const W_END = 38
+/** Where the solid centre gives way to the see-through layers */
+const SPLIT = 0.46
+const DOT_GAP = 6
+const DOT_R = 17
 
-/** cut: how wide the cuts between parts are, wider for the tray, as they have to show at 16px */
-const mark = (colour, lineOpacity, cut) => `
-  <defs>
-    <mask id="pastries" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
-      <g fill="#fff" stroke="#000" stroke-width="${cut}" stroke-linejoin="round">${croissant}${macaron}${tart}</g>
-    </mask>
-    <mask id="links" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
-      <rect width="512" height="512" fill="#fff"/>
-      ${nodes.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="84" fill="#000"/>`).join('')}
-    </mask>
-  </defs>
-  <path d="M256 150 L146 344 M256 150 L366 348 M146 344 L366 348" stroke="${colour}" stroke-opacity="${lineOpacity}" stroke-width="30" stroke-linecap="round" fill="none" mask="url(#links)"/>
-  <rect width="512" height="512" fill="${colour}" mask="url(#pastries)"/>`
+/** A point on the spiral's centre line, u from 0 (centre) outward */
+const point = (u) => {
+  const t = u * Math.PI * 2 * TURNS
+  const r = 12 + 122 * u
+  return [r * Math.cos(t + Math.PI), r * Math.sin(t + Math.PI)]
+}
+const width = (u) => W_START + (W_END - W_START) * (u / END)
 
+/** The line from u0 to u1, thickening outward, as a filled outline with round ends: [path, caps] */
+function band(u0, u1) {
+  const n = 300
+  const left = []
+  const right = []
+  for (let i = 0; i <= n; i++) {
+    const u = u0 + ((u1 - u0) * i) / n
+    const [x, y] = point(u)
+    const [ax, ay] = point(Math.max(u0, u - 0.001))
+    const [bx, by] = point(Math.min(u1, u + 0.001))
+    const len = Math.hypot(bx - ax, by - ay)
+    const w = width(u) / 2
+    left.push([x - ((by - ay) / len) * w, y + ((bx - ax) / len) * w])
+    right.push([x + ((by - ay) / len) * w, y - ((bx - ax) / len) * w])
+  }
+  return { outline: [...left, ...right.reverse()], caps: [[...point(u0), width(u0) / 2], [...point(u1), width(u1) / 2]] }
+}
+
+/** The dot: along the spiral, just past the tail, its edge DOT_GAP from the tail's round end */
+function dot() {
+  const end = point(END)
+  const want = W_END / 2 + DOT_GAP + DOT_R
+  let u = END
+  while (Math.hypot(point(u)[0] - end[0], point(u)[1] - end[1]) < want) u += 0.0002
+  return [...point(u), DOT_R]
+}
+
+const solid = band(0, SPLIT)
+const layers = band(SPLIT, END)
+const theDot = dot()
+
+// Fit the whole mark (dot included) into a box this size, centred
+const extent = [...solid.outline, ...layers.outline, ...[...solid.caps, ...layers.caps, theDot].flatMap(([x, y, r]) => [[x - r, y - r], [x + r, y + r]])]
+const box = {
+  x0: Math.min(...extent.map((p) => p[0])), x1: Math.max(...extent.map((p) => p[0])),
+  y0: Math.min(...extent.map((p) => p[1])), y1: Math.max(...extent.map((p) => p[1])),
+}
+const SIZE = 262
+const scale = SIZE / Math.max(box.x1 - box.x0, box.y1 - box.y0)
+const place = ([x, y]) => [256 + (x - (box.x0 + box.x1) / 2) * scale, 256 + (y - (box.y0 + box.y1) / 2) * scale]
+
+const shape = ({ outline, caps }, fill) =>
+  `<path d="M${outline.map((p) => place(p).map(f).join(' ')).join(' L')} Z" fill="${fill}"/>` +
+  caps.map(([x, y, r]) => { const [cx, cy] = place([x, y]); return `<circle cx="${f(cx)}" cy="${f(cy)}" r="${f(r * scale)}" fill="${fill}"/>` }).join('')
+const dotShape = (fill) => { const [cx, cy] = place(theDot); return `<circle cx="${f(cx)}" cy="${f(cy)}" r="${f(theDot[2] * scale)}" fill="${fill}"/>` }
+
+/**
+ * In colour: the see-through layers (one group, made see-through as a whole, so where their parts
+ * overlap isn't twice as opaque), then the solid centre and the dot over them, with a soft shadow
+ */
+const mark = () => `<g opacity="0.5">${shape(layers, '#fff')}</g><g filter="url(#shadow)">${shape(solid, '#fff')}${dotShape('#fff')}</g>`
+/** In one colour (the tray): all of it solid */
+const flat = (colour) => `${shape(layers, colour)}${shape(solid, colour)}${dotShape(colour)}`
+
+// macOS's grid: the tile is 80% of the canvas, its corners 22.5% of it round
 const appIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#4c1d95"/></linearGradient></defs>
-  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#g)"/>
-  ${mark('#fff', 0.55, 9)}
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb38a"/><stop offset="1" stop-color="#ef4f78"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000" flood-opacity="0.16"/></filter>
+  </defs>
+  <rect x="51.2" y="51.2" width="409.6" height="409.6" rx="92.2" fill="url(#tile)"/>
+  ${mark()}
 </svg>`
 
-// Tray: the mark alone. Black for macOS (a template image it recolours), white for Linux panels
-const trayIcon = (colour) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="40 40 432 432">${mark(colour, 1, 13)}</svg>`
+// Tray: the mark alone, filling the square. Black for macOS (a template image it recolours), white for Linux panels
+const pad = 14
+const trayIcon = (colour) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${256 - SIZE / 2 - pad} ${256 - SIZE / 2 - pad} ${SIZE + 2 * pad} ${SIZE + 2 * pad}">${flat(colour)}</svg>`
 
 const outputs = [
   ['icon.png', appIcon, 512],
