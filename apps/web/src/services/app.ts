@@ -1,0 +1,122 @@
+import { StorageLocalStorage } from "@/utils/storage-local-storage";
+import { StorageIndexedDB } from "@/utils/storage-indexed-db";
+import { RelayPool } from "@patisserie/core";
+import { Settings } from "./settings";
+import { Threads } from "./threads";
+import { Messages } from "./messages";
+import { Servers } from "./servers";
+import { Composer } from "./composer";
+import { Dictation } from "./dictation";
+import { Navigation, type NavigationDeps } from "./navigation";
+import { Identity } from "./identity";
+import { Mesh } from "./mesh";
+import { Connections } from "./connections";
+import { Vault } from "./vault";
+import { Pairing } from "./pairing";
+import { Folders } from "./folders";
+import { Desktop } from "./desktop";
+import { Dev } from "./dev";
+import type { PageName } from "@/scene";
+import { inject, watch } from "vue";
+
+export type AppDeps = {
+  settings: Settings;
+  identity: Identity;
+  mesh: Mesh;
+  connections: Connections;
+  servers: Servers;
+  vault: Vault;
+  pairing: Pairing;
+  threads: Threads;
+  folders: Folders;
+  messages: Messages;
+  composer: Composer;
+  dictation: Dictation;
+  navigation: Navigation<PageName>;
+  dev: Dev;
+  desktop: Desktop;
+}
+
+export class App {
+  public settings: Settings;
+  public identity: Identity;
+  public mesh: Mesh;
+  public connections: Connections;
+  public servers: Servers;
+  public vault: Vault;
+  public pairing: Pairing;
+  public threads: Threads;
+  public folders: Folders;
+  public messages: Messages;
+  public composer: Composer;
+  public dictation: Dictation;
+  public navigation: Navigation<PageName>;
+  public dev: Dev;
+  /** The desktop app's servers on this computer (`available` is false in a browser) */
+  public desktop: Desktop;
+
+  public constructor(deps: AppDeps) {
+    this.settings = deps.settings;
+    this.identity = deps.identity;
+    this.mesh = deps.mesh;
+    this.connections = deps.connections;
+    this.servers = deps.servers;
+    this.vault = deps.vault;
+    this.pairing = deps.pairing;
+    this.threads = deps.threads;
+    this.folders = deps.folders;
+    this.messages = deps.messages;
+    this.composer = deps.composer;
+    this.dictation = deps.dictation;
+    this.navigation = deps.navigation;
+    this.dev = deps.dev;
+    this.desktop = deps.desktop;
+  }
+
+  /** `scene` and `pages` come from main.ts, so services never import page components */
+  static async from(scene: Omit<NavigationDeps<PageName>, 'isDesktop'>): Promise<App> {
+    const settingsStorage = new StorageLocalStorage('settings');
+    const settings = await Settings.from({ storage: settingsStorage });
+
+    // One pool for everything: signaling, mesh records and adverts
+    const relays = new RelayPool(settings.relays.value);
+    watch(settings.relays, (urls) => relays.setUrls(urls));
+
+    const identityStorage = new StorageLocalStorage('identity');
+    const identity = await Identity.from({ storage: identityStorage, relays, settings, openRelays: (urls) => new RelayPool(urls) });
+
+    const mesh = new Mesh({ relays, identity });
+    const connections = new Connections({ relays, identity, mesh });
+    const servers = new Servers({ mesh, connections });
+    const vault = new Vault({ relays, identity, mesh, servers, connections });
+    const pairing = new Pairing({ relays, identity, mesh, vault, settings });
+
+    const threadsStorage = new StorageLocalStorage('threads');
+    const threads = await Threads.from({ storage: threadsStorage, servers, connections });
+
+    const folders = new Folders({ servers, connections, threads });
+
+    const eventsStorage = new StorageIndexedDB('events');
+    const messages = await Messages.from({ storage: eventsStorage, threads, servers, connections });
+
+    const composerStorage = new StorageLocalStorage('composer');
+    const composer = await Composer.from({ storage: composerStorage, servers, threads });
+
+    const dictation = await Dictation.from();
+
+    const navigation = await Navigation.from({ ...scene, isDesktop: settings.isDesktop });
+
+    const dev = new Dev({ settings, threads, servers, messages });
+
+    const desktop = new Desktop({ identity, mesh, settings });
+
+    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, messages, composer, dictation, navigation, dev, desktop });
+  }
+}
+
+// Use this to inject our app into the vue contexts
+export function useAppService(): App {
+  const app = inject<App>('app-service')
+  if (!app) throw new Error('Patisserie App Service was not provided')
+  return app
+}

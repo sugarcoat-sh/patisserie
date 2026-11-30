@@ -1,0 +1,265 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-heading: var(--font-sans);
+
+  /* App-specific tokens */
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-soft: var(--brand-soft);
+  --color-status-attention: var(--status-attention);
+  --color-status-running: var(--status-running);
+  --color-status-done: var(--status-done);
+  --color-status-idle: var(--status-idle);
+  --color-status-error: var(--status-error);
+
+  /* shadcn tokens */
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* Motion: one easing curve for layout movement (sidebar collapse, panels) */
+  --ease-smooth: cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-status-pulse: status-pulse 1.8s ease-out infinite;
+}
+
+/* Expanding ring behind a status dot */
+@keyframes status-pulse {
+  0% { transform: scale(1); opacity: 0.8; }
+  80%, 100% { transform: scale(2.8); opacity: 0; }
+}
+
+/*
+ * Warm neutrals (hue ~70, very low chroma) with a single indigo brand accent.
+ * The accent stays clear of the status hues so colour always means one thing.
+ */
+:root {
+  --radius: 0.75rem;
+  --background: oklch(0.985 0.004 75);
+  --foreground: oklch(0.22 0.008 60);
+  --card: oklch(0.995 0.002 75);
+  --card-foreground: oklch(0.22 0.008 60);
+  --popover: oklch(0.995 0.002 75);
+  --popover-foreground: oklch(0.22 0.008 60);
+  --primary: oklch(0.26 0.01 60);
+  --primary-foreground: oklch(0.985 0.004 75);
+  --secondary: oklch(0.955 0.006 75);
+  --secondary-foreground: oklch(0.26 0.01 60);
+  --muted: oklch(0.955 0.006 75);
+  --muted-foreground: oklch(0.52 0.012 65);
+  --accent: oklch(0.94 0.008 75);
+  --accent-foreground: oklch(0.22 0.008 60);
+  --destructive: oklch(0.577 0.2 27);
+  --border: oklch(0.905 0.008 75);
+  --input: oklch(0.88 0.008 75);
+  --ring: oklch(0.62 0.12 275);
+
+  --brand: oklch(0.55 0.15 275);
+  --brand-foreground: oklch(0.99 0.004 275);
+  --brand-soft: oklch(0.95 0.03 275);
+
+  --status-attention: oklch(0.72 0.16 60);
+  --status-running: oklch(0.68 0.16 150);
+  --status-done: oklch(0.7 0.13 158);
+  --status-idle: oklch(0.7 0.012 70);
+  --status-error: oklch(0.63 0.2 25);
+
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+
+  /* Sidebar sits a step darker than the chat surface so the conversation leads */
+  --sidebar: oklch(0.965 0.006 75);
+  --sidebar-foreground: oklch(0.22 0.008 60);
+  --sidebar-primary: oklch(0.55 0.15 275);
+  --sidebar-primary-foreground: oklch(0.99 0.004 275);
+  --sidebar-accent: oklch(0.93 0.008 75);
+  --sidebar-accent-foreground: oklch(0.22 0.008 60);
+  --sidebar-border: oklch(0.905 0.008 75);
+  --sidebar-ring: oklch(0.62 0.12 275);
+}
+
+.dark {
+  --background: oklch(0.18 0.006 60);
+  --foreground: oklch(0.95 0.005 75);
+  --card: oklch(0.215 0.007 60);
+  --card-foreground: oklch(0.95 0.005 75);
+  --popover: oklch(0.215 0.007 60);
+  --popover-foreground: oklch(0.95 0.005 75);
+  --primary: oklch(0.93 0.006 75);
+  --primary-foreground: oklch(0.2 0.006 60);
+  --secondary: oklch(0.26 0.008 60);
+  --secondary-foreground: oklch(0.95 0.005 75);
+  --muted: oklch(0.26 0.008 60);
+  --muted-foreground: oklch(0.7 0.01 70);
+  --accent: oklch(0.28 0.009 60);
+  --accent-foreground: oklch(0.95 0.005 75);
+  --destructive: oklch(0.68 0.19 25);
+  --border: oklch(1 0 0 / 9%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.7 0.12 275);
+
+  --brand: oklch(0.7 0.13 275);
+  --brand-foreground: oklch(0.18 0.006 60);
+  --brand-soft: oklch(0.3 0.06 275);
+
+  --status-attention: oklch(0.78 0.15 65);
+  --status-running: oklch(0.74 0.16 150);
+  --status-done: oklch(0.72 0.12 158);
+  --status-idle: oklch(0.6 0.012 70);
+  --status-error: oklch(0.68 0.19 25);
+
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+
+  --sidebar: oklch(0.155 0.005 60);
+  --sidebar-foreground: oklch(0.95 0.005 75);
+  --sidebar-primary: oklch(0.7 0.13 275);
+  --sidebar-primary-foreground: oklch(0.18 0.006 60);
+  --sidebar-accent: oklch(0.24 0.008 60);
+  --sidebar-accent-foreground: oklch(0.95 0.005 75);
+  --sidebar-border: oklch(1 0 0 / 9%);
+  --sidebar-ring: oklch(0.7 0.12 275);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  html {
+    /* App-like on touch: no double-tap zoom, no text inflation on rotate,
+       and no browser swipe-back/forward from the edges (our edge swipe opens the thread drawer) */
+    touch-action: manipulation;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+  ::selection {
+    background: var(--brand-soft);
+  }
+}
+
+/* Rendered markdown in agent replies (see src/lib/markdown.ts) */
+@layer components {
+  .markdown {
+    @apply text-[15px] leading-relaxed break-words;
+  }
+  .markdown > :first-child { margin-top: 0; }
+  .markdown > :last-child { margin-bottom: 0; }
+  .markdown p,
+  .markdown ul,
+  .markdown ol,
+  .markdown pre,
+  .markdown blockquote,
+  .markdown table {
+    @apply my-3;
+  }
+  .markdown h1,
+  .markdown h2,
+  .markdown h3,
+  .markdown h4 {
+    @apply mt-5 mb-2 font-semibold tracking-tight;
+  }
+  .markdown h1 { @apply text-xl; }
+  .markdown h2 { @apply text-lg; }
+  .markdown h3,
+  .markdown h4 { @apply text-base; }
+  .markdown ul { @apply list-disc pl-5; }
+  .markdown ol { @apply list-decimal pl-5; }
+  .markdown li { @apply my-1 pl-1; }
+  .markdown li::marker { @apply text-muted-foreground; }
+  .markdown a {
+    @apply text-brand underline decoration-brand/30 underline-offset-2 transition-colors hover:decoration-brand;
+  }
+  .markdown strong { @apply font-semibold; }
+  .markdown blockquote {
+    @apply border-l-2 border-border pl-4 text-muted-foreground;
+  }
+  .markdown hr { @apply my-6 border-border; }
+  .markdown :not(pre) > code {
+    @apply rounded-md bg-muted px-1.5 py-0.5 font-mono text-[0.85em];
+  }
+  .markdown pre {
+    @apply overflow-x-auto rounded-xl border bg-muted/60 px-4 py-3 font-mono text-[13px] leading-relaxed;
+  }
+  .markdown table {
+    @apply block w-full overflow-x-auto text-sm;
+  }
+  .markdown th,
+  .markdown td {
+    @apply border-b px-3 py-1.5 text-left;
+  }
+  .markdown th { @apply font-semibold; }
+}
+
+/* Shimmer for in-progress labels ("Thinking…") */
+@keyframes shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+.text-shimmer {
+  background: linear-gradient(90deg, var(--muted-foreground) 30%, var(--foreground) 50%, var(--muted-foreground) 70%) 0 0 / 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-status-pulse,
+  .text-shimmer {
+    animation: none;
+  }
+}
