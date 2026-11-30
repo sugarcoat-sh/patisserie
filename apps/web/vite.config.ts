@@ -3,8 +3,10 @@ import { defineConfig, searchForWorkspaceRoot } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 
+import { serviceWorker } from './tools/service-worker.ts'
+
 export default defineConfig({
-  plugins: [vue(), tailwindcss()],
+  plugins: [vue(), tailwindcss(), serviceWorker()],
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),

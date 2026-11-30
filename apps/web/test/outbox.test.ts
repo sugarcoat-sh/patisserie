@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+
+import { Messages } from '../src/services/messages'
+import type { Thread } from '../src/services/threads'
+import { BaseStorage } from '../src/utils/base-storage'
+
+class MemoryStorage extends BaseStorage {
+  public data = new Map<string, unknown>()
+  public async get(key: string) { return this.data.get(key) ?? null }
+  public async set(key: string, value: unknown) { this.data.set(key, value) }
+  public async delete(key: string) { this.data.delete(key) }
+  public async clear() { this.data.clear() }
+  public async has(key: string) { return this.data.has(key) }
+}
+
+const options = { model: 'm', harness: 'codex', effort: 'medium', approval: 'auto' } as never
+const text = (value: string) => [{ type: 'text' as const, text: value }]
+
+/** A thread already on its node, a server that can be switched off, and what reached it */
+function setup(storage = new MemoryStorage()) {
+  const thread: Thread = {
+    id: 't1', name: 'Thread', description: '', status: 'idle' as never, serverId: 's1', nodeId: 's1', folder: '/code',
+    updatedAt: 0, seenAt: null, archivedAt: null, meta: { headSeq: 0, activity: 'idle' } as never,
+  }
+  const sent: string[] = []
+  const server = { up: false }
+  const connections = {
+    rpc: vi.fn(async () => {
+      if (!server.up) throw new Error('No route')
+      return { call: async (_method: string, params: { input: { text: string }[] }) => (sent.push(params.input[0]!.text), { ok: true }) }
+    }),
+    channel: vi.fn(async () => { throw new Error('No route') }),
+    drop: vi.fn(),
+  }
+  const threads = { threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn() }
+  const messages = new Messages({ storage, threads: threads as never, servers: {} as never, connections: connections as never })
+  return { messages, sent, server, storage }
+}
+
+describe('the outbox', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', { onLine: true })
+    vi.stubGlobal('window', new EventTarget())
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps what can’t reach the server, in order, and sends it once it can', async () => {
+    const { messages, sent, server } = setup()
+    await messages.start()
+
+    await messages.send('t1', text('first'), options)
+    await messages.send('t1', text('second'), options)
+    expect(sent).toEqual([])
+    expect(messages.queued.value.t1?.map((entry) => entry.parts)).toEqual([text('first'), text('second')])
+    expect(messages.activePath('t1').map((message) => [message.parts, message.queued])).toEqual([[text('first'), true], [text('second'), true]])
+    expect(messages.failures.value.t1).toBeUndefined()
+
+    server.up = true
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sent).toEqual(['first'])
+    // The next waits until the first is back from the node
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sent).toEqual(['first'])
+    delete messages.pending.value.t1
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sent).toEqual(['first', 'second'])
+    expect(messages.queued.value.t1).toBeUndefined()
+  })
+
+  it('queues straight away when the device is offline, and sends when it comes back', async () => {
+    const { messages, sent, server } = setup()
+    server.up = true
+    await messages.start()
+    vi.stubGlobal('navigator', { onLine: false })
+
+    await messages.send('t1', text('hello'), options)
+    expect(messages.queued.value.t1).toHaveLength(1)
+    expect(sent).toEqual([])
+
+    vi.stubGlobal('navigator', { onLine: true })
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual(['hello'])
+  })
+
+  it('outlasts a reload', async () => {
+    const storage = new MemoryStorage()
+    const first = setup(storage)
+    await first.messages.start()
+    await first.messages.send('t1', text('kept'), options)
+
+    const second = setup(storage)
+    await second.messages.start()
+    expect(second.messages.queued.value.t1?.[0]?.parts).toEqual(text('kept'))
+  })
+
+  it('can be taken back out', async () => {
+    const { messages } = setup()
+    await messages.start()
+    await messages.send('t1', text('oops'), options)
+    const id = messages.queued.value.t1![0]!.id
+    expect(messages.unqueue('t1', id)).toEqual(text('oops'))
+    expect(messages.queued.value.t1).toBeUndefined()
+  })
+})

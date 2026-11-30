@@ -92,12 +92,20 @@
               <!-- User: soft bubble on the right, text exactly as typed -->
               <div
                 v-if="message.parts.some((part) => part.type === 'text')"
-                class="max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-secondary-foreground"
+                :class="['max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-secondary-foreground', message.queued && 'opacity-60']"
               >
                 <template v-for="(part, index) in message.parts" :key="index">
                   <TextMessagePart v-if="part.type === 'text'" :text="part.text" :markdown="false" />
                 </template>
               </div>
+
+              <!-- In the outbox: sent once the server can be reached -->
+              <span v-if="message.queued" class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <RiTimeLine size="13" />
+                {{ online ? 'Waiting for the server' : 'Offline' }} · sends when it can
+                <button type="button" class="ml-1 font-medium hover:text-foreground" @click="editQueued(message.id)">Edit</button>
+                <button type="button" class="font-medium hover:text-foreground" @click="app.messages.unqueue(message.threadId, message.id.slice('queued:'.length))">Remove</button>
+              </span>
             </template>
 
             <!-- Agent: full column width, a component per part -->
@@ -145,9 +153,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { OriginGesture, forward, gesture, originView, useOrigin } from '@native-vue-router/core'
-import { RiArrowDownSLine, RiChat3Line, RiFolder3Line, RiMenuLine, RiSparkling2Fill } from '@remixicon/vue'
+import { RiArrowDownSLine, RiChat3Line, RiFolder3Line, RiMenuLine, RiSparkling2Fill, RiTimeLine } from '@remixicon/vue'
 import { folderName } from '@/lib/thread-grouping'
 
 import { useAppService } from '@/services/app'
@@ -195,6 +203,25 @@ const editUnsent = () => {
   const text = app.messages.takeUnsent(threadId).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n\n')
   app.composer.for(threadId).draft = text
 }
+
+/** A queued message back into the composer, out of the outbox */
+const editQueued = (messageId: string) => {
+  const threadId = thread.value!.id
+  const text = app.messages.unqueue(threadId, messageId.slice('queued:'.length)).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n\n')
+  app.composer.for(threadId).draft = text
+}
+
+/** Whether this device is online, for what a queued message is waiting on */
+const online = ref(navigator.onLine)
+const updateOnline = () => (online.value = navigator.onLine)
+onMounted(() => {
+  window.addEventListener('online', updateOnline)
+  window.addEventListener('offline', updateOnline)
+})
+onUnmounted(() => {
+  window.removeEventListener('online', updateOnline)
+  window.removeEventListener('offline', updateOnline)
+})
 
 // Open conversations at the latest message
 const scroller = ref<HTMLElement | null>(null)
