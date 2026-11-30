@@ -26,6 +26,9 @@
     p.lede { color: var(--muted); font-size: 1.1rem; margin: 0 0 2.25rem; max-width: 36rem; }
     .primary { display: inline-flex; align-items: center; gap: 0.5rem; background: var(--brand); color: var(--brand-fg); text-decoration: none; font-weight: 600; padding: 0.8rem 1.25rem; border-radius: 0.75rem; }
     .primary[aria-disabled="true"] { opacity: 0.5; pointer-events: none; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+    .secondary { display: inline-flex; align-items: center; color: var(--fg); text-decoration: none; font-weight: 600; padding: 0.8rem 1.25rem; border-radius: 0.75rem; border: 1px solid var(--line); background: var(--card); }
+    .secondary:hover { border-color: var(--brand); color: var(--brand); }
     .version { color: var(--muted); font-size: 0.9rem; margin: 0.75rem 0 2.75rem; }
     h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 0.75rem; }
     ul.downloads { list-style: none; margin: 0 0 2.75rem; padding: 0; border: 1px solid var(--line); border-radius: 0.9rem; background: var(--card); }
@@ -43,7 +46,10 @@
     <h1>Patisserie</h1>
     <p class="lede">Your coding agents (Claude Code, Codex, pi) on your own computers, driven from any of your devices. The desktop app runs them on this one: pick the agents and the folder, and it installs just those.</p>
 
-    <a id="primary" class="primary" href="#downloads" aria-disabled="true">Download</a>
+    <div class="actions">
+      <a id="primary" class="primary" href="#downloads" aria-disabled="true">Download</a>
+      <a class="secondary" href="https://www.patisserie.harvmaster.com">Open in your browser</a>
+    </div>
     <p id="version" class="version">Looking for the latest release…</p>
 
     <h2>All downloads</h2>
@@ -51,7 +57,7 @@
       <li><span>Loading…</span></li>
     </ul>
 
-    <p class="note">On a phone, or a computer without the app? Use it in the browser at <a href="https://www.patisserie.harvmaster.com">www.patisserie.harvmaster.com</a>.</p>
+    <p class="note">On a phone, or a computer without the app? Use it in your browser at <a href="https://www.patisserie.harvmaster.com">www.patisserie.harvmaster.com</a>: the app only adds running agents on the computer it's on.</p>
   </main>
   <script>
     const kinds = [
