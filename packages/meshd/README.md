@@ -1,0 +1,17 @@
+# @patisserie/meshd
+
+The node runtime. It joins an account's mesh, serves RPC and event streams to the account's devices, and runs coding-agent harnesses in threads: Claude Code through its SDK, Codex through `codex app-server`, and pi through `pi --mode rpc`. It also bridges SSH along links, handles link requests (`meshd request-link`), and spawns child nodes through a pluggable `ContainerRuntime`.
+
+Needs Node 22.13 or later (it uses `node:sqlite`; Alpine is fine); `sshd` and `socat` for the SSH bridge; `script` (util-linux, or BSD's on macOS) for signing Claude Code in from the app. It links `@patisserie/core` from `../core`, so install that first.
+
+```sh
+npm install
+MESHD_ACCOUNT=npub1… MESHD_RELAYS=wss://… npm start   # from source, with tsx
+npm run build        # dist/meshd.mjs, plus dist/package.json naming the native packages to install beside it
+npm run typecheck
+npm test             # an in-process mesh: adoption, spawning, links, key rotation
+```
+
+State lives in `$XDG_DATA_HOME/meshd` (node key, event log, harness installs); runtime files (sockets, credentials) in `$XDG_RUNTIME_DIR/meshd`. `src/config.ts` lists every `MESHD_*` variable.
+
+As a library, `startMeshd` takes the config and an optional container runtime; the orchestrator is meshd with one (Docker, Apple's containers, or plain processes). After upgrading Codex, regenerate its protocol types with `npm run codex-types`.

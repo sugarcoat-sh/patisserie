@@ -1,0 +1,198 @@
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { RTCPeerConnection } from 'node-datachannel/polyfill'
+
+import {
+  ADVERT_INTERVAL_SECONDS, createAdvert, fingerprint, fromHex, MeshSync, Peers, RelayPool, RpcClient, serveRpc, toNpub,
+  type Api, type Capability, type Channel, type PeerInfo, type Pubkey,
+} from '@patisserie/core'
+
+import { createChannelRouter } from './channels'
+import { VERSION, type MeshdConfig } from './config'
+import { Credentials } from './credentials'
+import { createHandlers } from './handlers'
+import { ClaudeHarness } from './harness/claude'
+import { CodexHarness } from './harness/codex/codex'
+import type { HarnessAdapter } from './harness/harness'
+import { Installer } from './harness/installer'
+import { PiHarness } from './harness/pi'
+import { loadNodeKey, loadSshKey } from './identity'
+import { Links } from './links'
+import { Logins } from './logins'
+import { serveLocal } from './local'
+import { nodeCommand, which } from './platform'
+import { Spawner, type ContainerRuntime } from './spawn'
+import { SshBridge } from './ssh'
+import { Checkpoints } from './threads/checkpoints'
+import { EventLog } from './threads/event-log'
+import { reportToParent, ThreadFeed } from './threads/feed'
+import { Threads } from './threads/threads'
+
+export type MeshdOptions = {
+  /** Gives this node the `spawn` capability: one container per thread */
+  runtime?: ContainerRuntime
+  /** Defaults to Claude, Codex and pi */
+  harnesses?: HarnessAdapter[]
+  /** Told when the node joins (or leaves) the mesh */
+  onadopted?: (adopted: boolean) => void
+}
+
+/** The harnesses a node offers when not told otherwise. Codex and pi install on first use if they aren't on the PATH */
+const defaultHarnesses = (config: MeshdConfig): HarnessAdapter[] => {
+  const installer = new Installer(config.harnessDir)
+  return [new ClaudeHarness(), new CodexHarness(installer), new PiHarness(installer, join(config.stateDir, 'pi'))]
+}
+
+/** Start the node runtime. Everything is composed here; the modules only know what they're handed */
+/** A running node */
+export type Meshd = {
+  pubkey: Pubkey
+  /** Is it part of the mesh yet? Changes reported through `MeshdOptions.onadopted` */
+  readonly adopted: boolean
+  stop: () => void
+}
+
+export async function startMeshd(config: MeshdConfig, { runtime, harnesses = defaultHarnesses(config), onadopted }: MeshdOptions = {}): Promise<Meshd> {
+  await mkdir(config.stateDir, { recursive: true, mode: 0o700 })
+  await mkdir(config.runDir, { recursive: true, mode: 0o700 })
+
+  const me = await loadNodeKey(config)
+  const relays = new RelayPool(config.relays)
+  const mesh = new MeshSync({ relays, me, account: config.account, meshKeys: config.meshKeys?.map(fromHex) })
+  const credentials = await Credentials.load(config.runDir)
+
+  const peers = new Peers({
+    me,
+    relays,
+    createConnection: (rtcConfig) => new RTCPeerConnection(rtcConfig) as unknown as globalThis.RTCPeerConnection,
+    iceServers: () => (mesh.view.settings?.stun ?? config.stun).map((urls) => ({ urls })),
+    accept: (pubkey) => mesh.view.isMember(pubkey),
+    log: (message) => console.warn(message),
+  })
+
+  /** Reach a node directly, or through its parent when it has one that isn't us */
+  const open = (target: Pubkey, label: string): Promise<Channel> => {
+    const parent = mesh.view.nodes.get(target)?.parent
+    const via = parent && parent !== me.pubkey && target !== config.parent ? parent : undefined
+    return peers.open(target, label, via)
+  }
+
+  const sshKey = config.ssh ? await loadSshKey(config) : undefined
+  const ssh = sshKey && new SshBridge({ me: me.pubkey, runDir: config.runDir, key: sshKey, open })
+  const rpc = async (node: Pubkey) => new RpcClient<Api>(await open(node, 'control'))
+  const links = new Links({ me: me.pubkey, parent: config.parent, mesh, rpc })
+
+  // The agent asks for links by running a command, which finds this meshd through its socket
+  const socket = join(config.runDir, 'meshd.sock')
+  process.env.MESHD_SOCKET = socket
+  const local = await serveLocal(socket, {
+    'request-link': ([target, ...reason]) => {
+      if (!target) throw new Error('Usage: meshd request-link <node> [why you need it]')
+      return links.request(target, reason.join(' '))
+    },
+  })
+  const cli = which('meshd') ? 'meshd' : nodeCommand(process.argv[1]!).join(' ')
+  const context = () => ssh
+    ? [ssh.context(), `To reach another node over ssh, run \`${cli} request-link <node name> "<why>"\`; once linked, its host is \`<node name>.mesh\`.`].filter(Boolean).join('\n')
+    : ''
+
+  const threads = Threads.open({
+    log: new EventLog(join(config.stateDir, 'meshd.db')),
+    checkpoints: new Checkpoints(),
+    harnesses,
+    credentials,
+    node: me.pubkey,
+    context,
+  })
+
+  const spawner = runtime && new Spawner({ me, config, mesh, credentials, runtime, rpc, harnesses: harnesses.map((harness) => harness.id) })
+
+  const capabilities: Capability[] = [
+    ...harnesses.map((harness) => `harness:${harness.id}` as const),
+    'relay',
+    ...(ssh ? ['ssh' as const] : []),
+    ...(spawner ? ['spawn' as const] : []),
+  ]
+  const info = async (): Promise<PeerInfo> => ({
+    name: config.name,
+    version: VERSION,
+    capabilities,
+    workspace: config.workspace,
+    credentials: Object.keys(credentials.env),
+    harnesses: await Promise.all(harnesses.map(async (harness) => ({ ...await harness.probe(credentials.env), canLogin: Boolean(harness.login) }))),
+  })
+  const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
+
+  const feed = new ThreadFeed(me.pubkey, threads)
+  const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, parent: config.parent })
+  const route = createChannelRouter({
+    me: me.pubkey,
+    parent: config.parent,
+    mesh,
+    peers,
+    serve: {
+      control: (channel, origin) => serveRpc(channel, handlers, { pubkey: origin, get admin() { return mesh.view.isAdmin(origin) } }),
+      events: (channel, threadId) => threads.subscribe(threadId, channel),
+      threads: (channel) => feed.serve(channel),
+      childThreads: (channel, child) => feed.attachChild(channel, child),
+      ssh: ssh && ((channel) => ssh.accept(channel)),
+    },
+  })
+  peers.onpeer = (peer) => {
+    peer.onchannel = (channel) => route(channel, peer.pubkey)
+  }
+
+  let adopted = false
+  mesh.onchange = (view) => {
+    peers.prune((pubkey) => view.isMember(pubkey))
+    peers.reconsider()
+    void ssh?.sync(view)
+    if (adopted !== view.nodes.has(me.pubkey)) {
+      adopted = !adopted
+      console.log(adopted ? 'Adopted: this node is part of the mesh.' : 'No longer part of the mesh.')
+      onadopted?.(adopted)
+    }
+  }
+
+  await ssh?.start()
+  mesh.start()
+  peers.start()
+
+  // Until it is adopted, the node announces itself to the account
+  const advert = { name: config.name, capabilities, sshKey: sshKey?.publicKey, version: VERSION }
+  const advertise = () => {
+    if (!adopted) relays.publish(createAdvert(advert, me, config.account)).catch(() => {})
+  }
+  advertise()
+  const advertising = setInterval(advertise, ADVERT_INTERVAL_SECONDS * 1000)
+
+  // A spawned child reports its threads to its parent, which passes them on to whoever's watching
+  const stopReporting = config.parent ? reportToParent({ me: me.pubkey, parent: config.parent, peers, threads }) : () => {}
+
+  // A spawned child starts its first thread straight away, whether or not anyone is watching
+  if (config.bootThread && !threads.has(config.bootThread.threadId)) threads.create(config.bootThread, config.parent ?? me.pubkey)
+
+  console.log([
+    `meshd ${VERSION} · ${config.name}`,
+    `  node         ${toNpub(me.pubkey)}`,
+    `  fingerprint  ${fingerprint(me.pubkey)}  (the app shows the same code next to this node)`,
+    `  workspace    ${config.workspace}`,
+    `  capabilities ${capabilities.join(', ')}`,
+  ].join('\n'))
+
+  return {
+    pubkey: me.pubkey,
+    get adopted() { return adopted },
+    stop: () => {
+      clearInterval(advertising)
+      stopReporting()
+      feed.stop()
+      peers.stop()
+      mesh.stop()
+      threads.stop()
+      ssh?.stop()
+      local.close()
+    },
+  }
+}

@@ -1,0 +1,216 @@
+import { afterAll, beforeAll, expect, test } from 'vitest'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { RTCPeerConnection } from 'node-datachannel/polyfill'
+
+import {
+  advertFilter, eventsChannel, THREADS_CHANNEL, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
+  type Api, type Envelope, type SeenAdvert, type SpawnedChild, type StreamMessage, type ThreadMeta, type ThreadsMessage, type UserInput,
+} from '@patisserie/core'
+
+import { callLocal } from '../src/local'
+import { configFromEnv, startMeshd, type ContainerRuntime, type HarnessAdapter, type HarnessEvent } from '../src'
+import { AsyncQueue } from '../src/async-queue'
+import { sleep } from '../src/platform'
+import { startRelay } from '@patisserie/core/dev-relay'
+
+/*
+ * The whole path, in one process: a node advertises, an admin adopts it over Nostr, connects over
+ * WebRTC and runs a thread; then the node spawns a child (with a fake container runtime) and the
+ * admin reaches the child through it.
+ */
+
+/** Replies "echo: <input>" and ends the turn */
+const echoHarness: HarnessAdapter = {
+  id: 'claude',
+  supports: { steer: false, approvals: false, resume: false },
+  probe: async () => ({ id: 'claude', installed: true, authed: true, models: [], supports: echoHarness.supports }),
+  start: () => {
+    const events = new AsyncQueue<HarnessEvent>()
+    return {
+      events,
+      resumeToken: undefined,
+      send: (input: UserInput[]) => {
+        const text = `echo: ${input.map((part) => (part.type === 'text' ? part.text : '')).join('')}`
+        const item = { id: crypto.randomUUID(), kind: 'assistant_message' as const, status: 'in_progress' as const, text: '' }
+        events.push({ type: 'item.started', item })
+        events.push({ type: 'item.delta', itemId: item.id, field: 'text', chunk: text })
+        events.push({ type: 'item.completed', item: { ...item, status: 'completed', text } })
+        events.push({ type: 'turn.ended', status: 'completed' })
+      },
+      interrupt: async () => {},
+      respond: () => {},
+      close: () => events.end(),
+    }
+  },
+}
+
+const relay = await startRelay(0)
+const relayUrl = `ws://localhost:${relay.port}`
+const account = generateKeypair()
+const device = generateKeypair()
+const meshKey = randomKey()
+const relays = new RelayPool([relayUrl])
+const stops: (() => void)[] = []
+
+const admin = new MeshSync({ relays, me: device, account: account.pubkey, meshKeys: [meshKey] })
+const peers = new Peers({
+  me: device,
+  relays,
+  createConnection: (config) => new RTCPeerConnection(config) as unknown as globalThis.RTCPeerConnection,
+  iceServers: () => [],
+  accept: () => false,
+})
+
+const nodeEnv = async (name: string, extra: Record<string, string> = {}) => {
+  const dir = await mkdtemp(join(tmpdir(), `meshd-${name}-`))
+  return configFromEnv({
+    MESHD_ACCOUNT: account.pubkey, MESHD_RELAYS: relayUrl, MESHD_NAME: name, MESHD_STUN: '', MESHD_SSH: '0',
+    MESHD_STATE_DIR: join(dir, 'state'), MESHD_RUN_DIR: join(dir, 'run'), MESHD_WORKSPACE: dir, ...extra,
+  })
+}
+
+/** Runs each "container" as another meshd in this process */
+const children: SpawnedChild[] = []
+const childRunDirs: string[] = []
+const inProcessRuntime: ContainerRuntime = {
+  run: async (child) => {
+    const config = await nodeEnv('child', child.env)
+    childRunDirs.push(config.runDir)
+    stops.push((await startMeshd({ ...config, bootThread: { ...config.bootThread!, cwd: config.workspace } }, { harnesses: [echoHarness] })).stop)
+    children.push({ node: child.node, threadId: child.threadId, state: 'running' })
+  },
+  stop: async () => {},
+  list: async () => children,
+}
+
+const waitFor = async <T>(check: () => T | undefined | false, timeoutMs = 15_000): Promise<T> => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const value = check()
+    if (value) return value
+    await sleep(50)
+  }
+  throw new Error('Timed out')
+}
+
+/** Keep trying until it works: a freshly adopted node only accepts us once it has read the mesh */
+const retry = async <T>(attempt: () => Promise<T>, timeoutMs = 20_000): Promise<T> => {
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    try {
+      return await attempt()
+    } catch (error) {
+      if (Date.now() > deadline) throw error
+      await sleep(200)
+    }
+  }
+}
+
+const subscribe = async (channel: Awaited<ReturnType<typeof peers.open>>) => {
+  const received: StreamMessage[] = []
+  channel.onmessage = (data) => received.push(JSON.parse(String(data)))
+  await channel.send(JSON.stringify({ sinceSeq: 0 }))
+  return received
+}
+
+beforeAll(async () => {
+  // The account appoints this device as an admin; the device keeps the mesh key for itself
+  await relays.publish(sealRecord({ type: 'delegation', subject: device.pubkey, role: 'admin' }, account, account.pubkey, [meshKey]))
+  admin.start()
+  peers.start()
+})
+
+afterAll(() => {
+  stops.forEach((stop) => stop())
+  peers.stop()
+  admin.stop()
+  relay.stop()
+})
+
+test('adopt a node, run a thread on it, then on a child it spawns', async () => {
+  const adverts = new Map<string, SeenAdvert>()
+  stops.push(relays.subscribe(advertFilter(account.pubkey), (event) => {
+    const advert = readAdvert(event)
+    if (advert) adverts.set(advert.name, advert)
+  }))
+
+  const node = await startMeshd(await nodeEnv('orchestrator'), { runtime: inProcessRuntime, harnesses: [echoHarness] })
+  stops.push(node.stop)
+  const advert = await waitFor(() => adverts.get('orchestrator'))
+  expect(advert.capabilities).toContain('spawn')
+
+  // Adopt: a node record, the mesh key, and a grant to spawn
+  await admin.publish({ type: 'node', subject: advert.pubkey, name: advert.name, capabilities: advert.capabilities, tags: [] })
+  await admin.publish({ type: 'delegation', subject: advert.pubkey, role: 'spawner' })
+  await admin.shareKey(advert.pubkey)
+  await waitFor(() => admin.view.spawners.has(advert.pubkey))
+
+  const rpc = new RpcClient<Api>(await retry(() => peers.open(advert.pubkey, 'control')))
+  expect((await rpc.call('peer.info')).name).toBe('orchestrator')
+
+  // The thread list, pushed: every thread under the node (its own and its children's), by node
+  const listed = new Map<string, { node: string; meta: ThreadMeta }>()
+  const threadsChannel = await peers.open(advert.pubkey, THREADS_CHANNEL)
+  threadsChannel.onmessage = (data) => {
+    const message = JSON.parse(String(data)) as ThreadsMessage
+    for (const meta of message.type === 'threads' ? message.threads : [message.meta]) listed.set(meta.id, { node: message.node, meta })
+  }
+
+  // A thread on the node itself
+  const threadId = crypto.randomUUID()
+  const workspace = (await rpc.call('peer.info')).workspace
+  await rpc.call('thread.create', { threadId, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'hi' }] })
+  const events = await subscribe(await peers.open(advert.pubkey, eventsChannel(threadId)))
+  await waitFor(() => events.some((event) => event.type === 'turn.completed'))
+  const reply = events.find((event): event is Envelope => event.type === 'item.completed' && event.item.kind === 'assistant_message')
+  expect(reply?.type === 'item.completed' && reply.item.kind === 'assistant_message' && reply.item.text).toBe('echo: hi')
+  await waitFor(() => listed.get(threadId)?.meta.activity === 'idle' && listed.get(threadId)!.meta.headSeq > 1)
+  expect(listed.get(threadId)?.node).toBe(advert.pubkey)
+
+  // A thread in its own container, reached through the parent
+  const childThread = crypto.randomUUID()
+  const child = await rpc.call('spawn.thread', { threadId: childThread, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'from a child' }] })
+  await waitFor(() => admin.view.nodes.get(child.node)?.parent === advert.pubkey)
+
+  const childEvents = await subscribe(await retry(() => peers.open(child.node, eventsChannel(childThread), advert.pubkey)))
+  await waitFor(() => childEvents.some((event) => event.type === 'turn.completed'))
+  const childReply = childEvents.find((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message')
+  expect(childReply?.type === 'item.completed' && childReply.item.kind === 'assistant_message' && childReply.item.text).toBe('echo: from a child')
+
+  // The child's thread reached the list through the parent, without asking
+  await waitFor(() => listed.get(childThread)?.node === child.node && listed.get(childThread)!.meta.activity === 'idle')
+}, 60_000)
+
+test('links: a child asks for one, a rotation keeps everyone current', async () => {
+  const [orchestrator] = [...admin.view.spawners.keys()]
+  const [child] = children
+  const rpc = new RpcClient<Api>(await retry(() => peers.open(orchestrator!, 'control')))
+
+  // Within its spawner's reach: granted straight away
+  const reply = await callLocal(join(childRunDirs[0]!, 'meshd.sock'), 'request-link', ['orchestrator', 'run the tests'])
+  expect(reply).toContain('Linked')
+  await waitFor(() => admin.view.linked(child!.node, orchestrator!))
+
+  // Outside it: a request waits for an admin
+  const outsider = generateKeypair()
+  await admin.publish({ type: 'node', subject: outsider.pubkey, name: 'db', capabilities: [], tags: [] })
+  await waitFor(() => admin.view.nodes.has(outsider.pubkey))
+  await sleep(300)
+  expect(await callLocal(join(childRunDirs[0]!, 'meshd.sock'), 'request-link', ['db'])).toContain('approve')
+  await waitFor(() => admin.view.linkRequests.some(({ record }) => record.from === child!.node && record.to === outsider.pubkey))
+
+  // Revoke the outsider and rotate: the orchestrator reads records sealed with the new key
+  await admin.publish({ type: 'revocation', subject: outsider.pubkey, at: Math.floor(Date.now() / 1000) })
+  await sleep(100)
+  await admin.rotate()
+  await admin.publish({ type: 'delegation', subject: orchestrator!, role: 'spawner', scope: { paths: ['/*'] } })
+  const hello = await retry(async () => {
+    const answer = await rpc.call('peer.hello', { version: 'test', capabilities: ['ui'] })
+    if (!answer.grants[0]?.scope) throw new Error('not yet')
+    return answer
+  })
+  expect(hello.grants[0]?.scope?.paths).toEqual(['/*'])
+}, 60_000)

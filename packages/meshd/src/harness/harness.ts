@@ -1,0 +1,63 @@
+import type { ApprovalPolicy, ApprovalRequest, Decision, HarnessId, HarnessInfo, Item, LiveEvent, TurnStatus, Usage, UserInput } from '@patisserie/core'
+
+/**
+ * What an adapter reports while a harness runs: items, live deltas, approval requests, and the end
+ * of each turn. Adapters only translate; Threads stamps turn ids, stores and broadcasts.
+ */
+export type HarnessEvent =
+  | { type: 'item.started' | 'item.completed'; item: Item }
+  | { type: 'approval.requested'; approvalId: string; itemId: string; request: ApprovalRequest }
+  | { type: 'turn.ended'; status: TurnStatus; usage?: Usage; error?: string }
+  /** The harness named the thread (Claude Code's AI title, a Codex thread name). May come between turns */
+  | { type: 'title'; title: string }
+  | LiveEvent
+
+export type StartOptions = {
+  cwd: string
+  model?: string
+  effort?: string
+  /** A token from an earlier session, to pick the conversation back up */
+  resume?: string
+  approval: ApprovalPolicy
+  /** Credentials and other environment for the harness process */
+  env: Record<string, string>
+  /** Extra context for the agent, such as which nodes it can reach over SSH */
+  context: string
+}
+
+export interface HarnessAdapter {
+  readonly id: HarnessId
+  readonly supports: HarnessInfo['supports']
+  /** `env` is the credentials the harness would run with */
+  probe(env: Record<string, string>): Promise<HarnessInfo>
+  start(options: StartOptions): HarnessSession
+  /** Sign in for the user, when the harness can be signed in from elsewhere */
+  login?(): Promise<LoginFlow>
+}
+
+/**
+ * A sign-in under way. The user opens `url` and either comes back with a code for `finish`, or, with
+ * a device code (`userCode`), types that code in at `url` while `finish` waits for them to be done
+ */
+export interface LoginFlow {
+  readonly url: string
+  readonly userCode?: string
+  /**
+   * The credentials the sign-in produced, as environment variables. Empty when the harness keeps
+   * its sign-in itself, on this node (Codex, in its home: $CODEX_HOME or ~/.codex)
+   */
+  finish(code?: string): Promise<Record<string, string>>
+  cancel(): void
+}
+
+/** One running harness conversation. It outlives turns: each `send` while idle starts the next one */
+export interface HarnessSession {
+  readonly events: AsyncIterable<HarnessEvent>
+  /** Known once the harness has started */
+  readonly resumeToken: string | undefined
+  /** Sent while a turn runs, input steers it */
+  send(input: UserInput[]): void
+  interrupt(): Promise<void>
+  respond(approvalId: string, decision: Decision): void
+  close(): void
+}

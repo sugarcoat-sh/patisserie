@@ -1,0 +1,57 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+
+const STDERR_LINES = 20
+
+/**
+ * A child process that speaks one JSON value per line on stdin and stdout, as Codex's app-server
+ * and pi's RPC mode both do. Lines split on `\n` only: JSON strings may hold other line separators.
+ */
+export class JsonlProcess {
+  public onmessage: (message: unknown) => void = () => {}
+  /** Resolves when the process exits, with the last lines it wrote to stderr */
+  public readonly exited: Promise<string>
+
+  private readonly child: ChildProcessWithoutNullStreams
+
+  public constructor(argv: string[], options: { cwd: string; env: Record<string, string | undefined> }) {
+    const [program, ...args] = argv as [string, ...string[]]
+    this.child = spawn(program, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] })
+
+    let buffered = ''
+    this.child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      const lines = (buffered + chunk).split('\n')
+      buffered = lines.pop()!
+      for (const line of lines) {
+        const trimmed = line.replace(/\r$/, '')
+        if (trimmed) this.receive(trimmed)
+      }
+    })
+
+    const stderr: string[] = []
+    this.child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr.push(...chunk.split('\n').filter(Boolean))
+      stderr.splice(0, Math.max(0, stderr.length - STDERR_LINES))
+    })
+    this.exited = new Promise((resolve) => {
+      this.child.on('error', (error) => resolve(error.message))
+      this.child.on('close', () => resolve(stderr.join('\n')))
+    })
+  }
+
+  public send(message: unknown): void {
+    if (this.child.stdin.writable) this.child.stdin.write(`${JSON.stringify(message)}\n`)
+  }
+
+  public kill(): void {
+    this.child.stdin.end()
+    this.child.kill()
+  }
+
+  private receive(line: string): void {
+    try {
+      this.onmessage(JSON.parse(line))
+    } catch {
+      // Not JSON: a stray log line on stdout
+    }
+  }
+}
