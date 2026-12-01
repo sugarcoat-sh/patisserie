@@ -11,6 +11,8 @@ export type Server = {
   id: Pubkey;
   name: string;
   state: ConnectionState;
+  /** The servers carrying the connection, first hop first, when this device can't reach it directly */
+  relayedVia: { id: Pubkey; name: string }[] | null;
   capabilities: Capability[];
   /** What the node reports about itself once connected */
   info: PeerInfo | null;
@@ -36,6 +38,7 @@ export class Servers {
         id: node.subject,
         name: node.name,
         state: this.connections.states.value[node.subject] ?? 'connecting',
+        relayedVia: this.relayedVia(node.subject),
         capabilities: node.capabilities,
         info: this.infos.value[node.subject] ?? null,
       })),
@@ -46,6 +49,11 @@ export class Servers {
   );
 
   private infos: Ref<Record<Pubkey, PeerInfo>> = ref({});
+
+  private relayedVia(node: Pubkey): Server['relayedVia'] {
+    const relays = this.connections.relayedVia.value[node];
+    return relays?.map((id) => ({ id, name: this.mesh.view.value?.nodes.get(id)?.name ?? id.slice(0, 8) })) ?? null;
+  }
 
   public constructor(deps: ServersDeps) {
     this.mesh = deps.mesh;

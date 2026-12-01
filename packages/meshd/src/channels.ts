@@ -1,7 +1,10 @@
-import { CHILD_THREADS_CHANNEL, forwardedLabel, parseRoutedLabel, pipe, THREADS_CHANNEL, type Channel, type MeshSync, type Peers, type Pubkey } from '@patisserie/core'
+import {
+  CHILD_THREADS_CHANNEL, forwardedLabel, MAX_HOPS, parseRoutedLabel, pipe, secureResponder, THREADS_CHANNEL, unsealedLabel,
+  type Channel, type Keypair, type MeshSync, type Peers, type Pubkey,
+} from '@patisserie/core'
 
 export type ChannelRouterDeps = {
-  me: Pubkey
+  me: Keypair
   /** Our spawner, the one peer whose word we take on who a forwarded channel is from */
   parent?: Pubkey
   mesh: MeshSync
@@ -17,34 +20,76 @@ export type ChannelRouterDeps = {
   }
 }
 
-/** Decides what happens to every channel a peer opens: serve it, forward it, or close it */
+/**
+ * Decides what happens to every channel a peer opens: serve it, forward it, or close it.
+ * `from` is the peer the channel arrived from; who it's really from (its origin) can differ when
+ * it was relayed, and is only believed with proof: a parent's word, or a sealed channel's handshake
+ */
 export function createChannelRouter({ me, parent, mesh, peers, serve }: ChannelRouterDeps) {
-  /** `origin` is whoever is really on the other end: the opener, or whoever our parent forwarded for */
   const accept = (channel: Channel, origin: Pubkey, label: string) => {
     const view = mesh.view
     if (label === 'control') return serve.control(channel, origin)
     if (label.startsWith('events:') && view.isAdmin(origin)) return serve.events(channel, label.slice('events:'.length))
     if (label === THREADS_CHANNEL && view.isAdmin(origin)) return serve.threads(channel)
-    if (label === CHILD_THREADS_CHANNEL && view.nodes.get(origin)?.parent === me) return serve.childThreads(channel, origin)
-    if (label.startsWith('ssh:') && serve.ssh && view.linked(origin, me)) return serve.ssh(channel)
+    if (label === CHILD_THREADS_CHANNEL && view.nodes.get(origin)?.parent === me.pubkey) return serve.childThreads(channel, origin)
+    if (label.startsWith('ssh:') && serve.ssh && view.linked(origin, me.pubkey)) return serve.ssh(channel)
     channel.close()
   }
 
-  const forward = async (channel: Channel, from: Pubkey, target: Pubkey, label: string) => {
+  /**
+   * Pass a channel on to `target`, over a direct connection: the route was planned by whoever opened
+   * it (relay.ts), and the rest of it is in `label`. `proven`: we know the origin is who it says (it's
+   * the peer we got the channel from, or our parent vouches). If we don't, only a channel sealed for
+   * its last node goes on, so that node checks the origin itself: we never vouch for one we can't
+   * check, as a child takes its parent's word
+   */
+  const forward = async (channel: Channel, origin: Pubkey, proven: boolean, target: Pubkey, label: string) => {
+    const view = mesh.view
     // Only between members, so a node is never an open proxy
-    if (!mesh.view.isMember(from) || !mesh.view.isMember(target)) return channel.close()
+    if (!view.isMember(origin) || !view.isMember(target) || target === me.pubkey) return channel.close()
+    const { sealed, hops } = routeAhead(label)
+    if ((!proven && !sealed) || hops > MAX_HOPS) return channel.close()
     try {
-      pipe(channel, await peers.open(target, forwardedLabel(from, label)))
+      pipe(channel, await (await peers.connect(target)).open(forwardedLabel(origin, label)))
     } catch {
       channel.close()
     }
   }
 
-  return (channel: Channel, from: Pubkey): void => {
+  /** A channel relayed to us sealed: once its origin proves who it is, it's as good as a direct one from it */
+  const unseal = async (channel: Channel, origin: Pubkey, label: string) => {
+    if (!mesh.view.isMember(origin)) return channel.close()
+    try {
+      route(await secureResponder(channel, { me, peer: origin, label }), origin)
+    } catch {
+      // The handshake closed it
+    }
+  }
+
+  const route = (channel: Channel, from: Pubkey): void => {
     const routed = parseRoutedLabel(channel.label)
     if (!routed) return accept(channel, from, channel.label)
-    if (routed.route === 'relay') return void forward(channel, from, routed.pubkey, routed.label)
-    if (from === parent) return accept(channel, routed.pubkey, routed.label)
+    // Asked by the peer itself
+    if (routed.route === 'relay') return void forward(channel, from, true, routed.pubkey, routed.label)
+
+    // Passed to us for someone else: `from:<origin>:<label>`
+    const { pubkey: origin, label } = routed
+    const sealed = unsealedLabel(label)
+    if (sealed !== null) return void unseal(channel, origin, sealed)
+    const onward = parseRoutedLabel(label)
+    if (onward?.route === 'relay') return void forward(channel, origin, from === parent, onward.pubkey, onward.label)
+    if (from === parent) return accept(channel, origin, label)
     channel.close()
   }
+  return route
+}
+
+/** What's left of a route: how many more hops, and whether it ends sealed for its last node */
+function routeAhead(label: string): { hops: number; sealed: boolean } {
+  let hops = 1
+  for (let next = parseRoutedLabel(label); next?.route === 'relay'; next = parseRoutedLabel(label)) {
+    hops++
+    label = next.label
+  }
+  return { hops, sealed: unsealedLabel(label) !== null }
 }

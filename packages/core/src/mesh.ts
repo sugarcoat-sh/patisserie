@@ -51,7 +51,13 @@ export type MeshSettings = { type: 'settings'; relays: string[]; stun: string[] 
 /** A node asking to reach another over SSH. Signed by the node itself; an admin answers with a link or unlink */
 export type LinkRequest = { type: 'link-request'; from: Pubkey; to: Pubkey; reason: string }
 
-export type MeshRecord = Delegation | Revocation | NodeRecord | Link | LinkRequest | MeshSettings
+/**
+ * The nodes a node is connected to, so others can find a path through the mesh to a node they can't
+ * reach directly (relay.ts). Signed by the node itself, and renewed while it runs
+ */
+export type NeighborsRecord = { type: 'neighbors'; subject: Pubkey; nodes: Pubkey[]; expires: number }
+
+export type MeshRecord = Delegation | Revocation | NodeRecord | Link | LinkRequest | MeshSettings | NeighborsRecord
 
 /** A record as read back from a relay: who signed it, and when */
 export type Signed<R extends MeshRecord = MeshRecord> = { record: R; signer: Pubkey; at: number }
@@ -66,6 +72,7 @@ export function recordTag(record: MeshRecord): string {
     case 'unlink': return `link:${record.from}:${record.to}`
     case 'link-request': return `link-request:${record.from}:${record.to}`
     case 'settings': return 'settings'
+    case 'neighbors': return `neighbors:${record.subject}`
   }
 }
 
@@ -164,6 +171,8 @@ export class MeshView {
   public readonly links = new Map<Pubkey, Set<Pubkey>>()
   /** Requests for links nobody has answered yet */
   public readonly linkRequests: Signed<LinkRequest>[] = []
+  /** Each node's connections to other nodes, as it last said: the mesh's map for routing */
+  public readonly neighbors = new Map<Pubkey, Pubkey[]>()
   public settings: MeshSettings | undefined
 
   public constructor(account: Pubkey) {
@@ -285,6 +294,11 @@ export function foldMesh(account: Pubkey, records: Signed[], at = now()): MeshVi
 
   // 7. Settings: admins only
   view.settings = newestPerTag(ofType('settings').filter(byAdmin))[0]?.record
+
+  // 8. Neighbors: a node speaks for itself only (filtered first, so nobody else's record can shadow it)
+  for (const { record } of newestPerTag(ofType('neighbors').filter((signed) => signed.signer === signed.record.subject))) {
+    if (view.nodes.has(record.subject) && unexpired(record)) view.neighbors.set(record.subject, record.nodes.filter((node) => view.nodes.has(node)))
+  }
 
   // Membership, unlike past signatures, ends with revocation
   for (const [grants, members] of [[admins, view.admins], [spawners, view.spawners]] as const) {

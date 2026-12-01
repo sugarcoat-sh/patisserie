@@ -1,5 +1,5 @@
 import { ref, watch, type Ref } from "vue";
-import { Peers, RpcClient, type Api, type Channel, type Pubkey, type Relays } from "@patisserie/core";
+import { Peers, relayNodes, Routes, RpcClient, type Api, type Channel, type Pubkey, type Relays } from "@patisserie/core";
 
 import type { DeviceKeys, Identity } from "./identity";
 import type { Mesh } from "./mesh";
@@ -33,8 +33,11 @@ export class Connections {
   public readonly mesh: Mesh;
 
   public states: Ref<Record<Pubkey, ConnectionState>> = ref({});
+  /** The nodes carrying the connection to each node this device can't reach directly, first hop first */
+  public relayedVia: Ref<Record<Pubkey, Pubkey[]>> = ref({});
 
   private peers: Peers | null = null;
+  private routes: Routes | null = null;
   private clients = new Map<Pubkey, Promise<RpcClient<Api>>>();
 
   public constructor(deps: ConnectionsDeps) {
@@ -45,8 +48,10 @@ export class Connections {
     watch(this.identity.keys, (keys) => {
       this.peers?.stop();
       this.peers = keys ? this.createPeers(keys) : null;
+      this.routes = keys && this.peers ? this.createRoutes(keys, this.peers) : null;
       this.clients.clear();
       this.states.value = {};
+      this.relayedVia.value = {};
     }, { immediate: true });
   }
 
@@ -62,9 +67,13 @@ export class Connections {
     const lost = () => {
       if (this.clients.get(node) === client) this.clients.delete(node);
       this.states.value[node] = 'offline';
+      delete this.relayedVia.value[node];
     };
     client.then((rpc) => {
       this.states.value[node] = 'connected';
+      const relays = this.routes?.relaysFor(via ?? this.mesh.view.value?.nodes.get(node)?.parent ?? node);
+      if (relays) this.relayedVia.value[node] = relays;
+      else delete this.relayedVia.value[node];
       void rpc.closed.then(lost);
     }, lost);
     return client;
@@ -92,17 +101,28 @@ export class Connections {
     const client = this.clients.get(node);
     this.clients.delete(node);
     this.states.value[node] = 'offline';
+    delete this.relayedVia.value[node];
     this.peers?.get(node)?.close();
     void client?.then((rpc) => rpc.close(), () => {});
   }
 
   /**
    * Open a channel to a node: directly, or through its parent for a spawned child. Pass `via` when the
-   * parent is already known; the mesh may not have the child's record yet, just after it's spawned
+   * parent is already known; the mesh may not have the child's record yet, just after it's spawned.
+   * Either way, through another server if this device can't connect directly
    */
   public channel(node: Pubkey, label: string, via = this.mesh.view.value?.nodes.get(node)?.parent): Promise<Channel> {
-    if (!this.peers) return Promise.reject(new Error('Not signed in'));
-    return this.peers.open(node, label, via);
+    if (!this.routes) return Promise.reject(new Error('Not signed in'));
+    return this.routes.open(node, label, via);
+  }
+
+  private createRoutes(keys: DeviceKeys, peers: Peers): Routes {
+    return new Routes({
+      me: keys.device,
+      peers,
+      relays: () => relayNodes(this.mesh.view.value),
+      neighbors: () => this.mesh.view.value?.neighbors ?? new Map(),
+    });
   }
 
   private createPeers(keys: DeviceKeys): Peers {

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
 import {
-  ADVERT_INTERVAL_SECONDS, createAdvert, fingerprint, fromHex, MeshSync, Peers, RelayPool, RpcClient, serveRpc, toNpub,
+  ADVERT_INTERVAL_SECONDS, createAdvert, fingerprint, fromHex, MeshSync, Peers, RelayPool, relayNodes, Routes, RpcClient, serveRpc, toNpub,
   type Api, type Capability, type Channel, type PeerInfo, type Pubkey,
 } from '@patisserie/core'
 
@@ -19,6 +19,7 @@ import { Installer } from './harness/installer'
 import { PiHarness } from './harness/pi'
 import { loadNodeKey, loadSshKey } from './identity'
 import { Links } from './links'
+import { Neighbors } from './neighbors'
 import { Logins } from './logins'
 import { serveLocal } from './local'
 import { nodeCommand, which } from './platform'
@@ -75,11 +76,16 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
     log: (message) => console.warn(message),
   })
 
+  // Through another node when a direct connection won't come up
+  const routes = new Routes({ me, peers, relays: () => relayNodes(mesh.view), neighbors: () => mesh.view.neighbors, log: (message) => console.log(message) })
+  // A node others can route through keeps its connections up and says who they're with. Not a thread's container: it only talks to its parent
+  const neighbors = config.parent ? undefined : new Neighbors({ me: me.pubkey, mesh, peers, log: (message) => console.warn(message) })
+
   /** Reach a node directly, or through its parent when it has one that isn't us */
   const open = (target: Pubkey, label: string): Promise<Channel> => {
     const parent = mesh.view.nodes.get(target)?.parent
     const via = parent && parent !== me.pubkey && target !== config.parent ? parent : undefined
-    return peers.open(target, label, via)
+    return routes.open(target, label, via)
   }
 
   const sshKey = config.ssh ? await loadSshKey(config) : undefined
@@ -131,7 +137,7 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
   const feed = new ThreadFeed(me.pubkey, threads)
   const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, parent: config.parent })
   const route = createChannelRouter({
-    me: me.pubkey,
+    me,
     parent: config.parent,
     mesh,
     peers,
@@ -162,6 +168,7 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
   await ssh?.start()
   mesh.start()
   peers.start()
+  neighbors?.start()
 
   // Until it is adopted, the node announces itself to the account
   const advert = { name: config.name, capabilities, sshKey: sshKey?.publicKey, version: VERSION }
@@ -190,6 +197,7 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
     get adopted() { return adopted },
     stop: () => {
       clearInterval(advertising)
+      neighbors?.stop()
       stopReporting()
       feed.stop()
       peers.stop()

@@ -21,7 +21,7 @@ export interface Channel {
 }
 
 /** Holds items that arrive before anyone is listening, and hands them over once someone is */
-class Mailbox<T> {
+export class Mailbox<T> {
   private listener: ((item: T) => void) | null = null
   private readonly held: T[] = []
 
@@ -250,6 +250,11 @@ export class Peers {
     return this.connections.get(pubkey)
   }
 
+  /** Everyone we hold a connection with right now */
+  public connected(): Pubkey[] {
+    return [...this.connections.keys()]
+  }
+
   /**
    * Answer held offers that are now acceptable. Call it when who may connect could have changed: a
    * node just starting up hears offers before it has read the mesh that makes the sender a member.
@@ -374,13 +379,20 @@ export class Peers {
 }
 
 /*
- * Relaying: a peer we can't reach directly (a thread's container behind its host's NAT) is reached
- * through one we can (its parent). We open `relay:<target>:<label>` on the parent; the parent opens
- * `from:<us>:<label>` on its connection to the target and pipes the two together. The target trusts
- * the `from` only because its parent says so, and its parent created it.
+ * Relaying: a peer we can't reach directly is reached through one we can. We open
+ * `relay:<target>:<label>` on the relay; it opens `from:<us>:<label>` on its connection to the target
+ * and pipes the two together. Two kinds:
+ *  - Through a spawned child's parent (a thread's container, behind its host's NAT). The child takes
+ *    the `from` on its parent's word: its parent created it
+ *  - Through any member, when we can't reach a node directly (relay.ts). The label is sealed
+ *    (`sealed:<label>`): the two ends secure the channel between themselves (secure-channel.ts), so
+ *    the target knows who it's from, and the relay can't read it
  */
 export const relayLabel = (target: Pubkey, label: string) => `relay:${target}:${label}`
 export const forwardedLabel = (origin: Pubkey, label: string) => `from:${origin}:${label}`
+export const sealedLabel = (label: string) => `sealed:${label}`
+/** The label inside a sealed one; null if it isn't sealed */
+export const unsealedLabel = (label: string): string | null => (label.startsWith('sealed:') ? label.slice('sealed:'.length) : null)
 
 export function parseRoutedLabel(label: string): { route: 'relay' | 'from'; pubkey: Pubkey; label: string } | null {
   const match = /^(relay|from):([0-9a-f]{64}):(.+)$/.exec(label)
