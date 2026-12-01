@@ -2,7 +2,9 @@
  Connections: the mesh as it is right now. This device and every server, with a line for each live
  connection: the servers' own (from what each one says it's connected to) and this device's.
  A server this device can't reach directly is reached through others: that route is highlighted.
- Read-only; Links (below) is where SSH access is drawn.
+ The desktop app's own servers are drawn as part of this device, which is how people think of them;
+ their connections are still their own (a server in a container may reach what the app can't),
+ which is why a route can run through one. Read-only; Links (below) is where SSH access is drawn.
 -->
 <template>
   <SettingsSection title="Connections" :icon="RiNodeTree">
@@ -20,6 +22,7 @@
           :stroke-width="edge.routed ? 2.5 : 1.5"
         />
         <g v-for="[nodeId, box] in boxes" :key="nodeId">
+          <title v-if="nodeId === DEVICE && localServers.length">This device, and the servers it runs: {{ localServers.map((server) => server.name).join(', ') }}</title>
           <rect
             :x="box.x - box.width / 2"
             :y="box.y - box.height / 2"
@@ -31,6 +34,18 @@
           />
           <text :x="box.x" :y="box.y" dominant-baseline="central" text-anchor="middle" class="fill-foreground text-[13px] font-medium">
             {{ label(nodeId) }}
+          </text>
+          <text
+            v-if="nodeId === DEVICE && localServers.length"
+            :x="box.x"
+            :y="box.y + box.height / 2 + 14"
+            dominant-baseline="central"
+            text-anchor="middle"
+            class="fill-muted-foreground stroke-card text-[11px]"
+            stroke-width="4"
+            paint-order="stroke"
+          >
+            {{ localCaption }}
           </text>
         </g>
       </svg>
@@ -60,7 +75,16 @@ import SettingsSection from './SettingsSection.vue'
 const DEVICE = 'this-device'
 
 const app = useAppService()
-const servers = computed(() => app.servers.servers.value)
+/** This device's own servers first: they're listed as part of it */
+const servers = computed(() => [...app.servers.servers.value].sort((a, b) => Number(!isLocal(a.id)) - Number(!isLocal(b.id))))
+const isLocal = (id: string) => app.desktop.local.value.has(id)
+const localServers = computed(() => servers.value.filter((server) => isLocal(server.id)))
+const localCaption = computed(() => {
+  const [only] = localServers.value
+  return localServers.value.length === 1 && only ? `with ${label(only.id)}` : `with ${localServers.value.length} servers`
+})
+/** Where a node is drawn: this device's own servers are drawn as part of it */
+const place = (id: string) => (isLocal(id) ? DEVICE : id)
 const names = computed(() => new Map<string, string>([[DEVICE, 'This device'], ...servers.value.map((server) => [server.id, server.name] as const)]))
 const label = (nodeId: string) => {
   const name = names.value.get(nodeId) ?? nodeId.slice(0, 8)
@@ -68,7 +92,7 @@ const label = (nodeId: string) => {
 }
 
 const boxes = computed(() => {
-  const places = circleLayout([DEVICE, ...servers.value.map((server) => server.id)])
+  const places = circleLayout([DEVICE, ...servers.value.filter((server) => !isLocal(server.id)).map((server) => server.id)])
   return new Map<string, Box>(Object.entries(places).map(([nodeId, at]) => [nodeId, nodeBox(label(nodeId), at)]))
 })
 
@@ -76,7 +100,9 @@ const boxes = computed(() => {
 const edges = computed(() => {
   const known = new Set(servers.value.map((server) => server.id))
   const pairs = new Map<string, { a: string; b: string; routed: boolean }>()
-  const add = (a: string, b: string, routed = false) => {
+  const add = (from: string, to: string, routed = false) => {
+    const [a, b] = [place(from), place(to)]
+    // Between this device and its own servers is inside this device
     if (a === b || ![a, b].every((nodeId) => nodeId === DEVICE || known.has(nodeId))) return
     const key = [a, b].sort().join('|')
     const pair = pairs.get(key)
@@ -98,6 +124,7 @@ const edges = computed(() => {
 
 const reach = (server: Server) => {
   if (server.state !== 'connected') return server.state === 'connecting' ? 'connecting…' : 'not reachable now'
+  if (isLocal(server.id)) return 'on this device'
   if (!server.relayedVia) return 'direct'
   return `through ${server.relayedVia.map((relay) => relay.name).join(' → ')}`
 }
