@@ -65,7 +65,14 @@ export class RelayPool implements Relays {
   public publish(event: Event): Promise<void> {
     const sending = this.sending.get(event.id)
     if (sending) return sending
-    const sent = Promise.any(this.pool.publish(this.urls, event)).then(() => {}).finally(() => this.sending.delete(event.id))
+    const urls = [...this.urls]
+    const sent = Promise.any(this.pool.publish(urls, event)).then(
+      () => {},
+      (error: AggregateError) => {
+        const reasons = error.errors.map((reason, index) => `${urls[index]}: ${(reason as Error)?.message ?? reason}`)
+        throw new Error(`No relay took it (${reasons.join('; ') || 'no relays set'})`)
+      },
+    ).finally(() => this.sending.delete(event.id))
     this.sending.set(event.id, sent)
     return sent
   }

@@ -148,6 +148,9 @@
             <Button size="sm" :disabled="adopting === advert.pubkey" @click="adopt(advert)">
               {{ adopting === advert.pubkey ? 'Adopting…' : 'Adopt' }}
             </Button>
+            <p v-if="adoptError[advert.pubkey]" class="basis-full text-xs text-destructive">
+              Couldn’t adopt it: {{ adoptError[advert.pubkey] }}
+            </p>
           </li>
         </ul>
       </template>
@@ -286,10 +289,14 @@ const waiting = computed(() => app.mesh.available.value.filter((advert) => !app.
 /** Thread containers are allowed unless unticked */
 const allowSpawn = ref<Record<string, boolean>>({})
 const adopting = ref<string | null>(null)
+const adoptError = ref<Record<string, string>>({})
 const adopt = async (advert: SeenAdvert) => {
   adopting.value = advert.pubkey
+  delete adoptError.value[advert.pubkey]
   try {
     await app.mesh.adopt(advert, { allowSpawn: allowSpawn.value[advert.pubkey] ?? true })
+  } catch (error) {
+    adoptError.value[advert.pubkey] = (error as Error).message
   } finally {
     adopting.value = null
   }
