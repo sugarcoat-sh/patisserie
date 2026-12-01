@@ -110,7 +110,7 @@ try {
   step('Spawning a thread container')
   const threadId = crypto.randomUUID()
   const child = await rpc.call('spawn.thread', {
-    threadId, cwd: join(codeDir, 'project'), harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'Say hello.' }],
+    threadId, cwd: '/code/project', harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'Say hello.' }],
   })
   spawned = child.node
   console.log(`  child ${child.node.slice(0, 12)}…`)

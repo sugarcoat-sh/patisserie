@@ -15,9 +15,8 @@ services:
       MESHD_ACCOUNT: ${MESHD_ACCOUNT:?set MESHD_ACCOUNT in .env}
       MESHD_RELAYS: ${MESHD_RELAYS:?set MESHD_RELAYS in .env}
       MESHD_NAME: ${MESHD_NAME:-orchestrator}
-      MESHD_WORKSPACE: ${CODE_DIR:?set CODE_DIR in .env}
+      MESHD_WORKSPACE: /code
       MESHD_CHILD_IMAGE: patisserie/node
-      MESHD_CHILD_NETWORK: patisserie
       # Shared with every thread container: harness CLIs installed on first use, and Codex's login
       MESHD_CHILD_VOLUMES: patisserie-harnesses:/opt/harnesses,patisserie-codex:/root/.codex
       MESHD_HARNESS_DIR: /opt/harnesses
@@ -30,19 +29,21 @@ services:
       - harnesses:/opt/harnesses
       # `docker compose exec orchestrator codex login --device-auth` signs every thread container in
       - codex:/root/.codex
-      # Thread containers bind-mount folders by host path, so the code lives at the same path in here
-      - ${CODE_DIR}:${CODE_DIR}
+      # Threads get folders from in here (the orchestrator finds their host paths from its own mounts)
+      - ${CODE_DIR:?set CODE_DIR in .env}:/code
     tmpfs:
       - /run/meshd:mode=0700
     networks: [patisserie]
     depends_on: [docker]
 
-  # Only the orchestrator gets Docker, and only the container API, through a proxy
+  # Only the orchestrator gets Docker, and only the container and image APIs, through a proxy
   docker:
     image: tecnativa/docker-socket-proxy:latest
     restart: unless-stopped
     environment:
       CONTAINERS: 1
+      # To see whether the thread image is there, and pull it if not
+      IMAGES: 1
       POST: 1
       ALLOW_START: 1
       ALLOW_STOP: 1

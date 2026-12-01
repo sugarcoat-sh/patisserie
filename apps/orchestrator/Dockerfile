@@ -6,8 +6,9 @@
 #
 # Published (.github/workflows/images.yml) as ghcr.io/sugarcoat-sh/patisserie-orchestrator, with
 # CHILD_IMAGE naming the thread image published beside it, which it pulls the first time. Run with
-# the Docker socket, its state, the shared volumes and the code folder at the same path as on the
-# host (thread containers mount it by host path). Settings → Run a server elsewhere has the commands.
+# the Docker socket, its state, the shared volumes and the code folder (at any path: it works out the
+# host paths for thread containers from its own mounts, and puts them on its own network). Settings →
+# Run a server elsewhere has the commands.
 
 FROM node:22-alpine
 # util-linux-misc: `script`, the terminal Claude Code's sign-in needs

@@ -47,7 +47,7 @@ export function dockerRunCommand(options: ServerOptions, image: string): string 
     '-v patisserie:/var/lib/meshd',
     '-v patisserie-harnesses:/opt/harnesses',
     '-v patisserie-codex:/root/.codex',
-    // Threads mount their folders by host path, so the code is at the same path in here
+    // At the same path as on the host, so folders look the same in the app (any path works)
     `-v ${path}:${path}`,
     '--tmpfs /run/meshd:mode=0700',
     `-e MESHD_ACCOUNT=${shellWord(options.account)}`,
@@ -77,7 +77,7 @@ export function composeService(options: ServerOptions, image: string): string {
       - patisserie:/var/lib/meshd
       - patisserie-harnesses:/opt/harnesses
       - patisserie-codex:/root/.codex
-      # Threads mount their folders by host path, so the code is at the same path in here
+      # At the same path as on the host, so folders look the same in the app (any path works)
       - ${yaml(`${folder}:${folder}`)}
     tmpfs:
       - /run/meshd:mode=0700

@@ -8,7 +8,8 @@
     "start": "tsx src/main.ts",
     "build": "node tools/build.mjs",
     "typecheck": "tsc",
-    "images": "npm run build && npm run build -w @patisserie/meshd && docker compose --profile build build",
+    "test": "vitest run",
+    "images": "npm run build && docker build -t patisserie/orchestrator . && npm run image -w @patisserie/node",
     "smoke": "tsx tools/smoke.ts",
     "smoke:local": "tsx tools/host-smoke.ts"
   },
@@ -24,7 +25,8 @@
     "@types/node": "^24.19.4",
     "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
-    "typescript": "~6.0.2"
+    "typescript": "~6.0.2",
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=22.13"

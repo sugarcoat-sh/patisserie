@@ -6,6 +6,7 @@ import type { Pubkey, SpawnedChild } from '@patisserie/core'
 import type { ChildSpec, ContainerRuntime } from '@patisserie/meshd'
 
 import { cli, ImageBuilder } from './cli'
+import { childVolume, hostPath, inspectSelf, type Self } from './docker-self'
 
 export type DockerRuntimeDeps = {
   docker: Docker
@@ -13,7 +14,10 @@ export type DockerRuntimeDeps = {
   image: string
   /** Where to build images that aren't there yet (needs the docker CLI) */
   imageContexts?: Record<string, string>
-  /** Network for children. Sharing the orchestrator's keeps their WebRTC connections on the bridge */
+  /**
+   * Network for children. Sharing the orchestrator's keeps their WebRTC connections on the bridge;
+   * when it runs in a container, that's its own network unless this says otherwise
+   */
   network?: string
   /**
    * Named volumes every child shares, as `name:/path`: the harness install cache, and logins that
@@ -34,6 +38,7 @@ const STATES: Record<string, SpawnedChild['state']> = { created: 'starting', res
 export class DockerRuntime implements ContainerRuntime {
   private readonly deps: DockerRuntimeDeps
   private readonly images: ImageBuilder
+  private self?: Promise<Self | null>
 
   public constructor(deps: DockerRuntimeDeps) {
     this.deps = deps
@@ -53,6 +58,13 @@ export class DockerRuntime implements ContainerRuntime {
   public async run({ node, threadId, folder, image = this.deps.image, env }: ChildSpec): Promise<void> {
     // Bind mounts name host paths. When the orchestrator runs in a container, mount host folders at the same path in it
     if (!isAbsolute(folder)) throw new Error(`Thread folders must be absolute paths, not ${folder}`)
+    // In a container, the folder and shared volumes as the host names them, and the orchestrator's network
+    this.self ??= inspectSelf(this.deps.docker)
+    const self = await this.self
+    const source = self ? hostPath(self.mounts, folder) : folder
+    // Docker would make an empty folder on the host, and the thread would see nothing
+    if (!source) throw new Error(`${folder} isn’t mounted into this server’s container, so a thread can’t have it: mount the host folder, at the same path is simplest`)
+    const volumes = (this.deps.volumes ?? []).map((volume) => (self ? childVolume(self.mounts, volume) : volume))
     await this.images.ensure(image)
 
     const container = await this.deps.docker.createContainer({
@@ -62,9 +74,9 @@ export class DockerRuntime implements ContainerRuntime {
       Labels: { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) },
       HostConfig: {
         // The folder and nothing else from the host: no ~/.ssh, no host secrets
-        Binds: [`${folder}:/workspace`, ...this.deps.volumes ?? []],
+        Binds: [`${source}:/workspace`, ...volumes],
         Tmpfs: { '/run/meshd': 'mode=0700' },
-        NetworkMode: this.deps.network,
+        NetworkMode: this.deps.network ?? self?.network,
         RestartPolicy: { Name: 'unless-stopped' },
       },
     })

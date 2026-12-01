@@ -24,7 +24,7 @@ docker compose up -d              # add --profile local-relay for a relay of you
 
 Adopt it in the app; the fingerprint is in `docker compose logs orchestrator`.
 
-The orchestrator reaches Docker only through a socket proxy limited to the container API. Each thread gets its folder (under `CODE_DIR`) mounted at `/workspace`. Children share two volumes with it: the harness install cache, and Codex's login (`docker compose exec orchestrator codex login --device-auth` signs them all in).
+The orchestrator reaches Docker only through a socket proxy limited to the container and image APIs. Each thread gets its folder (under `CODE_DIR`) mounted at `/workspace`. Children share two volumes with it: the harness install cache, and Codex's login (`docker compose exec orchestrator codex login --device-auth` signs them all in).
 
 ## Running it on a machine
 
@@ -36,7 +36,7 @@ The orchestrator reaches Docker only through a socket proxy limited to the conta
 | `MESHD_CHILD_IMAGE`      | the image threads run in (`patisserie/node`)                                           |
 | `MESHD_IMAGE_CONTEXT`    | a folder holding that image's Dockerfile and `dist/`, to build it if it's missing |
 | `MESHD_CHILD_VOLUMES`    | `name:/path` or `/host/path:/path`, comma separated, mounted in every child        |
-| `MESHD_CHILD_NETWORK`    | Docker only: the children's network                                              |
+| `MESHD_CHILD_NETWORK`    | Docker only: the children's network (in a container, the orchestrator's own by default) |
 | `MESHD_RUNTIME_OWNER`    | labels its containers, so orchestrators sharing a Docker keep to their own        |
 | `MESHD_SUSPEND_CHILDREN` | `1`: stop the children when it stops, start them again when it starts             |
 
