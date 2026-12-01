@@ -65,6 +65,34 @@ describe('foldMesh', () => {
     expect(view.nodes.has(other.pubkey)).toBe(false)
   })
 
+  test('a node removed and then adopted again is back, with its grants', () => {
+    const removed = signed(admin, { type: 'revocation', subject: spawner.pubkey, at: T + 5 }, T + 5)
+    const view = foldMesh(account.pubkey, [...chain(), removed, signed(admin, node(spawner), T + 6)], T + 10)
+    expect(view.nodes.has(spawner.pubkey)).toBe(true)
+    expect(view.spawners.has(spawner.pubkey)).toBe(true)
+    expect(view.revoked.has(spawner.pubkey)).toBe(false)
+  })
+
+  test('removing a node after adopting it again removes it, and an adoption from before doesn’t count', () => {
+    const remove = (at: number) => signed(admin, { type: 'revocation', subject: spawner.pubkey, at }, at)
+    const removedAgain = foldMesh(account.pubkey, [...chain(), remove(T + 5), signed(admin, node(spawner), T + 6), remove(T + 7)], T + 10)
+    expect(removedAgain.nodes.has(spawner.pubkey)).toBe(false)
+    expect(foldMesh(account.pubkey, [...chain(), remove(T + 5)], T + 10).nodes.has(spawner.pubkey)).toBe(false)
+  })
+
+  test('adopting a removed admin device as a node doesn’t bring it back', () => {
+    const second = generateKeypair()
+    const records = [
+      ...chain(),
+      signed(account, { type: 'delegation', subject: second.pubkey, role: 'admin' }),
+      signed(account, { type: 'revocation', subject: second.pubkey, at: T + 5 }),
+      signed(admin, node(second), T + 6),
+    ]
+    const view = foldMesh(account.pubkey, records, T + 10)
+    expect(view.isAdmin(second.pubkey)).toBe(false)
+    expect(view.nodes.has(second.pubkey)).toBe(false)
+  })
+
   test('expired children drop out', () => {
     const records = [...chain().slice(0, 3), signed(spawner, node(child, { parent: spawner.pubkey, expires: T + 5 }))]
     expect(foldMesh(account.pubkey, records, T + 10).nodes.has(child.pubkey)).toBe(false)

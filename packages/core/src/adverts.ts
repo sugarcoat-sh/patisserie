@@ -25,7 +25,7 @@ export type SeenAdvert = Advert & {
   seenAt: number
 }
 
-export const ADVERT_INTERVAL_SECONDS = 60
+export const ADVERT_INTERVAL_SECONDS = 15
 
 export const advertFilter = (account: Pubkey) => ({ kinds: [KIND.advert], '#p': [account] })
 

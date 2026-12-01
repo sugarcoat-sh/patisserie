@@ -214,6 +214,7 @@ export class MeshView {
  * Authority flows down one chain: account → admins → spawners → their children. Each step below
  * only depends on the ones before it, so a single pass in this order settles everything.
  * A revoked key's signatures count up to the moment of revocation; an expired grant counts not at all.
+ * A node an admin adopts again after removing it is a member again.
  */
 export function foldMesh(account: Pubkey, records: Signed[], at = now()): MeshView {
   const view = new MeshView(account)
@@ -233,8 +234,12 @@ export function foldMesh(account: Pubkey, records: Signed[], at = now()): MeshVi
   const byAdmin = (signed: Signed) => ['account', 'admin'].includes(authority(signed) ?? '')
   const unexpired = (record: { expires?: number }) => (record.expires ?? Infinity) > at
   const current = (record: { subject: Pubkey; expires?: number }) => unexpired(record) && !view.revoked.has(record.subject)
-  const revoke = ({ record }: Signed<Revocation>) =>
+  /** When each key was last removed, which an adoption has to be newer than to take it back */
+  const lastRevoked = new Map<Pubkey, number>()
+  const revoke = ({ record }: Signed<Revocation>) => {
     view.revoked.set(record.subject, Math.min(record.at, view.revoked.get(record.subject) ?? Infinity))
+    lastRevoked.set(record.subject, Math.max(record.at, lastRevoked.get(record.subject) ?? -Infinity))
+  }
 
   // 1. Admins: only the account appoints or revokes them
   ofType('revocation').filter((signed) => signed.signer === account).forEach(revoke)
@@ -244,6 +249,12 @@ export function foldMesh(account: Pubkey, records: Signed[], at = now()): MeshVi
 
   // 2. Spawners: appointed by the account or an admin, and never wider than whoever appointed them
   ofType('revocation').filter((signed) => authority(signed) === 'admin' && !admins.has(signed.record.subject)).forEach(revoke)
+  // A node removed and then adopted again is back: the adoption, newer than its last removal, lifts it.
+  // Not an admin device, which only the account appoints
+  for (const { record, at: adopted } of newestPerTag(ofType('node').filter(byAdmin))) {
+    const removed = lastRevoked.get(record.subject)
+    if (removed !== undefined && adopted > removed && !admins.has(record.subject)) view.revoked.delete(record.subject)
+  }
   for (const { record, signer } of newestPerTag(ofType('delegation').filter(byAdmin))) {
     const issuerScope = admins.get(signer)?.scope
     if (record.role === 'spawner' && unexpired(record) && !admins.has(record.subject) && withinScope(record.scope, issuerScope)) {
