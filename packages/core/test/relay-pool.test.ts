@@ -1,0 +1,55 @@
+import { createServer, type Socket } from 'node:net'
+import { afterAll, expect, test } from 'vitest'
+
+import { generateKeypair, MeshSync, randomKey, RelayPool, sealRecord, type NodeRecord } from '../src'
+import { startRelay } from '../tools/dev-relay'
+
+/*
+ * One relay going away mustn't take the mesh with it. Two real relays, and a third that takes the
+ * connection and never answers, as a relay that's down often looks from here.
+ */
+
+const [first, second] = [await startRelay(0), await startRelay(0)]
+afterAll(() => Promise.all([first.stop(), second.stop()]))
+const url = (relay: { port: number }) => `ws://localhost:${relay.port}`
+const hung: Socket[] = []
+const silent = createServer((socket) => void hung.push(socket))
+await new Promise<void>((resolve) => silent.listen(0, resolve))
+afterAll(() => (hung.forEach((socket) => socket.destroy()), silent.close()))
+const DOWN = `ws://localhost:${(silent.address() as { port: number }).port}`
+
+const [account, admin, node] = [generateKeypair(), generateKeypair(), generateKeypair()]
+const record: NodeRecord = { type: 'node', subject: node.pubkey, name: 'n', capabilities: [], tags: [] }
+const filter = { kinds: [30078], '#p': [account.pubkey] }
+
+test('a relay that’s down doesn’t hide what the others hold', async () => {
+  const meshKey = randomKey()
+  const writer = new MeshSync({ relays: new RelayPool([url(first)]), me: admin, account: account.pubkey, meshKeys: [meshKey] })
+  await writer.publish(record)
+
+  const reader = new RelayPool([DOWN, url(first)])
+  expect(await reader.query(filter)).toHaveLength(1)
+  reader.close()
+}, 20_000)
+
+test('a record only one relay took reaches the others when a member passes on what it holds', async () => {
+  const meshKey = randomKey()
+  const writer = new MeshSync({ relays: new RelayPool([url(first)]), me: admin, account: account.pubkey, meshKeys: [meshKey] })
+  await writer.publish({ ...record, name: 'only on the first' })
+  const onSecond = new RelayPool([url(second)])
+  expect(await onSecond.query(filter)).toHaveLength(0)
+
+  // A member reading both relays passes it on as it starts
+  const member = new MeshSync({ relays: new RelayPool([url(first), url(second)]), me: node, account: account.pubkey, meshKeys: [meshKey] })
+  member.start()
+  await expect.poll(() => onSecond.query(filter), { timeout: 10_000 }).toHaveLength(1)
+  member.stop()
+  onSecond.close()
+}, 20_000)
+
+test('publishing an event again while it’s still on its way out settles both', async () => {
+  const pool = new RelayPool([url(first)])
+  const event = sealRecord(record, admin, account.pubkey, [randomKey()])
+  await expect(Promise.all([pool.publish(event), pool.publish(event)])).resolves.toBeDefined()
+  pool.close()
+}, 20_000)

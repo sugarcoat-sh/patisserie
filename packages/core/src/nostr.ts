@@ -51,14 +51,23 @@ export class RelayPool implements Relays {
   public urls: string[]
 
   private readonly pool = new SimplePool({ enableReconnect: true })
+  /** Events on their way out, by id */
+  private readonly sending = new Map<string, Promise<void>>()
 
   public constructor(urls: string[]) {
     this.urls = urls
   }
 
-  /** Resolves once any relay has accepted the event */
-  public async publish(event: Event): Promise<void> {
-    await Promise.any(this.pool.publish(this.urls, event))
+  /**
+   * Resolves once any relay has accepted the event. nostr-tools tracks a publish by event id, so
+   * publishing an event again while it's still out would leave the first waiting forever: share it
+   */
+  public publish(event: Event): Promise<void> {
+    const sending = this.sending.get(event.id)
+    if (sending) return sending
+    const sent = Promise.any(this.pool.publish(this.urls, event)).then(() => {}).finally(() => this.sending.delete(event.id))
+    this.sending.set(event.id, sent)
+    return sent
   }
 
   /**

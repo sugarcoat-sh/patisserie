@@ -13,6 +13,13 @@ export type MeshSyncDeps = {
 const REFOLD_DELAY_MS = 50
 /** Expiry is time-based, so the view is refolded now and then even when nothing new arrives */
 const REFOLD_INTERVAL_MS = 60_000
+/**
+ * How often everything held is published again. A record is written once any relay takes it, so a
+ * relay that was down or refusing us then never gets it, and when the one that did goes away the
+ * record goes with it. Every member passing on what it holds fills the gaps, and fills a relay
+ * added later. Records are signed, so passing on someone else's is fine.
+ */
+const REBROADCAST_INTERVAL_MS = 30 * 60_000
 
 /** Keeps a live MeshView: reads the account's records from the relays, and writes new ones */
 export class MeshSync {
@@ -41,8 +48,13 @@ export class MeshSync {
       // Without the mesh key we can't read anything yet, so keep asking rather than trust the subscription alone
       if (this.meshKeys.length === 0) void this.refresh().catch(() => {})
     }, REFOLD_INTERVAL_MS)
-    this.stopFns = [this.deps.relays.subscribe(this.filter, (event) => this.receive(event)), () => clearInterval(interval)]
-    void this.refresh().catch(() => {})
+    const rebroadcast = setInterval(() => void this.rebroadcast(), REBROADCAST_INTERVAL_MS)
+    this.stopFns = [
+      this.deps.relays.subscribe(this.filter, (event) => this.receive(event)),
+      () => clearInterval(interval),
+      () => clearInterval(rebroadcast),
+    ]
+    void this.refresh().then(() => this.rebroadcast(), () => {})
   }
 
   public stop(): void {
@@ -52,6 +64,11 @@ export class MeshSync {
   /** Ask the relays again for everything, in case the subscription missed something */
   public async refresh(): Promise<void> {
     for (const event of await this.deps.relays.query(this.filter)) this.receive(event)
+  }
+
+  /** Publish every record held again, one at a time so as not to swamp the relays */
+  public async rebroadcast(): Promise<void> {
+    for (const event of [...this.events.values()]) await this.deps.relays.publish(event).catch(() => {})
   }
 
   /** Sign, encrypt and publish a record, as this peer or another key it holds (the account key, say) */
