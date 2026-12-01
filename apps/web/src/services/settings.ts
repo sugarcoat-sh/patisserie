@@ -11,7 +11,7 @@ export const DESKTOP_QUERY = '(min-width: 768px)'
 
 /** What the thread list can be grouped by. Grouping nests in the order the user picks. */
 /** Relays this client signals and syncs through. Build-time default, editable in Settings */
-export const DEFAULT_RELAYS: string[] = (import.meta.env.VITE_RELAYS ?? 'wss://relay.damus.io,wss://nos.lol,wss://relay.primal.net')
+export const DEFAULT_RELAYS: string[] = (import.meta.env.VITE_RELAYS ?? 'wss://relay.damus.io,wss://relay.primal.net,wss://offchain.pub,wss://relay.nostr.net')
   .split(',').map((url: string) => url.trim()).filter(Boolean)
 
 export const THREAD_GROUP_DIMENSIONS = ['server', 'folder', 'date', 'status'] as const;

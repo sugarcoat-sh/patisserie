@@ -29,6 +29,8 @@ export type ServersDeps = {
 export const isBridge = (capabilities: Capability[]): boolean => !capabilities.some((capability) => capability.startsWith('harness:'));
 
 const RECONNECT_INTERVAL_MS = 15_000;
+/** A server that keeps failing is tried less often, up to this: every attempt sends signals through the relays, which limit how many they take */
+const RECONNECT_MOST_MS = 5 * 60_000;
 const INFO_TIMEOUT_MS = 10_000;
 
 export class Servers {
@@ -58,6 +60,9 @@ export class Servers {
   );
 
   private infos: Ref<Record<Pubkey, PeerInfo>> = ref({});
+  /** Servers that failed to connect, and when to try again */
+  private readonly backoff = new Map<Pubkey, { delay: number; next: number }>();
+  private readonly connecting = new Set<Pubkey>();
 
   private relayedVia(node: Pubkey): Server['relayedVia'] {
     const relays = this.connections.relayedVia.value[node];
@@ -100,17 +105,25 @@ export class Servers {
 
   private connectAll(): void {
     for (const server of this.servers.value) {
-      if (server.state !== 'connected') void this.connect(server.id);
+      const wait = this.backoff.get(server.id);
+      if (server.state !== 'connected' && (!wait || wait.next <= Date.now())) void this.connect(server.id);
     }
   }
 
   private async connect(serverId: Pubkey): Promise<void> {
+    if (this.connecting.has(serverId)) return;
+    this.connecting.add(serverId);
     try {
       const rpc = await this.connections.rpc(serverId);
       this.infos.value[serverId] = await withTimeout(rpc.call('peer.info'), INFO_TIMEOUT_MS);
+      this.backoff.delete(serverId);
     } catch {
-      // Offline, or connected but not answering: drop it, and the next round dials afresh
+      // Offline, or connected but not answering: drop it, and dial afresh later, a little later each time
       this.connections.drop(serverId);
+      const delay = Math.min((this.backoff.get(serverId)?.delay ?? RECONNECT_INTERVAL_MS / 2) * 2, RECONNECT_MOST_MS);
+      this.backoff.set(serverId, { delay, next: Date.now() + delay });
+    } finally {
+      this.connecting.delete(serverId);
     }
   }
 }

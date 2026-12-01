@@ -32,18 +32,18 @@ test('a relay that’s down doesn’t hide what the others hold', async () => {
   reader.close()
 }, 20_000)
 
-test('a record only one relay took reaches the others when a member passes on what it holds', async () => {
+test('a record only one relay took reaches the others when a member fills them in', async () => {
   const meshKey = randomKey()
   const writer = new MeshSync({ relays: new RelayPool([url(first)]), me: admin, account: account.pubkey, meshKeys: [meshKey] })
   await writer.publish({ ...record, name: 'only on the first' })
   const onSecond = new RelayPool([url(second)])
   expect(await onSecond.query(filter)).toHaveLength(0)
 
-  // A member reading both relays passes it on as it starts
+  // A member reading both relays passes it on to the one that lacks it
   const member = new MeshSync({ relays: new RelayPool([url(first), url(second)]), me: node, account: account.pubkey, meshKeys: [meshKey] })
-  member.start()
-  await expect.poll(() => onSecond.query(filter), { timeout: 10_000 }).toHaveLength(1)
-  member.stop()
+  await member.refresh()
+  await member.fillRelays()
+  expect(await onSecond.query(filter)).toHaveLength(1)
   onSecond.close()
 }, 20_000)
 
@@ -51,5 +51,18 @@ test('publishing an event again while it’s still on its way out settles both',
   const pool = new RelayPool([url(first)])
   const event = sealRecord(record, admin, account.pubkey, [randomKey()])
   await expect(Promise.all([pool.publish(event), pool.publish(event)])).resolves.toBeDefined()
+  pool.close()
+}, 20_000)
+
+test('filling in sends a relay only what it lacks', async () => {
+  const meshKey = randomKey()
+  const [held, missing] = [sealRecord({ ...record, name: 'held' }, admin, account.pubkey, [meshKey]), sealRecord({ ...record, subject: admin.pubkey }, admin, account.pubkey, [meshKey])]
+  const pool = new RelayPool([url(second)])
+  await pool.publish(held)
+  const sent: string[] = []
+  const publish = pool['pool'].publish.bind(pool['pool'])
+  pool['pool'].publish = (urls, event) => (sent.push(event.id), publish(urls, event))
+  await pool.fill(filter, [held, missing])
+  expect(sent).toEqual([missing.id])
   pool.close()
 }, 20_000)

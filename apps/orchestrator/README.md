@@ -58,7 +58,7 @@ services:
     environment:
       MESHD_BRIDGE: "1"
       MESHD_ACCOUNT: npub1…
-      MESHD_RELAYS: wss://relay.primal.net,wss://nostr.wine,wss://relay.damus.io
+      MESHD_RELAYS: wss://relay.damus.io,wss://relay.primal.net,wss://offchain.pub,wss://relay.nostr.net
       MESHD_NAME: bridge
     volumes:
       - ./data:/var/lib/meshd

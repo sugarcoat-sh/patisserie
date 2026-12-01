@@ -14,12 +14,14 @@ const REFOLD_DELAY_MS = 50
 /** Expiry is time-based, so the view is refolded now and then even when nothing new arrives */
 const REFOLD_INTERVAL_MS = 60_000
 /**
- * How often everything held is published again. A record is written once any relay takes it, so a
- * relay that was down or refusing us then never gets it, and when the one that did goes away the
- * record goes with it. Every member passing on what it holds fills the gaps, and fills a relay
- * added later. Records are signed, so passing on someone else's is fine.
+ * Filling in relays. A record is written once any relay takes it, so a relay that was down or
+ * refusing us then never gets it, and when the one that did goes away the record goes with it.
+ * Members pass on what they hold to relays that lack it (records are signed, so passing on someone
+ * else's is fine), which also fills a relay added later. Relays limit how much each client sends,
+ * so it's done rarely, a while after starting (not on every page load), and only what's missing.
  */
-const REBROADCAST_INTERVAL_MS = 30 * 60_000
+const FILL_FIRST_MS = [60_000, 5 * 60_000] as const
+const FILL_INTERVAL_MS = 6 * 60 * 60_000
 
 /** Keeps a live MeshView: reads the account's records from the relays, and writes new ones */
 export class MeshSync {
@@ -48,13 +50,16 @@ export class MeshSync {
       // Without the mesh key we can't read anything yet, so keep asking rather than trust the subscription alone
       if (this.meshKeys.length === 0) void this.refresh().catch(() => {})
     }, REFOLD_INTERVAL_MS)
-    const rebroadcast = setInterval(() => void this.rebroadcast(), REBROADCAST_INTERVAL_MS)
+    const [soonest, latest] = FILL_FIRST_MS
+    const firstFill = setTimeout(() => void this.fillRelays(), soonest + Math.random() * (latest - soonest))
+    const fill = setInterval(() => void this.fillRelays(), FILL_INTERVAL_MS)
     this.stopFns = [
       this.deps.relays.subscribe(this.filter, (event) => this.receive(event)),
       () => clearInterval(interval),
-      () => clearInterval(rebroadcast),
+      () => clearTimeout(firstFill),
+      () => clearInterval(fill),
     ]
-    void this.refresh().then(() => this.rebroadcast(), () => {})
+    void this.refresh().catch(() => {})
   }
 
   public stop(): void {
@@ -66,9 +71,9 @@ export class MeshSync {
     for (const event of await this.deps.relays.query(this.filter)) this.receive(event)
   }
 
-  /** Publish every record held again, one at a time so as not to swamp the relays */
-  public async rebroadcast(): Promise<void> {
-    for (const event of [...this.events.values()]) await this.deps.relays.publish(event).catch(() => {})
+  /** Give each relay the records we hold that it lacks */
+  public async fillRelays(): Promise<void> {
+    await this.deps.relays.fill?.(this.filter, [...this.events.values()]).catch(() => {})
   }
 
   /** Sign, encrypt and publish a record, as this peer or another key it holds (the account key, say) */

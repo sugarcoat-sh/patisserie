@@ -25,6 +25,8 @@ export interface Relays {
   publish(event: Event): Promise<void>
   subscribe(filter: Filter, onEvent: (event: Event) => void): () => void
   query(filter: Filter): Promise<Event[]>
+  /** Send each relay the events it lacks of those matching `filter` (replaceable ones: or holds an older version of) */
+  fill?(filter: Filter, events: Event[]): Promise<void>
 }
 
 /**
@@ -46,6 +48,16 @@ useWebSocketImplementation(SafeWebSocket)
 
 /** How long to wait before asking a relay again after it closed a subscription */
 const RESUBSCRIBE_DELAY_MS = 10_000
+/** Filling in a relay: how long to wait for what it holds, and between the events sent it */
+const FILL_QUERY_MS = 10_000
+const FILL_SPACING_MS = 1_000
+const FILL_SEND_MS = 10_000
+
+/** Which slot an event fills: replaceable events by author and d-tag, the rest by id */
+const slot = (event: Event) => (event.kind >= 30000 && event.kind < 40000
+  ? `${event.kind}:${event.pubkey}:${event.tags.find(([name]) => name === 'd')?.[1] ?? ''}`
+  : event.id)
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export class RelayPool implements Relays {
   public urls: string[]
@@ -108,6 +120,19 @@ export class RelayPool implements Relays {
 
   public query(filter: Filter): Promise<Event[]> {
     return this.pool.querySync(this.urls, filter)
+  }
+
+  /** Each relay on its own: ask what it holds, then send only what it lacks, one at a time and spaced out */
+  public async fill(filter: Filter, events: Event[]): Promise<void> {
+    await Promise.allSettled(this.urls.map(async (url) => {
+      const held = new Map((await this.pool.querySync([url], filter, { maxWait: FILL_QUERY_MS })).map((event) => [slot(event), event.created_at]))
+      for (const event of events) {
+        if ((held.get(slot(event)) ?? -Infinity) >= event.created_at) continue
+        const sent = Promise.any(this.pool.publish([url], event))
+        await Promise.race([sent, sleep(FILL_SEND_MS)]).catch(() => {})
+        await sleep(FILL_SPACING_MS)
+      }
+    }))
   }
 
   /** Point future publishes, queries and subscriptions at other relays */
