@@ -50,7 +50,8 @@ describe('server commands', () => {
     expect(yaml).toContain(`MESHD_NAME: "Harvey's \\"box\\" $$(whoami)"`)
   })
 
-  it('compose: Compose reads it back as typed', () => {
+  // Runs Docker's compose, whose first start can take seconds on a cold CI runner
+  it('compose: Compose reads it back as typed', { timeout: 30_000 }, () => {
     let config: string
     try {
       config = execFileSync('docker', ['compose', '-f', '-', 'config', '--format', 'json'], { input: composeService(options, 'image'), env: { ...process.env, HOME: '/home/me' }, encoding: 'utf8' })
