@@ -109,7 +109,9 @@
           <span class="flex min-w-0 flex-1 flex-col">
             <span class="truncate text-sm font-medium">{{ server.name }}</span>
             <span class="text-xs text-muted-foreground">
-              {{ serverStates[server.state].label }} · {{ threadCounts[server.id] ?? 0 }} thread{{ threadCounts[server.id] === 1 ? '' : 's' }}
+              {{ serverStates[server.state].label }}<template v-if="server.state === 'connected' && server.relayedVia">
+                <span title="This device can’t connect to it directly, so another server passes the connection on. It can’t read it: it stays encrypted end to end"> via {{ server.relayedVia.map((relay) => relay.name).join(' → ') }}</span>
+              </template> · {{ threadCounts[server.id] ?? 0 }} thread{{ threadCounts[server.id] === 1 ? '' : 's' }}
             </span>
           </span>
           <label v-if="server.capabilities.includes('spawn')" class="flex items-center gap-1.5 text-xs text-muted-foreground" title="Run each new thread in its own container">
@@ -153,6 +155,8 @@
         To add a server, run one on another computer (Run a server elsewhere, below). It appears here to adopt.
       </p>
     </SettingsSection>
+
+    <ConnectionsSection />
 
     <RemoteServerSection />
 
@@ -247,6 +251,7 @@ import PageShell from '@/components/layout/PageShell.vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import CredentialsSection from '@/components/settings/CredentialsSection.vue'
 import LinksSection from '@/components/settings/LinksSection.vue'
+import ConnectionsSection from '@/components/settings/ConnectionsSection.vue'
 import ThisComputerSection from '@/components/settings/ThisComputerSection.vue'
 import DownloadSection from '@/components/settings/DownloadSection.vue'
 import RemoteServerSection from '@/components/settings/RemoteServerSection.vue'

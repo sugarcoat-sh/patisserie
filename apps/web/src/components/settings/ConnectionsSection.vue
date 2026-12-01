@@ -1,0 +1,106 @@
+<!--
+ Connections: the mesh as it is right now. This device and every server, with a line for each live
+ connection: the servers' own (from what each one says it's connected to) and this device's.
+ A server this device can't reach directly is reached through others: that route is highlighted.
+ Read-only; Links (below) is where SSH access is drawn.
+-->
+<template>
+  <SettingsSection title="Connections" :icon="RiNodeTree">
+    <p v-if="servers.length === 0" class="px-4 py-3 text-sm text-muted-foreground">
+      Adopt a server to see how this device and your servers connect.
+    </p>
+
+    <template v-else>
+      <svg :viewBox="`0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}`" class="block w-full bg-muted/30 select-none" role="img" :aria-label="summary">
+        <path
+          v-for="edge in edges"
+          :key="edge.key"
+          :d="edge.d"
+          :class="cn('fill-none', edge.routed ? 'stroke-brand' : 'stroke-muted-foreground/60')"
+          :stroke-width="edge.routed ? 2.5 : 1.5"
+        />
+        <g v-for="[nodeId, box] in boxes" :key="nodeId">
+          <rect
+            :x="box.x - box.width / 2"
+            :y="box.y - box.height / 2"
+            :width="box.width"
+            :height="box.height"
+            rx="18"
+            :class="cn('fill-card', nodeId === DEVICE ? 'stroke-brand' : 'stroke-border')"
+            :stroke-width="nodeId === DEVICE ? 1.5 : 1"
+          />
+          <text :x="box.x" :y="box.y" dominant-baseline="central" text-anchor="middle" class="fill-foreground text-[13px] font-medium">
+            {{ label(nodeId) }}
+          </text>
+        </g>
+      </svg>
+
+      <ul class="flex flex-col gap-1 px-4 py-3 text-sm">
+        <li v-for="server in servers" :key="server.id" class="flex min-w-0 items-baseline gap-2">
+          <span class="truncate font-medium">{{ server.name }}</span>
+          <span class="text-muted-foreground">{{ reach(server) }}</span>
+        </li>
+      </ul>
+    </template>
+  </SettingsSection>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { RiNodeTree } from '@remixicon/vue'
+
+import { cn } from '@/lib/utils'
+import { GRAPH_HEIGHT, GRAPH_WIDTH, arrowPath, circleLayout, nodeBox, type Box } from '@/lib/link-graph'
+import { useAppService } from '@/services/app'
+import type { Server } from '@/services/servers'
+
+import SettingsSection from './SettingsSection.vue'
+
+/** This device's place in the graph */
+const DEVICE = 'this-device'
+
+const app = useAppService()
+const servers = computed(() => app.servers.servers.value)
+const names = computed(() => new Map<string, string>([[DEVICE, 'This device'], ...servers.value.map((server) => [server.id, server.name] as const)]))
+const label = (nodeId: string) => {
+  const name = names.value.get(nodeId) ?? nodeId.slice(0, 8)
+  return name.length > 24 ? `${name.slice(0, 23)}…` : name
+}
+
+const boxes = computed(() => {
+  const places = circleLayout([DEVICE, ...servers.value.map((server) => server.id)])
+  return new Map<string, Box>(Object.entries(places).map(([nodeId, at]) => [nodeId, nodeBox(label(nodeId), at)]))
+})
+
+/** Every live connection, once each way round; `routed` when it carries this device's route to a server */
+const edges = computed(() => {
+  const known = new Set(servers.value.map((server) => server.id))
+  const pairs = new Map<string, { a: string; b: string; routed: boolean }>()
+  const add = (a: string, b: string, routed = false) => {
+    if (a === b || ![a, b].every((nodeId) => nodeId === DEVICE || known.has(nodeId))) return
+    const key = [a, b].sort().join('|')
+    const pair = pairs.get(key)
+    pairs.set(key, { a, b, routed: routed || (pair?.routed ?? false) })
+  }
+
+  for (const [node, connected] of app.mesh.view.value?.neighbors ?? []) for (const other of connected) add(node, other)
+  for (const server of servers.value) {
+    if (server.state !== 'connected') continue
+    if (!server.relayedVia) add(DEVICE, server.id)
+    else [DEVICE, ...server.relayedVia.map((relay) => relay.id), server.id].reduce((from, to) => (add(from, to, true), to))
+  }
+
+  return [...pairs].flatMap(([key, { a, b, routed }]) => {
+    const [from, to] = [boxes.value.get(a), boxes.value.get(b)]
+    return from && to ? [{ key, routed, d: arrowPath(from, to, false).d }] : []
+  })
+})
+
+const reach = (server: Server) => {
+  if (server.state !== 'connected') return server.state === 'connecting' ? 'connecting…' : 'not reachable now'
+  if (!server.relayedVia) return 'direct'
+  return `through ${server.relayedVia.map((relay) => relay.name).join(' → ')}`
+}
+
+const summary = computed(() => servers.value.map((server) => `${server.name}: ${reach(server)}`).join('; '))
+</script>
