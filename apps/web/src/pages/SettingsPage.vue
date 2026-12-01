@@ -68,6 +68,18 @@
     </SettingsSection>
 
     <SettingsSection title="Devices" :icon="RiDeviceLine">
+      <div v-if="app.mesh.lostThisDevice.value" class="flex flex-col gap-3 border-b px-4 py-3">
+        <p class="text-sm">
+          Your relays no longer have the record that makes this device part of your account (it was on a
+          relay that’s gone), so your servers won’t accept what it asks, adopting included.
+          Your account key can write it again.
+        </p>
+        <Button v-if="identity.accountKey.value" size="sm" class="self-start" :disabled="restoring" @click="restoreThisDevice">
+          {{ restoring ? 'Restoring…' : 'Restore this device' }}
+        </Button>
+        <AccountKeyForm v-else reason="Enter your account key to restore this device." />
+        <p v-if="restoreError" class="text-xs text-destructive">Couldn’t restore it: {{ restoreError }}</p>
+      </div>
       <ul class="divide-y">
         <li v-for="device in app.mesh.devices.value" :key="device.id" class="flex items-center gap-3 px-4 py-3">
           <component :is="deviceIcon(device.name)" size="18" class="shrink-0 text-muted-foreground" />
@@ -299,6 +311,20 @@ const adopt = async (advert: SeenAdvert) => {
     adoptError.value[advert.pubkey] = (error as Error).message
   } finally {
     adopting.value = null
+  }
+}
+
+const restoring = ref(false)
+const restoreError = ref('')
+const restoreThisDevice = async () => {
+  restoring.value = true
+  restoreError.value = ''
+  try {
+    await app.mesh.restoreThisDevice(identity.accountKey.value!)
+  } catch (error) {
+    restoreError.value = (error as Error).message
+  } finally {
+    restoring.value = false
   }
 }
 

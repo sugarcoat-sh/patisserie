@@ -117,6 +117,22 @@ export class Mesh {
     await sync.shareKey(device);
   }
 
+  /**
+   * Whether the mesh, as the relays hold it, has lost the record that makes this device an admin (it
+   * was only on a relay that's gone, say). Until it's written again, nodes won't take this device's word
+   */
+  public lostThisDevice: ComputedRef<boolean> = computed(() => {
+    const me = this.identity.keys.value?.device.pubkey;
+    return Boolean(me && this.view.value && !this.view.value.isAdmin(me));
+  });
+
+  /** Write this device's admin record again, and its copy of the mesh key. Only the account key can */
+  public async restoreThisDevice(accountKey: Keypair): Promise<void> {
+    const me = this.identity.keys.value?.device.pubkey;
+    if (!me) throw new Error('Not signed in');
+    await this.addDevice(me, thisDeviceName(), accountKey);
+  }
+
   /** Revoke a device and rotate the mesh key. Only the account key can */
   public async removeDevice(device: Pubkey, accountKey: Keypair): Promise<void> {
     const sync = this.requireSync();
