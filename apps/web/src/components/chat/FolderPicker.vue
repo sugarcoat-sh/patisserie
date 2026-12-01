@@ -171,7 +171,7 @@ const folders = app.folders
 
 const open = computed(() => folders.picker.value !== null)
 
-const serverOptions = computed(() => app.servers.servers.value.map((server) => ({ value: server.id, label: server.name })))
+const serverOptions = computed(() => app.servers.workspaces.value.map((server) => ({ value: server.id, label: server.name })))
 const serverId = ref('')
 const server = computed(() => app.servers.get(serverId.value))
 const online = computed(() => server.value?.state === 'connected')
@@ -220,7 +220,7 @@ const target = computed((): string | null => {
 watch(open, (isOpen) => {
   if (!isOpen) return
   const draft = folders.pickingFor.value ? app.threads.get(folders.pickingFor.value) : undefined
-  const servers = app.servers.servers.value
+  const servers = app.servers.workspaces.value
   serverId.value = draft?.serverId || servers.find((candidate) => candidate.state === 'connected')?.id || servers[0]?.id || ''
   input.value = asInput(draft?.folder || (serverId.value ? folders.startingFolder(serverId.value) : '/'))
 })

@@ -22,7 +22,7 @@ function setUp() {
   const servers = ref([server])
   const deps = {
     storage: { get: async () => undefined, set: async () => {} },
-    servers: { servers: computed(() => servers.value), get: (id: string) => servers.value.find((entry) => entry.id === id) },
+    servers: { servers: computed(() => servers.value), workspaces: computed(() => servers.value), get: (id: string) => servers.value.find((entry) => entry.id === id) },
     connections: {
       channel: async (node: string, label: string) => {
         opened.push(`${node}/${label}`)

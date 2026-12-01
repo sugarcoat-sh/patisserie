@@ -117,8 +117,8 @@ export class Threads {
 
     // Follow each server's thread list while connected: it sends them all, then each change
     watch(
-      () => this.servers.servers.value.filter((server) => server.state === 'connected').map((server) => server.id).join(),
-      () => this.servers.servers.value.filter((server) => server.state === 'connected').forEach((server) => void this.follow(server)),
+      () => this.servers.workspaces.value.filter((server) => server.state === 'connected').map((server) => server.id).join(),
+      () => this.servers.workspaces.value.filter((server) => server.state === 'connected').forEach((server) => void this.follow(server)),
       { immediate: true },
     );
   }
@@ -140,8 +140,8 @@ export class Threads {
   /** Start a thread locally. It exists only here until its first message creates it on a server */
   public newDraft(where: { serverId?: string; folder?: string } = {}): Thread {
     const server = (where.serverId ? this.servers.get(where.serverId) : undefined)
-      ?? this.servers.servers.value.find((candidate) => candidate.state === 'connected')
-      ?? this.servers.servers.value[0];
+      ?? this.servers.workspaces.value.find((candidate) => candidate.state === 'connected')
+      ?? this.servers.workspaces.value[0];
     const thread: Thread = {
       id: crypto.randomUUID(),
       name: 'New thread',

@@ -58,7 +58,12 @@ export type Meshd = {
   stop: () => void
 }
 
-export async function startMeshd(config: MeshdConfig, { runtime, harnesses = defaultHarnesses(config), onadopted }: MeshdOptions = {}): Promise<Meshd> {
+export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}): Promise<Meshd> {
+  const { onadopted } = options
+  // A bridge only carries other nodes' connections, which every node does: it offers nothing else
+  const { runtime, harnesses } = config.bridge
+    ? { runtime: undefined, harnesses: [] }
+    : { runtime: options.runtime, harnesses: options.harnesses ?? defaultHarnesses(config) }
   await mkdir(config.stateDir, { recursive: true, mode: 0o700 })
   await mkdir(config.runDir, { recursive: true, mode: 0o700 })
 
@@ -88,7 +93,7 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
     return routes.open(target, label, via)
   }
 
-  const sshKey = config.ssh ? await loadSshKey(config) : undefined
+  const sshKey = config.ssh && !config.bridge ? await loadSshKey(config) : undefined
   const ssh = sshKey && new SshBridge({ me: me.pubkey, runDir: config.runDir, key: sshKey, open })
   const rpc = async (node: Pubkey) => new RpcClient<Api>(await open(node, 'control'))
   const links = new Links({ me: me.pubkey, parent: config.parent, mesh, rpc })
@@ -135,7 +140,7 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
 
   const feed = new ThreadFeed(me.pubkey, threads)
-  const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, parent: config.parent })
+  const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, parent: config.parent, bridge: config.bridge })
   const route = createChannelRouter({
     me,
     parent: config.parent,
@@ -188,7 +193,7 @@ export async function startMeshd(config: MeshdConfig, { runtime, harnesses = def
     `meshd ${VERSION} · ${config.name}`,
     `  node         ${toNpub(me.pubkey)}`,
     `  fingerprint  ${fingerprint(me.pubkey)}  (the app shows the same code next to this node)`,
-    `  workspace    ${config.workspace}`,
+    config.bridge ? '  role         bridge: carries connections between your other nodes, and nothing else' : `  workspace    ${config.workspace}`,
     `  capabilities ${capabilities.join(', ')}`,
   ].join('\n'))
 

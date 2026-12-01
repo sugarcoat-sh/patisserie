@@ -80,7 +80,7 @@
           <DropdownMenuLabel>Run on</DropdownMenuLabel>
           <DropdownMenuRadioGroup :model-value="thread.serverId" @update:model-value="(v) => app.threads.setServer(thread.id, String(v))">
             <DropdownMenuRadioItem
-              v-for="option in app.servers.servers.value"
+              v-for="option in app.servers.workspaces.value"
               :key="option.id"
               :value="option.id"
               :disabled="option.state === 'offline'"
@@ -138,7 +138,7 @@
             <DropdownMenuLabel>Run on</DropdownMenuLabel>
             <DropdownMenuRadioGroup :model-value="thread.serverId" @update:model-value="(v) => app.threads.setServer(thread.id, String(v))">
               <DropdownMenuRadioItem
-                v-for="option in app.servers.servers.value"
+                v-for="option in app.servers.workspaces.value"
                 :key="option.id"
                 :value="option.id"
                 :disabled="option.state === 'offline'"

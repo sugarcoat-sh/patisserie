@@ -42,6 +42,28 @@ The orchestrator reaches Docker only through a socket proxy limited to the conta
 
 The desktop app runs it this way, and reads what it reports over the IPC channel (`process.send`).
 
+## A bridge
+
+`MESHD_BRIDGE=1` makes a node that only carries connections between your other servers and devices,
+for when they can't reach each other directly. It runs no threads and no harnesses, takes no
+credentials, and needs no Docker socket. What it carries stays encrypted end to end. Adopt it like any
+server; the app labels it Bridge and doesn't offer it for threads. It helps most somewhere easy to
+reach, such as a VPS:
+
+```yaml
+services:
+  bridge:
+    image: ghcr.io/sugarcoat-sh/patisserie-orchestrator:latest
+    restart: unless-stopped
+    environment:
+      MESHD_BRIDGE: "1"
+      MESHD_ACCOUNT: npub1…
+      MESHD_RELAYS: wss://relay.primal.net,wss://nostr.wine,wss://relay.damus.io
+      MESHD_NAME: bridge
+    volumes:
+      - ./data:/var/lib/meshd
+```
+
 ## Checks
 
 ```sh

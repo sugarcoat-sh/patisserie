@@ -123,7 +123,9 @@
             <span class="text-xs text-muted-foreground">
               {{ serverStates[server.state].label }}<template v-if="server.state === 'connected' && server.relayedVia">
                 <span title="This device can’t connect to it directly, so another server passes the connection on. It can’t read it: it stays encrypted end to end"> via {{ server.relayedVia.map((relay) => relay.name).join(' → ') }}</span>
-              </template> · {{ threadCounts[server.id] ?? 0 }} thread{{ threadCounts[server.id] === 1 ? '' : 's' }}
+              </template> · <template v-if="server.bridge">
+                <span title="It runs no threads: it carries connections between your other servers and devices, which stay encrypted end to end">Bridge</span>
+              </template><template v-else>{{ threadCounts[server.id] ?? 0 }} thread{{ threadCounts[server.id] === 1 ? '' : 's' }}</template>
             </span>
           </span>
           <label v-if="server.capabilities.includes('spawn')" class="flex items-center gap-1.5 text-xs text-muted-foreground" title="Run each new thread in its own container">
@@ -150,7 +152,7 @@
             <span class="flex min-w-0 flex-1 flex-col">
               <span class="truncate text-sm font-medium">{{ advert.name }}</span>
               <span class="text-xs text-muted-foreground">
-                Code <span class="font-mono text-foreground">{{ advert.fingerprint }}</span> · check it matches the server’s logs
+                <template v-if="isBridge(advert.capabilities)">Bridge · </template>Code <span class="font-mono text-foreground">{{ advert.fingerprint }}</span> · check it matches the server’s logs
               </span>
             </span>
             <label v-if="advert.capabilities.includes('spawn')" class="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -260,7 +262,7 @@ import {
 import { cn } from '@/lib/utils'
 import { BUILD_ID } from '@/lib/app-update'
 import { useAppService } from '@/services/app'
-import type { ConnectionState } from '@/services/servers'
+import { isBridge, type ConnectionState } from '@/services/servers'
 
 import PageShell from '@/components/layout/PageShell.vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'

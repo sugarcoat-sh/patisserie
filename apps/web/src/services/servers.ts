@@ -14,6 +14,8 @@ export type Server = {
   /** The servers carrying the connection, first hop first, when this device can't reach it directly */
   relayedVia: { id: Pubkey; name: string }[] | null;
   capabilities: Capability[];
+  /** It runs no harnesses, so no threads: it only carries connections between the other nodes (MESHD_BRIDGE) */
+  bridge: boolean;
   /** What the node reports about itself once connected */
   info: PeerInfo | null;
 }
@@ -22,6 +24,9 @@ export type ServersDeps = {
   mesh: Mesh;
   connections: Connections;
 }
+
+/** A node with no harness can't run threads: it's a bridge */
+export const isBridge = (capabilities: Capability[]): boolean => !capabilities.some((capability) => capability.startsWith('harness:'));
 
 const RECONNECT_INTERVAL_MS = 15_000;
 const INFO_TIMEOUT_MS = 10_000;
@@ -40,9 +45,13 @@ export class Servers {
         state: this.connections.states.value[node.subject] ?? 'connecting',
         relayedVia: this.relayedVia(node.subject),
         capabilities: node.capabilities,
+        bridge: isBridge(node.capabilities),
         info: this.infos.value[node.subject] ?? null,
       })),
   );
+
+  /** The servers threads can run on: not bridges */
+  public workspaces: ComputedRef<Server[]> = computed(() => this.servers.value.filter((server) => !server.bridge));
 
   public byId: ComputedRef<Map<string, Server>> = computed(() =>
     new Map(this.servers.value.map((server) => [server.id, server])),

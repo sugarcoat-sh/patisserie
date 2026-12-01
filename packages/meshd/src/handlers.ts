@@ -25,13 +25,27 @@ export type HandlersDeps = {
   spawner?: Spawner
   /** The node that spawned this one, if any: it may push credentials too */
   parent?: Pubkey
+  /** A bridge only says who it is: it holds no credentials and runs nothing */
+  bridge?: boolean
 }
+
+/** What a bridge answers */
+const BRIDGE_ANSWERS = new Set<string>(['peer.hello', 'peer.info', 'mesh.refresh'])
 
 /**
  * The RPC surface. Anyone in the mesh may ask who we are, our children may ask for links, and our
  * parent may pass on credentials; everything else is for admins
  */
-export function createHandlers({ hello, info, mesh, threads, credentials, links, logins, spawner, parent }: HandlersDeps): Handlers<Api, Caller> {
+export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
+  const handlers = allHandlers(deps)
+  if (!deps.bridge) return handlers
+  const refuse = () => {
+    throw RpcError.forbidden('This is a bridge: it only carries connections between your other nodes')
+  }
+  return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
+}
+
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, spawner, parent }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner

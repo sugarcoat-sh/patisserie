@@ -58,9 +58,9 @@ export class Vault {
     // Read again whenever what's on the relays, or who counts as an admin, changes
     watch([this.events, this.mesh.view], () => this.read());
 
-    // A server missing any of the vault's credentials gets them as soon as it's connected
-    watch(() => this.servers.servers.value.map((server) => `${server.id}:${server.state}:${server.info?.credentials.join()}`).join(), () => {
-      for (const server of this.servers.servers.value) if (this.lacksCredentials(server)) void this.push(server.id);
+    // A server missing any of the vault's credentials gets them as soon as it's connected. Not a bridge: it runs nothing
+    watch(() => this.servers.workspaces.value.map((server) => `${server.id}:${server.state}:${server.info?.credentials.join()}`).join(), () => {
+      for (const server of this.servers.workspaces.value) if (this.lacksCredentials(server)) void this.push(server.id);
     });
   }
 
@@ -70,7 +70,7 @@ export class Vault {
     if (!this.key.value) await this.newKey(keys);
     await this.publish(sealWithKey(VAULT_TAG, { env } satisfies VaultContents, keys.device, keys.account, this.key.value!, this.stamp(keys.device.pubkey, VAULT_TAG)));
     this.env.value = env;
-    await Promise.all(this.servers.servers.value.filter((server) => server.state === 'connected').map((server) => this.push(server.id)));
+    await Promise.all(this.servers.workspaces.value.filter((server) => server.state === 'connected').map((server) => this.push(server.id)));
   }
 
   /** Connected servers that can sign this harness in */

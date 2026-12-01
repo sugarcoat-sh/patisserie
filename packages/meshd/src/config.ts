@@ -25,6 +25,11 @@ export type MeshdConfig = {
   harnessDir: string
   /** The harnesses this node offers (MESHD_HARNESSES); all of them when not set */
   harnesses?: HarnessId[]
+  /**
+   * A bridge (MESHD_BRIDGE=1) only carries connections between the other nodes: no threads, no
+   * harnesses, no SSH, no containers. One somewhere easy to reach links up the ones that aren't
+   */
+  bridge?: boolean
 
   /* Set by a spawner for the containers it creates; absent for nodes that wait to be adopted */
   parent?: Pubkey
@@ -65,6 +70,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     ssh: env.MESHD_SSH ? env.MESHD_SSH === '1' : inContainer && existsSync('/usr/sbin/sshd'),
     harnessDir: env.MESHD_HARNESS_DIR ?? join(stateDir, 'harnesses'),
     harnesses: env.MESHD_HARNESSES ? harnessList(env.MESHD_HARNESSES) : undefined,
+    bridge: env.MESHD_BRIDGE === '1',
     parent: env.MESHD_PARENT ? parsePubkey(env.MESHD_PARENT) : undefined,
     nodeKey: env.MESHD_NODE_KEY,
     meshKeys: env.MESHD_MESH_KEY ? list(env.MESHD_MESH_KEY) : undefined,
