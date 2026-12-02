@@ -1,6 +1,7 @@
 import type { Envelope, Item, ThreadMeta, TurnStatus, UserInput } from '@patisserie/core'
 
-import type { Message, MessagePart, ToolState } from '@/services/messages'
+import type { Message, MessagePart, ToolKind, ToolState } from '@/services/messages'
+import type { Usage } from '@patisserie/core'
 import type { ThreadStatus } from '@/services/threads'
 
 /*
@@ -25,7 +26,7 @@ export type TurnTiming = {
   waitedMs: number
   /** While an approval is open: since when the agent has been waiting */
   waitingSince?: number
-  ended?: { status: TurnStatus; at: number; error?: string }
+  ended?: { status: TurnStatus; at: number; error?: string; usage?: Usage }
 }
 
 export function turnTimings(events: Envelope[]): Map<string, TurnTiming> {
@@ -54,7 +55,7 @@ export function turnTimings(events: Envelope[]): Map<string, TurnTiming> {
         const turn = turns.get(event.turnId)
         if (!turn) break
         settle(turn, event.ts, false)
-        turn.ended = { status: event.status, at: event.ts, error: event.error }
+        turn.ended = { status: event.status, at: event.ts, error: event.error, usage: event.usage }
         break
       }
     }
@@ -84,8 +85,8 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
   const messages: Message[] = []
   /** Each turn's last message, where its footer goes */
   const lastOfTurn = new Map<string, Message>()
-  const reply = (id: string, at: number): Message => {
-    const message: Message = { id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'assistant', parts: [], createdAt: at }
+  const reply = (id: string, at: number, turnId: string): Message => {
+    const message: Message = { id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'assistant', parts: [], createdAt: at, turnId, turnDone: Boolean(turns.get(turnId)?.ended) }
     messages.push(message)
     return message
   }
@@ -97,7 +98,7 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
       messages.push({ id: item.id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'user', parts: current.content.map(inputPart), createdAt: at })
     } else {
       const last = messages.at(-1)
-      const message = last?.role === 'assistant' ? last : reply(item.id, at)
+      const message = last?.role === 'assistant' && last.turnId === turnId ? last : reply(item.id, at, turnId)
       // An approval can't still be waiting once its turn is over
       message.parts.push(itemPart(current, ended ? undefined : approvals.get(item.id), completedAt === undefined ? undefined : completedAt - at))
     }
@@ -111,10 +112,10 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
     // Nothing from the agent (it failed before replying, say): an empty reply carries the footer
     if (!last || last.role === 'user') {
       const after = last ? messages.indexOf(last) + 1 : messages.length
-      last = { id: `${turnId}:end`, threadId, parentId: last?.id ?? null, role: 'assistant', parts: [], createdAt: ended.at }
+      last = { id: `${turnId}:end`, threadId, parentId: last?.id ?? null, role: 'assistant', parts: [], createdAt: ended.at, turnId, turnDone: true }
       messages.splice(after, 0, last)
     }
-    last.turn = { status: ended.status, durationMs: workedMs(timing), error: ended.error }
+    last.turn = { status: ended.status, durationMs: workedMs(timing), error: ended.error, ...(ended.usage ? { usage: ended.usage } : {}) }
   }
   return messages
 }
@@ -136,27 +137,49 @@ function inputPart(input: UserInput): MessagePart {
 
 /** `durationMs`: how long the item took, once it's done */
 function itemPart(item: Item, approvalId: string | undefined, durationMs: number | undefined): MessagePart {
-  const tool = (name: string, input: Record<string, unknown>, output?: unknown): MessagePart => ({
+  const tool = (kind: ToolKind, name: string, input: Record<string, unknown>, output?: unknown, extra: Partial<Extract<MessagePart, { type: 'tool' }>> = {}): MessagePart => ({
     type: 'tool',
+    id: item.id,
+    kind,
     name,
     input,
-    output: output === undefined ? undefined : typeof output === 'string' ? output : JSON.stringify(output, null, 2),
+    output: output === undefined || output === null ? undefined : typeof output === 'string' ? output : JSON.stringify(output, null, 2),
     state: toolState(item, approvalId),
     approvalId,
+    durationMs,
+    ...extra,
   })
+  /** What the harness itself was given, when it says (Claude's edits carry the old and new text) */
+  const rawInput = asRecord((item.raw as { input?: unknown } | undefined)?.input ?? {})
 
   switch (item.kind) {
     case 'assistant_message': return { type: 'text', text: item.text }
     case 'reasoning': return { type: 'reasoning', text: item.text ?? item.summary ?? '', durationMs }
     case 'notice': return { type: 'text', text: item.text }
     case 'user_message': return { type: 'text', text: '' }
-    case 'command': return tool('Bash', { command: item.command }, item.output)
-    case 'file_change': return tool('Edit', { file: item.changes.map((change) => change.path).join(', ') })
-    case 'tool_call': return tool(item.server ? `${item.server}/${item.name}` : item.name, asRecord(item.input), item.output)
-    case 'web_search': return tool('WebSearch', { query: item.query }, item.results)
-    case 'plan': return tool('Plan', { steps: item.steps.map((step) => `${step.status === 'done' ? '✓' : '·'} ${step.text}`).join('\n') })
-    case 'subagent': return tool('Task', { description: item.description })
+    case 'command': return tool('command', 'Bash', { command: item.command, ...(item.cwd ? { cwd: item.cwd } : {}) }, item.output, item.exitCode === undefined ? {} : { exitCode: item.exitCode })
+    case 'file_change': return tool('edit', 'Edit', { ...rawInput, file: item.changes.map((change) => change.path).join(', ') }, undefined, { changes: item.changes })
+    case 'tool_call': {
+      const name = item.server ? `${item.server}/${item.name}` : item.name
+      return tool(item.server ? 'tool' : toolKindOf(item.name), name, asRecord(item.input), item.output)
+    }
+    case 'web_search': return tool('web', 'WebSearch', { query: item.query }, item.results)
+    case 'plan': return tool('plan', 'Plan', { steps: item.steps.map((step) => `${step.status === 'done' ? '✓' : '·'} ${step.text}`).join('\n') }, undefined, { steps: item.steps })
+    case 'subagent': return tool('subagent', 'Task', { description: item.description, ...rawInput })
   }
+}
+
+/** What a harness's tool does, from its name: Claude's Read, Grep, WebFetch; Codex's and pi's lowercase ones */
+export function toolKindOf(name: string): ToolKind {
+  const lower = name.toLowerCase()
+  if (/^(read|view|cat|open|notebookread|read_file)$/.test(lower)) return 'read'
+  if (/^(glob|grep|ls|find|search|list|list_dir|list_files|codebase_search|toolsearch)$/.test(lower)) return 'search'
+  if (/^(webfetch|fetch|web_fetch|websearch|web_search|browse)$/.test(lower)) return 'web'
+  if (/^(write|edit|multiedit|notebookedit|apply_patch|str_replace|create)$/.test(lower)) return 'edit'
+  if (/^(bash|shell|exec|exec_command|run)$/.test(lower)) return 'command'
+  if (/^(todowrite|update_plan|plan)$/.test(lower)) return 'plan'
+  if (/^(task|agent|spawn_agent)$/.test(lower)) return 'subagent'
+  return 'tool'
 }
 
 function toolState(item: Item, approvalId: string | undefined): ToolState {

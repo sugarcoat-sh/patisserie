@@ -45,6 +45,12 @@ export class Settings {
   public linkGraphLayout: Ref<Record<string, { x: number; y: number }>> = ref({});
   /** Developer mode: transcripts to copy or download. Turned on by tapping the logo 7 times */
   public devMode: Ref<boolean> = ref(false);
+  /** Under a finished turn: the files it changed, with lines added and removed */
+  public showTurnChanges: Ref<boolean> = ref(true);
+  /** Fold a finished turn's steps (thinking, tools) away behind one line, leaving its reply */
+  public collapseFinishedWork: Ref<boolean> = ref(true);
+  /** The Settings tab last open */
+  public settingsTab: Ref<string> = ref('general');
 
   public constructor(deps: SettingsDeps) {
     this.storage = deps.storage;
@@ -92,6 +98,10 @@ export class Settings {
     watch(this.devMode, async (value) => {
       await this.storage.set('devMode', value);
     });
+
+    watch(this.showTurnChanges, (value) => void this.storage.set('showTurnChanges', value));
+    watch(this.collapseFinishedWork, (value) => void this.storage.set('collapseFinishedWork', value));
+    watch(this.settingsTab, (value) => void this.storage.set('settingsTab', value));
   }
 
   static async from(deps: SettingsDeps): Promise<Settings> {
@@ -115,6 +125,9 @@ export class Settings {
     const archiveHeight = await this.storage.get('archiveHeight');
     const devMode = await this.storage.get('devMode');
     const linkGraphLayout = await this.storage.get('linkGraphLayout');
+    const showTurnChanges = await this.storage.get('showTurnChanges');
+    const collapseFinishedWork = await this.storage.get('collapseFinishedWork');
+    const settingsTab = await this.storage.get('settingsTab');
 
     // Set the settings (storage returns null on first run, so fall back to defaults)
     this.theme.value = theme ?? 'system';
@@ -126,6 +139,9 @@ export class Settings {
     this.threadsArchiveOpen.value = threadsArchiveOpen ?? false;
     this.archiveHeightMode.value = archiveHeightMode === 'custom' ? 'custom' : 'auto';
     this.devMode.value = devMode === true;
+    this.showTurnChanges.value = showTurnChanges !== false;
+    this.collapseFinishedWork.value = collapseFinishedWork !== false;
+    this.settingsTab.value = typeof settingsTab === 'string' ? settingsTab : 'general';
     this.linkGraphLayout.value = linkGraphLayout && typeof linkGraphLayout === 'object' ? linkGraphLayout : {};
     this.archiveHeight.value = typeof archiveHeight === 'number' ? Math.min(Math.max(archiveHeight, 0), 0.5) : 0.35;
 

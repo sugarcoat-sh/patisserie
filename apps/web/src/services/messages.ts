@@ -1,6 +1,6 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { ref, watch, type Ref } from "vue";
-import { eventsChannel, type Channel, type Envelope, type Item, type NewThread, type StreamMessage, type TurnStatus, type UserInput } from "@patisserie/core";
+import { eventsChannel, type Channel, type Envelope, type FileChange, type Item, type NewThread, type StreamMessage, type TurnStatus, type Usage, type UserInput } from "@patisserie/core";
 
 import { projectMessages, turnTimings, type PendingApprovals } from "@/lib/thread-projection";
 import type { ComposerOptions } from "./composer";
@@ -10,10 +10,33 @@ import { isDraft, routeOf, type Thread, type Threads } from "./threads";
 
 export type ToolState = 'running' | 'awaiting-approval' | 'done' | 'error' | 'denied';
 
+/** What a tool call did, for how it's shown and counted ("ran 3 commands, read 2 files") */
+export type ToolKind = 'command' | 'read' | 'edit' | 'search' | 'web' | 'plan' | 'subagent' | 'tool';
+
+export type ToolPart = {
+  type: 'tool';
+  /** The item it came from */
+  id?: string;
+  kind?: ToolKind;
+  name: string;
+  input: Record<string, unknown>;
+  output?: string;
+  state: ToolState;
+  approvalId?: string;
+  /** How long it took, once it's done */
+  durationMs?: number;
+  /** Commands: how they exited */
+  exitCode?: number;
+  /** Edits: the files, and diffs when the harness gave them */
+  changes?: FileChange[];
+  /** Plans: the steps */
+  steps?: { text: string; status: 'pending' | 'in_progress' | 'done' }[];
+};
+
 export type MessagePart =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string; durationMs?: number }
-  | { type: 'tool'; name: string; input: Record<string, unknown>; output?: string; state: ToolState; approvalId?: string }
+  | ToolPart
   | { type: 'media'; url: string; mimeType: string; alt?: string };
 
 /**
@@ -29,7 +52,10 @@ export type Message = {
   /** Epoch ms */
   createdAt: number;
   /** On the last message of a finished turn: how it ended, and how long the agent worked */
-  turn?: { status: TurnStatus; durationMs: number; error?: string };
+  turn?: { status: TurnStatus; durationMs: number; error?: string; usage?: Usage };
+  /** The agent's messages: the turn they belong to, and whether it has ended */
+  turnId?: string;
+  turnDone?: boolean;
   /** A message of the user's in the outbox: written while the server couldn't be reached, sent once it can */
   queued?: boolean;
 }
@@ -52,6 +78,23 @@ export type Unsent = {
    * `failed`: it never reached the node (see `failures` for why)
    */
   reason: 'stale' | 'turn_ended' | 'failed';
+}
+
+/** One finished turn and what it used (see `usageRecords`) */
+export type UsageRecord = {
+  threadId: string;
+  title: string;
+  serverId: string;
+  harness?: string;
+  model?: string;
+  /** Epoch ms it ended */
+  at: number;
+  /** Time spent working (not waiting on the user) */
+  durationMs: number;
+  status: TurnStatus;
+  usage?: Usage;
+  /** Tool calls and commands it ran */
+  tools: number;
 }
 
 /** A message on its way: shown straight away, until the node echoes it back as part of the thread */
@@ -447,6 +490,43 @@ export class Messages {
         this.threads.applyEvent(threadId, message);
     }
     this.revision.value++;
+  }
+
+  /**
+   * Every finished turn this device has seen, with what it used: for the Usage page. Worked out from
+   * the events each thread's stream left here, so it needs no node to be reachable (or woken)
+   */
+  public usageRecords(): UsageRecord[] {
+    void this.revision.value;
+    const records: UsageRecord[] = [];
+    for (const [threadId, stream] of this.streams) {
+      const thread = this.threads.get(threadId);
+      if (!thread) continue;
+      const timings = turnTimings(stream.events);
+      const tools = new Map<string, number>();
+      for (const event of stream.events) {
+        if (event.type === 'item.started' && event.item.kind !== 'user_message' && event.item.kind !== 'assistant_message' && event.item.kind !== 'reasoning' && event.item.kind !== 'notice') {
+          tools.set(event.turnId, (tools.get(event.turnId) ?? 0) + 1);
+        }
+      }
+      for (const event of stream.events) {
+        if (event.type !== 'turn.completed') continue;
+        const timing = timings.get(event.turnId);
+        records.push({
+          threadId,
+          title: thread.name,
+          serverId: thread.serverId,
+          harness: thread.meta?.harness,
+          model: thread.meta?.model,
+          at: event.ts,
+          durationMs: timing ? Math.max(0, event.ts - timing.startedAt - timing.waitedMs) : 0,
+          status: event.status,
+          usage: event.usage,
+          tools: tools.get(event.turnId) ?? 0,
+        });
+      }
+    }
+    return records.sort((a, b) => a.at - b.at);
   }
 
   /** Write a thread's events to the cache, a moment after they stop arriving */

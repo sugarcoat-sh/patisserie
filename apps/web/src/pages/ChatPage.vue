@@ -20,12 +20,11 @@
       <RiMenuLine size="18" />
     </Button>
 
-    <!-- Developer mode: the thread's transcript -->
-    <TranscriptMenu
-      v-if="thread && app.settings.devMode.value"
-      :thread-id="thread.id"
-      class="absolute top-[calc(0.75rem+env(safe-area-inset-top))] right-3 z-10"
-    />
+    <!-- Top right: the agents this thread started, and (developer mode) its transcript -->
+    <div v-if="thread" class="pointer-events-none absolute top-[calc(0.75rem+env(safe-area-inset-top))] right-3 z-10 flex items-start gap-2">
+      <SubagentDock :thread="thread" />
+      <TranscriptMenu v-if="app.settings.devMode.value" :thread-id="thread.id" class="pointer-events-auto" />
+    </div>
 
     <!-- Conversation -->
     <Transition
@@ -76,6 +75,17 @@
 
         <!-- Messages -->
         <ol v-else class="mx-auto flex max-w-3xl flex-col gap-8 px-4 pt-[calc(4.5rem+env(safe-area-inset-top))] pb-8 md:px-8 md:pt-10">
+          <!-- Started by another thread's agent: the way back to it -->
+          <li v-if="parent" class="-mb-4">
+            <button
+              type="button"
+              class="flex max-w-full items-center gap-1.5 rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              @click="parent.thread && app.threads.select(parent.thread.id)"
+            >
+              <RiCornerLeftUpLine size="13" class="shrink-0" />
+              <span class="truncate">Started by {{ parent.thread ? `“${parent.thread.name}”` : 'another thread' }}{{ parent.notify ? ' · reports back to it' : '' }}</span>
+            </button>
+          </li>
           <li
             v-for="message in messages"
             :key="message.id"
@@ -108,21 +118,8 @@
               </span>
             </template>
 
-            <!-- Agent: full column width, a component per part -->
-            <template v-else>
-              <template v-for="(part, index) in message.parts" :key="index">
-                <TextMessagePart v-if="part.type === 'text'" :text="part.text" />
-                <ReasoningMessagePart v-else-if="part.type === 'reasoning'" :text="part.text" :duration-ms="part.durationMs" />
-                <ToolMessagePart
-                  v-else-if="part.type === 'tool'"
-                  :part="part"
-                  @approve="app.messages.approveTool(message.id, index)"
-                  @deny="app.messages.denyTool(message.id, index)"
-                />
-                <MediaMessagePart v-else-if="part.type === 'media'" :part="part" class="self-start" />
-              </template>
-              <TurnFooter v-if="message.turn" :turn="message.turn" />
-            </template>
+            <!-- Agent: full column width; steps grouped, and folded once the turn is done -->
+            <AssistantMessage v-else :message="message" :thread="thread" />
           </li>
           <!-- Where the agent is with the latest message: one line that moves through the stages -->
           <li v-if="progress">
@@ -155,7 +152,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { OriginGesture, forward, gesture, originView, useOrigin } from '@native-vue-router/core'
-import { RiArrowDownSLine, RiChat3Line, RiFolder3Line, RiMenuLine, RiSparkling2Fill, RiTimeLine } from '@remixicon/vue'
+import { RiArrowDownSLine, RiChat3Line, RiCornerLeftUpLine, RiFolder3Line, RiMenuLine, RiSparkling2Fill, RiTimeLine } from '@remixicon/vue'
 import { folderName } from '@/lib/thread-grouping'
 
 import { useAppService } from '@/services/app'
@@ -163,14 +160,14 @@ import TranscriptMenu from '@/components/chat/TranscriptMenu.vue'
 import { isDraft } from '@/services/threads'
 import { threadDrawerOpen } from '@/motions'
 import { pageActiveKey } from '@/lib/page'
+import { threadIdKey } from '@/lib/chat-context'
 
 import { Button } from '@/components/ui/button'
 import MessageComposer from '@/components/chat/MessageComposer.vue'
 import TextMessagePart from '@/components/chat/message-parts/TextMessagePart.vue'
-import ReasoningMessagePart from '@/components/chat/message-parts/ReasoningMessagePart.vue'
-import ToolMessagePart from '@/components/chat/message-parts/ToolMessagePart.vue'
 import MediaMessagePart from '@/components/chat/message-parts/MediaMessagePart.vue'
-import TurnFooter from '@/components/chat/TurnFooter.vue'
+import AssistantMessage from '@/components/chat/AssistantMessage.vue'
+import SubagentDock from '@/components/chat/SubagentDock.vue'
 import TurnProgress from '@/components/chat/TurnProgress.vue'
 import ThreadDrawerView from '@/pages/ThreadDrawerView.vue'
 
@@ -185,6 +182,13 @@ const pageActive = computed(() =>
 provide(pageActiveKey, pageActive)
 
 const thread = computed(() => app.threads.activeThread.value)
+// File links deep in the conversation open on this thread's node
+provide(threadIdKey, computed(() => thread.value?.id ?? null))
+/** The thread whose agent started this one, if one did */
+const parent = computed(() => {
+  const link = thread.value?.meta?.parent
+  return link ? { thread: app.threads.get(link.threadId), notify: link.notify } : null
+})
 const messages = computed(() => thread.value ? app.messages.activePath(thread.value.id) : [])
 const server = computed(() => thread.value ? app.servers.get(thread.value.serverId) : undefined)
 const failure = computed(() => thread.value ? app.messages.failures.value[thread.value.id] : undefined)

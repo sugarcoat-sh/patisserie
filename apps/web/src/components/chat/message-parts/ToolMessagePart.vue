@@ -1,48 +1,45 @@
 <!--
- A tool call the agent made, as a compact card:
-  - Header: tool icon, name, what it ran on (command / file / ...), status
-  - Expands to show the full input and output
-  - Failures open by default; so does a call awaiting approval, which also shows Approve / Deny
+ One tool call, as one quiet line: what it did and to what ("Ran npm test", "Edited …/src/a.ts"),
+ how long it took, and how it ended. Expands to what matters for its kind:
+  - Commands: the output, as a terminal shows it
+  - Edits: the diff
+  - Reads: what was read
+  - Plans: the steps
+  - Anything else: its input and output
+ A call waiting for approval is highlighted and open, with Approve / Deny; a failed one opens too.
 -->
 <template>
   <div
     :class="cn(
-      'overflow-hidden rounded-xl border bg-card transition-colors',
-      part.state === 'awaiting-approval' && 'border-status-attention/50 bg-status-attention/5',
-      part.state === 'error' && 'border-destructive/30',
+      'rounded-lg transition-colors',
+      part.state === 'awaiting-approval' && 'border border-status-attention/50 bg-status-attention/5',
     )"
   >
-    <!-- Header -->
     <button
       type="button"
-      class="flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-accent/50"
+      class="group/tool flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-left text-sm transition-colors hover:bg-accent/50"
       :aria-expanded="open"
       @click="open = !open"
     >
-      <span class="grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
-        <component :is="toolIcon" size="15" />
+      <component :is="icon" size="15" :class="cn('shrink-0', part.state === 'error' ? 'text-destructive' : 'text-muted-foreground')" />
+      <span class="flex min-w-0 flex-1 items-baseline gap-1.5">
+        <span :class="cn('shrink-0 text-muted-foreground', running && 'text-shimmer')">{{ line.verb }}</span>
+        <span v-if="line.target" :class="cn('truncate', line.mono && 'font-mono text-[13px]')" :title="line.path ?? line.target">{{ line.target }}</span>
       </span>
-      <span class="flex min-w-0 flex-1 items-baseline gap-2">
-        <span class="shrink-0 font-mono text-xs font-medium">{{ part.name }}</span>
-        <span v-if="summary" class="truncate font-mono text-xs text-muted-foreground">{{ summary }}</span>
-      </span>
-
-      <!-- Status -->
-      <span :class="cn('flex shrink-0 items-center gap-1.5 text-xs font-medium', status.class)">
+      <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <span v-if="part.exitCode !== undefined && part.exitCode !== 0" class="font-mono text-destructive">exit {{ part.exitCode }}</span>
+        <span v-if="duration" class="hidden tabular-nums sm:inline">{{ duration }}</span>
         <span
           v-if="part.state === 'running'"
           class="size-3 rounded-full border-2 border-status-running/25 border-t-status-running motion-safe:animate-spin"
         />
-        <component :is="status.icon" v-else size="14" />
-        <span class="hidden sm:inline">{{ status.label }}</span>
+        <RiShieldLine v-else-if="part.state === 'awaiting-approval'" size="14" class="text-status-attention" />
+        <RiCloseCircleLine v-else-if="part.state === 'error'" size="14" class="text-destructive" />
+        <RiForbidLine v-else-if="part.state === 'denied'" size="14" />
       </span>
-      <RiArrowDownSLine
-        size="16"
-        :class="cn('shrink-0 text-muted-foreground/70 transition-transform duration-200', open && 'rotate-180')"
-      />
+      <RiArrowRightSLine size="15" :class="cn('shrink-0 text-muted-foreground/60 transition-transform duration-200', open && 'rotate-90')" />
     </button>
 
-    <!-- Details -->
     <div
       :class="cn(
         'grid transition-[grid-template-rows] duration-300 ease-smooth motion-reduce:transition-none',
@@ -51,20 +48,56 @@
       :inert="!open"
     >
       <div class="min-h-0 overflow-hidden">
-        <div class="flex flex-col gap-3 border-t px-3 pt-2.5 pb-3">
-          <section>
-            <h4 class="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Input</h4>
-            <pre class="max-h-60 overflow-auto rounded-lg bg-muted/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap">{{ input }}</pre>
-          </section>
-          <section v-if="part.output">
-            <h4 class="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Output</h4>
-            <pre
-              :class="cn(
-                'max-h-60 overflow-auto rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap',
-                part.state === 'error' ? 'bg-destructive/10 text-destructive' : 'bg-muted/60',
-              )"
-            >{{ part.output }}</pre>
-          </section>
+        <div v-if="open" class="flex flex-col gap-2 pt-1 pr-1 pb-2 pl-8">
+          <!-- Command -->
+          <template v-if="kind === 'command'">
+            <pre class="overflow-x-auto rounded-lg bg-muted/60 px-3 py-2 font-mono text-xs whitespace-pre-wrap"><span class="text-muted-foreground select-none">$ </span>{{ part.input.command }}</pre>
+            <TerminalOutput v-if="part.output" :text="part.output" :error="part.state === 'error'" />
+            <p v-else-if="!running" class="text-xs text-muted-foreground">No output</p>
+          </template>
+
+          <!-- Edit -->
+          <template v-else-if="kind === 'edit'">
+            <template v-for="change in changes" :key="change.path">
+              <button type="button" class="self-start font-mono text-xs text-brand hover:underline" @click="openFile(change.path)">{{ change.path }}</button>
+              <DiffView v-if="change.diff" :diff="change.diff" />
+              <DiffView v-else-if="before !== undefined || after !== undefined" :before="before" :after="after" />
+            </template>
+            <pre v-if="part.output" class="max-h-40 overflow-auto rounded-lg bg-muted/60 px-3 py-2 font-mono text-xs whitespace-pre-wrap">{{ part.output }}</pre>
+          </template>
+
+          <!-- Read -->
+          <template v-else-if="kind === 'read' && line.path">
+            <button type="button" class="self-start font-mono text-xs text-brand hover:underline" @click="openFile(line.path)">{{ line.path }}</button>
+            <pre v-if="part.output" class="max-h-60 overflow-auto rounded-lg bg-muted/60 px-3 py-2 font-mono text-xs whitespace-pre-wrap">{{ part.output }}</pre>
+          </template>
+
+          <!-- Plan -->
+          <ul v-else-if="kind === 'plan' && part.steps" class="flex flex-col gap-1 text-sm">
+            <li v-for="(step, index) in part.steps" :key="index" class="flex items-start gap-2">
+              <RiCheckboxCircleFill v-if="step.status === 'done'" size="15" class="mt-0.5 shrink-0 text-status-done" />
+              <RiLoader4Line v-else-if="step.status === 'in_progress'" size="15" class="mt-0.5 shrink-0 text-status-running motion-safe:animate-spin" />
+              <RiCheckboxBlankCircleLine v-else size="15" class="mt-0.5 shrink-0 text-muted-foreground" />
+              <span :class="step.status === 'done' && 'text-muted-foreground line-through'">{{ step.text }}</span>
+            </li>
+          </ul>
+
+          <!-- Anything else -->
+          <template v-else>
+            <section v-if="input">
+              <h4 class="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Input</h4>
+              <pre class="max-h-60 overflow-auto rounded-lg bg-muted/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap">{{ input }}</pre>
+            </section>
+            <section v-if="part.output">
+              <h4 class="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Output</h4>
+              <pre
+                :class="cn(
+                  'max-h-60 overflow-auto rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap',
+                  part.state === 'error' ? 'bg-destructive/10 text-destructive' : 'bg-muted/60',
+                )"
+              >{{ part.output }}</pre>
+            </section>
+          </template>
         </div>
       </div>
     </div>
@@ -90,28 +123,39 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
-  RiArrowDownSLine,
+  RiArrowRightSLine,
+  RiCheckboxBlankCircleLine,
+  RiCheckboxCircleFill,
   RiCheckLine,
-  RiCheckboxCircleLine,
   RiCloseCircleLine,
-  RiDatabase2Line,
   RiFileEditLine,
+  RiFileTextLine,
   RiForbidLine,
-  RiPlugLine,
+  RiGlobalLine,
+  RiListCheck3,
+  RiLoader4Line,
+  RiNodeTree,
+  RiSearchLine,
   RiShieldLine,
   RiTerminalBoxLine,
   RiToolsLine,
 } from '@remixicon/vue'
 
+import { useThreadId } from '@/lib/chat-context'
+import { formatDuration } from '@/lib/format'
+import { describeTool, kindOf } from '@/lib/tool-summary'
 import { cn } from '@/lib/utils'
-import type { MessagePart, ToolState } from '@/services/messages'
+import { useAppService } from '@/services/app'
+import type { ToolKind, ToolPart } from '@/services/messages'
 
 import { Button } from '@/components/ui/button'
+import DiffView from '@/components/chat/DiffView.vue'
+import TerminalOutput from '@/components/chat/TerminalOutput.vue'
 
 const props = defineProps<{
-  part: Extract<MessagePart, { type: 'tool' }>
+  part: ToolPart
 }>()
 
 const emit = defineEmits<{
@@ -119,39 +163,48 @@ const emit = defineEmits<{
   deny: []
 }>()
 
-// Open by default when the user needs to see it
+const app = useAppService()
+const threadId = useThreadId()
+
+const kind = computed(() => kindOf(props.part))
+const line = computed(() => describeTool(props.part))
+const running = computed(() => props.part.state === 'running')
+
+// Open when the user needs to see it; a failure closes again once dealt with
 const open = ref(props.part.state === 'awaiting-approval' || props.part.state === 'error')
-
-// TODO: Icons per tool once the harness reports its tool list
-const toolIcon = computed(() => {
-  const name = props.part.name
-  if (name.includes('migration') || name.includes('sql')) return RiDatabase2Line
-  if (name.includes('file') || name.includes('edit')) return RiFileEditLine
-  if (name.includes('connect')) return RiPlugLine
-  if (name.startsWith('run_')) return RiTerminalBoxLine
-  return RiToolsLine
+watch(() => props.part.state, (state) => {
+  if (state === 'awaiting-approval' || state === 'error') open.value = true
 })
 
-/** The one input that best says what this call did: a command, a path, ... */
-const summary = computed(() => {
-  const input = props.part.input
-  const value = input.command ?? input.file ?? input.path ?? input.server ?? Object.values(input)[0]
-  return typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value)
-})
+const icons: Record<ToolKind, unknown> = {
+  command: RiTerminalBoxLine,
+  read: RiFileTextLine,
+  edit: RiFileEditLine,
+  search: RiSearchLine,
+  web: RiGlobalLine,
+  plan: RiListCheck3,
+  subagent: RiNodeTree,
+  tool: RiToolsLine,
+}
+const icon = computed(() => icons[kind.value])
+
+const duration = computed(() => (props.part.durationMs !== undefined && props.part.durationMs >= 1000 ? formatDuration(props.part.durationMs) : ''))
+
+const changes = computed(() => props.part.changes ?? [{ path: line.value.path ?? '', op: 'modify' as const }])
+const str = (value: unknown) => (typeof value === 'string' ? value : undefined)
+/** Claude's edits carry the text they replaced; a write, what it wrote */
+const before = computed(() => str(props.part.input.old_string))
+const after = computed(() => str(props.part.input.new_string) ?? str(props.part.input.content))
 
 const input = computed(() => {
   const entries = Object.entries(props.part.input)
-  // A single command reads best as a command line
+  if (!entries.length) return ''
+  // A single string reads best as itself
   if (entries.length === 1 && typeof entries[0]![1] === 'string') return entries[0]![1]
   return JSON.stringify(props.part.input, null, 2)
 })
 
-const statuses: Record<ToolState, { label: string, icon: unknown, class: string }> = {
-  'running': { label: 'Running', icon: null, class: 'text-status-running' },
-  'awaiting-approval': { label: 'Needs approval', icon: RiShieldLine, class: 'text-status-attention' },
-  'done': { label: 'Done', icon: RiCheckboxCircleLine, class: 'text-status-done' },
-  'error': { label: 'Failed', icon: RiCloseCircleLine, class: 'text-destructive' },
-  'denied': { label: 'Denied', icon: RiForbidLine, class: 'text-muted-foreground' },
+const openFile = (path: string) => {
+  if (threadId?.value && path) app.files.open(threadId.value, path)
 }
-const status = computed(() => statuses[props.part.state])
 </script>

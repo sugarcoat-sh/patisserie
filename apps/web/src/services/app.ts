@@ -14,6 +14,7 @@ import { Connections } from "./connections";
 import { Vault } from "./vault";
 import { Pairing } from "./pairing";
 import { Folders } from "./folders";
+import { Files } from "./files";
 import { Desktop } from "./desktop";
 import { Dev } from "./dev";
 import { Nostr } from "./nostr";
@@ -30,6 +31,7 @@ export type AppDeps = {
   pairing: Pairing;
   threads: Threads;
   folders: Folders;
+  files: Files;
   messages: Messages;
   composer: Composer;
   dictation: Dictation;
@@ -49,6 +51,8 @@ export class App {
   public pairing: Pairing;
   public threads: Threads;
   public folders: Folders;
+  /** Files on threads' nodes: the viewer, file links, what turns changed */
+  public files: Files;
   public messages: Messages;
   public composer: Composer;
   public dictation: Dictation;
@@ -69,6 +73,7 @@ export class App {
     this.pairing = deps.pairing;
     this.threads = deps.threads;
     this.folders = deps.folders;
+    this.files = deps.files;
     this.messages = deps.messages;
     this.composer = deps.composer;
     this.dictation = deps.dictation;
@@ -114,10 +119,11 @@ export class App {
     const dev = new Dev({ settings, threads, servers, messages });
 
     const desktop = new Desktop({ identity, mesh, settings });
+    const files = new Files({ storage: new StorageIndexedDB('changes'), threads, servers, connections, desktop });
 
     const nostr = new Nostr({ relays, identity, mesh });
 
-    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, messages, composer, dictation, navigation, dev, desktop, nostr });
+    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, files, messages, composer, dictation, navigation, dev, desktop, nostr });
   }
 }
 

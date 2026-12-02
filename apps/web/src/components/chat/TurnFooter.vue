@@ -1,7 +1,7 @@
 <!-- Under a finished turn: how long the agent worked, and why it stopped if it didn't finish -->
 <template>
   <div class="flex flex-col gap-1 text-sm">
-    <span class="text-muted-foreground">{{ label }}</span>
+    <span v-if="!hideDuration" class="text-muted-foreground">{{ label }}</span>
     <span v-if="turn.status === 'failed' && turn.error" class="whitespace-pre-wrap text-destructive">{{ turn.error }}</span>
   </div>
 </template>
@@ -14,6 +14,8 @@ import type { Message } from '@/services/messages'
 
 const props = defineProps<{
   turn: NonNullable<Message['turn']>
+  /** Said elsewhere (the folded steps' line): only why it stopped */
+  hideDuration?: boolean
 }>()
 
 const label = computed(() => {

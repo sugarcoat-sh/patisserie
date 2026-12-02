@@ -118,6 +118,11 @@
   --sidebar-accent-foreground: oklch(0.22 0.008 60);
   --sidebar-border: oklch(0.905 0.008 75);
   --sidebar-ring: oklch(0.62 0.12 275);
+  /* Terminal colours for command output (src/lib/terminal.ts): the 16 standard ones, readable on muted */
+  --ansi-0: oklch(0.3 0.01 60); --ansi-1: oklch(0.55 0.19 25); --ansi-2: oklch(0.52 0.14 150); --ansi-3: oklch(0.58 0.13 80);
+  --ansi-4: oklch(0.5 0.15 260); --ansi-5: oklch(0.52 0.17 320); --ansi-6: oklch(0.55 0.1 200); --ansi-7: oklch(0.6 0.01 70);
+  --ansi-8: oklch(0.5 0.01 70); --ansi-9: oklch(0.6 0.2 25); --ansi-10: oklch(0.58 0.15 150); --ansi-11: oklch(0.65 0.14 85);
+  --ansi-12: oklch(0.56 0.16 260); --ansi-13: oklch(0.58 0.18 320); --ansi-14: oklch(0.6 0.11 200); --ansi-15: oklch(0.25 0.01 60);
 }
 
 .dark {
@@ -164,6 +169,10 @@
   --sidebar-accent-foreground: oklch(0.95 0.005 75);
   --sidebar-border: oklch(1 0 0 / 9%);
   --sidebar-ring: oklch(0.7 0.12 275);
+  --ansi-0: oklch(0.45 0.01 60); --ansi-1: oklch(0.7 0.17 25); --ansi-2: oklch(0.75 0.15 150); --ansi-3: oklch(0.8 0.13 85);
+  --ansi-4: oklch(0.72 0.12 260); --ansi-5: oklch(0.74 0.14 320); --ansi-6: oklch(0.78 0.1 200); --ansi-7: oklch(0.85 0.01 70);
+  --ansi-8: oklch(0.6 0.01 70); --ansi-9: oklch(0.76 0.17 25); --ansi-10: oklch(0.82 0.15 150); --ansi-11: oklch(0.86 0.13 85);
+  --ansi-12: oklch(0.78 0.12 260); --ansi-13: oklch(0.8 0.14 320); --ansi-14: oklch(0.84 0.1 200); --ansi-15: oklch(0.96 0.005 75);
 }
 
 @layer base {
@@ -222,6 +231,13 @@
   .markdown li::marker { @apply text-muted-foreground; }
   .markdown a {
     @apply text-brand underline decoration-brand/30 underline-offset-2 transition-colors hover:decoration-brand;
+  }
+  /* File paths the agent mentioned (src/lib/markdown.ts): open in the viewer, right-click for more */
+  .markdown a.file-link {
+    @apply cursor-pointer no-underline decoration-dotted hover:underline;
+  }
+  .markdown a.file-link > code {
+    @apply text-brand;
   }
   .markdown strong { @apply font-semibold; }
   .markdown blockquote {

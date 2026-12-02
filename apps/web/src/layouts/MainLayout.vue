@@ -37,6 +37,7 @@
 
     <!-- Where a new thread works; opened from "New thread" and from a draft's folder -->
     <FolderPicker />
+    <FileViewer />
   </div>
 </template>
 
@@ -48,6 +49,7 @@ import { useAppService } from '@/services/app'
 
 import ThreadDrawer from '@/components/layout/ThreadDrawer.vue'
 import FolderPicker from '@/components/chat/FolderPicker.vue'
+import FileViewer from '@/components/chat/FileViewer.vue'
 
 // Destructured refs stay reactive and are auto-unwrapped in the template
 const app = useAppService()

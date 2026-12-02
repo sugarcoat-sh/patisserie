@@ -1,0 +1,33 @@
+<!-- A message's parts in runs (see segment in src/lib/tool-summary.ts): each run of tool calls as one group -->
+<template>
+  <template v-for="entry in segments" :key="entry.type === 'part' ? `p${entry.index}` : `t${entry.steps[0]!.index}`">
+    <ToolGroup
+      v-if="entry.type === 'tools'"
+      :steps="entry.steps"
+      :tools="entry.tools"
+      @approve="(index) => emit('approve', index)"
+      @deny="(index) => emit('deny', index)"
+    />
+    <TextMessagePart v-else-if="entry.part.type === 'text'" :text="entry.part.text" />
+    <ReasoningMessagePart v-else-if="entry.part.type === 'reasoning'" :text="entry.part.text" :duration-ms="entry.part.durationMs" />
+    <MediaMessagePart v-else-if="entry.part.type === 'media'" :part="entry.part" class="self-start" />
+  </template>
+</template>
+
+<script setup lang="ts">
+import type { Segment } from '@/lib/tool-summary'
+
+import ToolGroup from '@/components/chat/ToolGroup.vue'
+import TextMessagePart from '@/components/chat/message-parts/TextMessagePart.vue'
+import ReasoningMessagePart from '@/components/chat/message-parts/ReasoningMessagePart.vue'
+import MediaMessagePart from '@/components/chat/message-parts/MediaMessagePart.vue'
+
+defineProps<{
+  segments: Segment[]
+}>()
+
+const emit = defineEmits<{
+  approve: [index: number]
+  deny: [index: number]
+}>()
+</script>

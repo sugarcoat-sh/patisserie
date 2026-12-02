@@ -53,6 +53,9 @@ export type DesktopApi = {
   logs(id: string): Promise<string>;
   chooseFolder(start?: string): Promise<string | null>;
   showInFolder(path: string): Promise<void>;
+  /** API 3 on */
+  revealPath?(path: string): Promise<void>;
+  openPath?(path: string): Promise<void>;
   checkForUpdates(): Promise<void>;
   installUpdate(): Promise<void>;
 };
@@ -174,6 +177,24 @@ export class Desktop {
 
   public showInFolder(path: string): Promise<void> {
     return this.require().showInFolder(path);
+  }
+
+  /** Whether this app can show files in the file manager (API 3 on) */
+  public get canRevealFiles(): boolean {
+    return this.available && (this.state.value?.api ?? 0) >= 3 && Boolean(window.patisserieDesktop?.revealPath);
+  }
+
+  /** Show a file on this computer in the file manager */
+  public revealPath(path: string): Promise<void> {
+    const api = this.require();
+    if (!api.revealPath) return api.showInFolder(path.replace(/\/[^/]*$/, '') || '/');
+    return api.revealPath(path);
+  }
+
+  /** Open a file on this computer in its own app */
+  public openPath(path: string): Promise<void> {
+    const api = this.require();
+    return api.openPath ? api.openPath(path) : api.showInFolder(path);
   }
 
   /** The app's updates and the environment's */
