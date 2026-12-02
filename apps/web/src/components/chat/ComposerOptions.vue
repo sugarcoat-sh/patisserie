@@ -1,5 +1,7 @@
 <!--
  Per-thread options for the next message: model (+ reasoning effort), approval mode, server.
+ The server ("Run on") is only picked for a draft; once the first message is sent the thread lives
+ there, so the chip just says where it runs.
   - Wide composer: a chip per option
   - Narrow composer (container query): one chip showing model · server, holding everything
  Reasoning effort lives on the model chip rather than in its own menu:
@@ -68,16 +70,28 @@
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <DropdownMenu v-model:open="serverMenu">
+      <!-- Where it runs: chosen before the first message, fixed after it (its files and history live there) -->
+      <span
+        v-if="!draft"
+        :class="cn(chipClass, 'cursor-default hover:bg-transparent hover:text-muted-foreground')"
+        :title="`Runs on ${server?.name ?? 'its server'}. A thread stays on the server it started on; start a new thread to use another.`"
+      >
+        <RiServerLine size="14" />
+        <span class="truncate">{{ server?.name ?? 'Its server' }}</span>
+      </span>
+      <DropdownMenu v-else v-model:open="serverMenu">
         <DropdownMenuTrigger as-child>
-          <button type="button" :class="chipClass" title="Server">
+          <button type="button" :class="chipClass" title="Where this thread will run">
             <RiServerLine size="14" />
             <span class="truncate">{{ server?.name ?? 'No server' }}</span>
             <RiArrowDownSLine size="14" class="shrink-0 opacity-60" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuLabel>Run on</DropdownMenuLabel>
+        <DropdownMenuContent class="w-72">
+          <DropdownMenuLabel class="flex flex-col gap-0.5">
+            <span>Run on</span>
+            <span class="text-xs font-normal text-muted-foreground">Where the agent works. It can’t move once you send the first message.</span>
+          </DropdownMenuLabel>
           <DropdownMenuRadioGroup :model-value="thread.serverId" @update:model-value="(v) => app.threads.setServer(thread.id, String(v))">
             <DropdownMenuRadioItem
               v-for="option in app.servers.workspaces.value"
@@ -85,7 +99,7 @@
               :value="option.id"
               :disabled="option.state === 'offline'"
             >
-              {{ option.name }}
+              <span class="truncate">{{ option.name }}</span>
               <span v-if="option.state !== 'connected'" class="ml-auto text-xs text-muted-foreground">{{ option.state }}</span>
             </DropdownMenuRadioItem>
           </DropdownMenuRadioGroup>
@@ -135,18 +149,27 @@
             </DropdownMenuRadioGroup>
 
             <DropdownMenuSeparator />
-            <DropdownMenuLabel>Run on</DropdownMenuLabel>
-            <DropdownMenuRadioGroup :model-value="thread.serverId" @update:model-value="(v) => app.threads.setServer(thread.id, String(v))">
-              <DropdownMenuRadioItem
-                v-for="option in app.servers.workspaces.value"
-                :key="option.id"
-                :value="option.id"
-                :disabled="option.state === 'offline'"
-              >
-                {{ option.name }}
-                <span v-if="option.state !== 'connected'" class="ml-auto text-xs text-muted-foreground">{{ option.state }}</span>
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
+            <template v-if="draft">
+              <DropdownMenuLabel class="flex flex-col gap-0.5">
+                <span>Run on</span>
+                <span class="text-xs font-normal text-muted-foreground">Fixed once you send the first message.</span>
+              </DropdownMenuLabel>
+              <DropdownMenuRadioGroup :model-value="thread.serverId" @update:model-value="(v) => app.threads.setServer(thread.id, String(v))">
+                <DropdownMenuRadioItem
+                  v-for="option in app.servers.workspaces.value"
+                  :key="option.id"
+                  :value="option.id"
+                  :disabled="option.state === 'offline'"
+                >
+                  <span class="truncate">{{ option.name }}</span>
+                  <span v-if="option.state !== 'connected'" class="ml-auto text-xs text-muted-foreground">{{ option.state }}</span>
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </template>
+            <DropdownMenuLabel v-else class="flex flex-col gap-0.5">
+              <span>Runs on {{ server?.name ?? 'its server' }}</span>
+              <span class="text-xs font-normal text-muted-foreground">A thread stays where it started; start a new thread to use another server.</span>
+            </DropdownMenuLabel>
           </DropdownMenuContent>
         </DropdownMenu>
       </ReasoningHold>
@@ -171,7 +194,7 @@ import { cn } from '@/lib/utils'
 import { pageActiveKey } from '@/lib/page'
 import { useAppService } from '@/services/app'
 import { HARNESS_NAMES, type ApprovalMode, type ComposerOptions, type Model } from '@/services/composer'
-import type { Thread } from '@/services/threads'
+import { isDraft, type Thread } from '@/services/threads'
 
 import {
   DropdownMenu,
@@ -194,6 +217,8 @@ const app = useAppService()
 
 const state = computed(() => app.composer.for(props.thread.id))
 const server = computed(() => app.servers.get(props.thread.serverId))
+/** Only a draft can change server: a thread's files and history are where it started */
+const draft = computed(() => isDraft(props.thread))
 const model = computed(() => app.composer.model(props.thread.id))
 const modelGroups = computed(() => {
   const groups = new Map<Model['harness'], Model[]>()

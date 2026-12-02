@@ -1,6 +1,6 @@
 <!--
  Folder picker: where a new thread works (or where a draft moves to).
-  - Server choice at the top when there's more than one
+  - Server choice at the top when there's more than one: a searchable list, so many servers stay manageable
   - A path input that completes like a shell: what's after the last "/" filters the folders listed
   - ↑/↓ to move, Enter or Tab to go into the highlighted folder, Enter on a finished path to start there,
   - Recent folders on that server as one-tap shortcuts
@@ -20,20 +20,8 @@
             <DialogDescription class="text-sm text-muted-foreground">Pick the folder the agent works in.</DialogDescription>
           </div>
 
-          <SegmentedControl
-            v-if="serverOptions.length > 1 && serverOptions.length <= 3"
-            v-model="serverId"
-            :options="serverOptions"
-            label="Server"
-          />
-          <select
-            v-else-if="serverOptions.length > 3"
-            v-model="serverId"
-            aria-label="Server"
-            class="h-9 rounded-lg border bg-background px-3 text-sm"
-          >
-            <option v-for="option in serverOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
+          <!-- Where it runs: a list to search, however many servers there are -->
+          <ServerSelect v-if="serverOptions.length > 1" v-model="serverId" label="Run on" />
 
           <div class="relative">
             <RiFolder3Line size="16" class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground" />
@@ -164,7 +152,7 @@ import { useAppService } from '@/services/app'
 import type { Listing } from '@/services/folders'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import SegmentedControl from '@/components/ui/segmented/SegmentedControl.vue'
+import ServerSelect from '@/components/chat/ServerSelect.vue'
 
 const app = useAppService()
 const folders = app.folders
