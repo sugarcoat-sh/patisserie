@@ -103,3 +103,10 @@ test('a record that lapses tells relays when they may delete it; one already lap
   expect(expiration(2_000)).toEqual(['expiration', '2000'])
   expect(expiration(500)).toBeUndefined()
 })
+
+test('a refusal in a relay’s own words, with no prefix, still counts as refusing', () => {
+  const pool = new RelayPool([])
+  pool.watch.failed('wss://a.example', 'Policy violated and pubkey is not in our web of trust.')
+  pool.watch.failed('wss://b.example', 'couldn’t connect')
+  expect(pool.watch.status(['wss://a.example', 'wss://b.example']).map(({ state }) => state)).toEqual(['blocking', 'unreachable'])
+})

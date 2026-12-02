@@ -34,8 +34,11 @@ export type RelayActivity = {
 
 /** How much of the log is kept */
 const LOG_SIZE = 500
-/** A refusal, as opposed to a failure to get through */
-const REFUSAL = /^(blocked|restricted|rate-limited|banned|auth-required|pow|forbidden)\b/i
+/**
+ * A refusal, as opposed to a failure to get through: NIP-01's prefixes, and the words relays use
+ * without one ("Policy violated and pubkey is not in our web of trust", "sign up to write"…)
+ */
+const REFUSAL = /^(blocked|restricted|rate-limited|banned|auth-required|pow|forbidden)\b|polic|web of trust|not allowed|whitelist|allowlist|sign up|pay|subscri|spam/i
 /** Our own doing, not the relay's */
 const OURS = /closed by (caller|us)|closed automatically on eose/i
 
