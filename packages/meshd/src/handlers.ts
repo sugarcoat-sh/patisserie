@@ -69,6 +69,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
     'thread.delegate': (request, caller) => delegation.start(request, caller.pubkey, caller.admin),
     'thread.read': ({ threadId }, caller) => delegation.read(threadId, caller.pubkey, caller.admin),
     'thread.childDone': (params, caller) => delegation.childDone(params, caller.pubkey),
+    'thread.boot': (_, caller) => spawn().bootThread(caller.pubkey),
     'creds.push': async ({ env }, caller) => {
       if (!caller.admin && caller.pubkey !== parent) throw RpcError.forbidden()
       await credentials.replace(env)
@@ -105,7 +106,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
   }
 }
 
-type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'thread.delegate' | 'thread.read' | 'thread.childDone'>
+type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'thread.delegate' | 'thread.read' | 'thread.childDone' | 'thread.boot'>
 
 function adminOnly(handlers: AdminHandlers): AdminHandlers {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, (params: unknown, caller: Caller) => {

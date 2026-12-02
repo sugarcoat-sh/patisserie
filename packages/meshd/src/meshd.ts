@@ -23,7 +23,7 @@ import { Links } from './links'
 import { Neighbors } from './neighbors'
 import { Logins } from './logins'
 import { serveLocal } from './local'
-import { nodeCommand, which } from './platform'
+import { nodeCommand, sleep, which } from './platform'
 import { Spawner, type ContainerRuntime } from './spawn'
 import { SshBridge } from './ssh'
 import { Checkpoints } from './threads/checkpoints'
@@ -220,8 +220,27 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   // A spawned child reports its threads to its parent, which passes them on to whoever's watching
   const stopReporting = config.parent ? reportToParent({ me: me.pubkey, parent: config.parent, peers, threads }) : () => {}
 
-  // A spawned child starts its first thread straight away, whether or not anyone is watching
+  // A spawned child starts its first thread straight away, whether or not anyone is watching. One too
+  // big to come in its environment, it asks its parent for, until it has it
+  let stopped = false
   if (config.bootThread && !threads.has(config.bootThread.threadId)) threads.create(config.bootThread, config.parent ?? me.pubkey)
+  const bootId = config.bootThreadFromParent
+  if (bootId && config.parent && !threads.has(bootId)) {
+    const parent = config.parent
+    void (async () => {
+      for (let attempt = 0; !stopped && !threads.has(bootId); attempt++) {
+        try {
+          const client = await rpc(parent)
+          const thread = await client.call('thread.boot', {}).finally(() => client.close())
+          if (!stopped && !threads.has(bootId)) threads.create(thread, parent)
+          return
+        } catch (error) {
+          if (attempt % 10 === 0) console.warn(`Couldn’t get this thread’s first message from the server yet: ${error instanceof Error ? error.message : error}`)
+          await sleep(Math.min(1_000 * 2 ** attempt, 10_000))
+        }
+      }
+    })()
+  }
 
   console.log([
     `meshd ${VERSION} · ${config.name}`,
@@ -235,6 +254,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     pubkey: me.pubkey,
     get adopted() { return adopted },
     stop: () => {
+      stopped = true
       clearInterval(advertising)
       updater?.stop()
       neighbors?.stop()

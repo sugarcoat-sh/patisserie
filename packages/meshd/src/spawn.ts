@@ -1,3 +1,6 @@
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
 import {
   generateKeypair, matchesScope, now, RpcError, toHex,
   type Api, type HarnessId, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type ThreadMeta,
@@ -6,6 +9,9 @@ import {
 import type { MeshdConfig } from './config'
 import type { Credentials } from './credentials'
 import { generateSshKey } from './identity'
+
+/** A first thread bigger than this goes to the child by RPC instead of in its environment (Linux: 128 KiB a variable) */
+export const BOOT_ENV_LIMIT = 64 * 1024
 
 /** What a container runtime needs to start a thread's container */
 export type ChildSpec = {
@@ -105,7 +111,7 @@ export class Spawner {
       const record = view.nodes.get(child.node)
       if (!record) {
         console.log(`Removing the container of thread ${child.threadId}: its node is no longer in the mesh`)
-        await runtime.stop(child.node).catch((error: Error) => console.warn(`Couldn’t remove it: ${error.message}`))
+        await runtime.stop(child.node).then(() => this.removed(child.node)).catch((error: Error) => console.warn(`Couldn’t remove it: ${error.message}`))
         continue
       }
       if (record.parent === me.pubkey && record.expires !== undefined && record.expires - now() < RENEW_BEFORE_SECONDS) {
@@ -187,11 +193,45 @@ export class Spawner {
         MESHD_PARENT: me.pubkey,
         MESHD_NODE_KEY: toHex(child.secret),
         MESHD_MESH_KEY: mesh.meshKeys.map(toHex).join(','),
-        MESHD_BOOT_THREAD: JSON.stringify({ ...request, cwd: runtime.workspaceFor?.(request.cwd) ?? '/workspace' }),
+        ...await this.boot(child.pubkey, { ...request, cwd: runtime.workspaceFor?.(request.cwd) ?? '/workspace' }),
         ...(sshKey ? { MESHD_SSH: '1', MESHD_SSH_KEY: sshKey.privateKey } : { MESHD_SSH: '0' }),
       },
     })
     return { node: child.pubkey, threadId: request.threadId, state: 'starting' }
+  }
+
+  /**
+   * The child's first thread, in its environment: unless it's too big for one (Linux takes no
+   * variable over 128 KiB, and a pasted image is more), when it's kept here for the child to ask for
+   */
+  private async boot(child: Pubkey, thread: NewThread): Promise<Record<string, string>> {
+    const json = JSON.stringify(thread)
+    if (Buffer.byteLength(json) <= BOOT_ENV_LIMIT) return { MESHD_BOOT_THREAD: json }
+    await mkdir(this.bootDir, { recursive: true, mode: 0o700 })
+    await writeFile(this.bootFile(child), json, { mode: 0o600 })
+    return { MESHD_BOOT_THREAD_FROM_PARENT: thread.threadId }
+  }
+
+  /** `thread.boot`: a child of ours asking for its first thread */
+  public async bootThread(child: Pubkey): Promise<NewThread> {
+    try {
+      return JSON.parse(await readFile(this.bootFile(child), 'utf8')) as NewThread
+    } catch {
+      throw RpcError.notFound('No first thread is waiting for this node')
+    }
+  }
+
+  private get bootDir(): string {
+    return join(this.deps.config.stateDir, 'boot')
+  }
+
+  private bootFile(child: Pubkey): string {
+    return join(this.bootDir, `${child}.json`)
+  }
+
+  /** A child gone: its first thread, if it was kept, goes too */
+  private async removed(node: Pubkey): Promise<void> {
+    await rm(this.bootFile(node), { force: true })
   }
 
   public list(): Promise<SpawnedChild[]> {
@@ -219,6 +259,7 @@ export class Spawner {
   /** Stop a child's container and revoke it, so it drops out of every peer's mesh */
   public async stop(node: Pubkey): Promise<void> {
     await this.deps.runtime.stop(node)
+    await this.removed(node)
     // Needed only as long as its record lasts
     const expires = this.deps.mesh.view.nodes.get(node)?.expires
     await this.deps.mesh.publish({ type: 'revocation', subject: node, at: now(), ...(expires ? { expires } : {}) })

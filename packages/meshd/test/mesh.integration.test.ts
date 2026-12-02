@@ -75,11 +75,14 @@ const nodeEnv = async (name: string, extra: Record<string, string> = {}) => {
 /** Runs each "container" as another meshd in this process */
 const children: SpawnedChild[] = []
 const childRunDirs: string[] = []
+const childEnvs: Record<string, string>[] = []
 const inProcessRuntime: ContainerRuntime = {
   run: async (child) => {
+    childEnvs.push(child.env)
     const config = await nodeEnv('child', child.env)
     childRunDirs.push(config.runDir)
-    stops.push((await startMeshd({ ...config, bootThread: { ...config.bootThread!, cwd: config.workspace } }, { harnesses: [echoHarness] })).stop)
+    const bootThread = config.bootThread && { ...config.bootThread, cwd: config.workspace }
+    stops.push((await startMeshd({ ...config, bootThread }, { harnesses: [echoHarness] })).stop)
     children.push({ node: child.node, threadId: child.threadId, state: 'running' })
   },
   stop: async () => {},
@@ -213,6 +216,20 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
 
   // The child's thread reached the list through the parent, without asking
   await waitFor(() => listed.get(childThread)?.node === child.node && listed.get(childThread)!.meta.activity === 'idle')
+
+  // A first message too big for a container's environment (a pasted image, say: Linux takes no
+  // variable over 128 KiB) comes from the parent instead
+  const bigThread = crypto.randomUUID()
+  const big = 'x'.repeat(200 * 1024)
+  const bigChild = await rpc.call('spawn.thread', { threadId: bigThread, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: big }] })
+  await waitFor(() => admin.view.nodes.get(bigChild.node)?.parent === advert.pubkey)
+  const bigEvents = follow(() => peers.open(bigChild.node, eventsChannel(bigThread), advert.pubkey))
+  const bigReply = await waitFor(() => bigEvents.find((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message'), 30_000)
+  expect(bigReply.type === 'item.completed' && bigReply.item.kind === 'assistant_message' && bigReply.item.text).toBe(`echo: ${big}`)
+  expect(childEnvs.at(-1)).toMatchObject({ MESHD_BOOT_THREAD_FROM_PARENT: bigThread })
+  expect(childEnvs.at(-1)).not.toHaveProperty('MESHD_BOOT_THREAD')
+  // Only that child gets it
+  await expect(rpc.call('thread.boot', {})).rejects.toThrow(/No first thread/)
 
   // The child's agent starts a thread of its own (`meshd spawn-thread`): its spawner starts it in another
   // container, the child's thread records it, and once it has replied, the reply comes back as a turn

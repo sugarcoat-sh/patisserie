@@ -143,6 +143,11 @@ export type Api = {
   'thread.read': (params: { threadId: string }) => { meta: ThreadMeta; result: string }
   /** From a thread started by one of ours, to the node of the thread that started it: a turn there ended */
   'thread.childDone': (params: { threadId: string; child: string; status: TurnStatus; result: string }) => void
+  /**
+   * A child's first thread, when it was too big to start the child with (a pasted image, a long
+   * paste): only that child may ask, and only its parent answers
+   */
+  'thread.boot': (params: Record<string, never>) => NewThread
 
   'turn.send': (params: { threadId: string; turnId: string; input: UserInput[]; basedOn: number; mode: 'steer' | 'queue' }) => SendResult
   'turn.interrupt': (params: { threadId: string }) => void

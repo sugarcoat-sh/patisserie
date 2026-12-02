@@ -46,6 +46,8 @@ export type MeshdConfig = {
   meshKeys?: string[]
   sshKey?: string
   bootThread?: NewThread
+  /** The first thread's id, when it was too big to come in the environment: the parent has it */
+  bootThreadFromParent?: string
 }
 
 const inContainer = existsSync('/.dockerenv') || existsSync('/run/.containerenv')
@@ -85,6 +87,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     meshKeys: env.MESHD_MESH_KEY ? list(env.MESHD_MESH_KEY) : undefined,
     sshKey: env.MESHD_SSH_KEY,
     bootThread: env.MESHD_BOOT_THREAD ? JSON.parse(env.MESHD_BOOT_THREAD) : undefined,
+    bootThreadFromParent: env.MESHD_BOOT_THREAD_FROM_PARENT,
   }
 }
 
