@@ -14,6 +14,10 @@ const RETRY_MOST_MS = 30 * 60_000
 /** The record lasts this long, and is renewed well before */
 const RECORD_SECONDS = 3 * 60 * 60
 const RENEW_SECONDS = 60 * 60
+/** Changes wait at least this long after the last record, so a connection coming and going isn't a record each time */
+const CHANGE_GAP_SECONDS = 10 * 60
+/** After failing to publish, wait this long before trying again */
+const RETRY_SECONDS = 5 * 60
 
 export type NeighborsDeps = {
   me: Pubkey
@@ -27,6 +31,8 @@ export class Neighbors {
   /** Nodes we couldn't reach, and when to try again */
   private readonly backoff = new Map<Pubkey, { delay: number; next: number }>()
   private published = { nodes: '', at: 0 }
+  /** Not before this (seconds), after a failure */
+  private retryAt = 0
   private timer: ReturnType<typeof setInterval> | null = null
 
   public constructor(deps: NeighborsDeps) {
@@ -72,16 +78,20 @@ export class Neighbors {
     }
   }
 
-  /** Publish who we're connected to when that changes, and renew it before it expires */
+  /** Publish who we're connected to when that changes (not too often), and renew it before it expires */
   private async publish(): Promise<void> {
     const nodes = this.current()
     const key = nodes.join()
-    if (key === this.published.nodes && now() - this.published.at < RENEW_SECONDS) return
+    const age = now() - this.published.at
+    const due = key === this.published.nodes ? age >= RENEW_SECONDS : age >= CHANGE_GAP_SECONDS
+    if (!due || now() < this.retryAt) return
+    const previous = this.published
     this.published = { nodes: key, at: now() }
     try {
       await this.deps.mesh.publish({ type: 'neighbors', subject: this.deps.me, nodes, expires: now() + RECORD_SECONDS })
     } catch (error) {
-      this.published = { nodes: '', at: 0 }
+      this.published = previous
+      this.retryAt = now() + RETRY_SECONDS
       this.deps.log(`Couldn’t publish this node’s connections: ${(error as Error).message}`)
     }
   }

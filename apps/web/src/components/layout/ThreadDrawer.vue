@@ -183,10 +183,14 @@
         type="button"
         :class="cn(rowClass, navigation.current.value === 'settings' && currentClass)"
         :aria-current="navigation.current.value === 'settings' ? 'page' : undefined"
-        :title="collapsed ? 'Settings' : undefined"
+        :title="app.nostr.blocking.value.length ? `A relay is refusing this device: see Settings` : collapsed ? 'Settings' : undefined"
         @click="emit('navigate', 'settings')"
       >
-        <span class="grid size-10 shrink-0 place-items-center"><RiSettings3Line size="18" /></span>
+        <span class="relative grid size-10 shrink-0 place-items-center">
+          <RiSettings3Line size="18" />
+          <!-- A relay refusing this device -->
+          <span v-if="app.nostr.blocking.value.length" class="absolute top-2 right-2 size-2 rounded-full bg-status-error" />
+        </span>
         <span :class="labelClass">Settings</span>
       </button>
       <button

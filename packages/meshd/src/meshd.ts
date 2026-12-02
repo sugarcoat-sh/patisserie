@@ -69,6 +69,12 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
 
   const me = await loadNodeKey(config)
   const relays = new RelayPool(config.relays)
+  // Say when a relay stops taking what we send, or can't be reached, and when it's back: once each
+  relays.watch.onstatus(({ url, state, reason }, previous) => {
+    if (state === 'blocking') console.warn(`Relay ${url} is refusing this node: ${reason}`)
+    else if (state === 'unreachable') console.warn(`Can’t reach relay ${url}: ${reason}`)
+    else if (state === 'ok' && previous && previous !== 'connecting') console.log(`Relay ${url} is taking this node’s messages again`)
+  })
   const mesh = new MeshSync({ relays, me, account: config.account, meshKeys: config.meshKeys?.map(fromHex) })
   const credentials = await Credentials.load(config.runDir)
 

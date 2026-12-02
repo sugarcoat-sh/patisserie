@@ -66,3 +66,40 @@ test('filling in sends a relay only what it lacks', async () => {
   expect(sent).toEqual([missing.id])
   pool.close()
 }, 20_000)
+
+test('a relay that refuses us shows as blocking, in its words; one that takes it, as ok', async () => {
+  const { WebSocketServer } = await import('ws')
+  const refusing = new WebSocketServer({ port: 0 })
+  refusing.on('connection', (socket) => socket.on('message', (raw) => {
+    const [type, event] = JSON.parse(String(raw))
+    if (type === 'EVENT') socket.send(JSON.stringify(['OK', event.id, false, 'banned: too many rate-limit violations']))
+  }))
+  await new Promise((resolve) => refusing.once('listening', resolve))
+  const refusingUrl = `ws://localhost:${(refusing.address() as { port: number }).port}`
+
+  const pool = new RelayPool([refusingUrl, url(first)])
+  await pool.publish(sealRecord(record, admin, account.pubkey, [randomKey()]))
+  await expect.poll(() => pool.status().map(({ state, reason }) => ({ state, reason }))).toEqual([
+    { state: 'blocking', reason: 'banned: too many rate-limit violations' },
+    { state: 'ok', reason: undefined },
+  ])
+  expect(pool.watch.log.filter((entry) => entry.direction === 'sent').map(({ outcome, what }) => ({ outcome, what }))).toEqual(expect.arrayContaining([
+    { outcome: 'blocked', what: `node:${node.pubkey}` },
+    { outcome: 'ok', what: `node:${node.pubkey}` },
+  ]))
+  pool.close()
+  refusing.close()
+}, 20_000)
+
+test('a relay that can’t be reached shows as unreachable', async () => {
+  const pool = new RelayPool(['ws://localhost:1'])
+  await pool.publish(sealRecord(record, admin, account.pubkey, [randomKey()])).catch(() => {})
+  expect(pool.status()[0]!.state).toBe('unreachable')
+  pool.close()
+}, 20_000)
+
+test('a record that lapses tells relays when they may delete it; one already lapsed doesn’t', () => {
+  const expiration = (expires: number) => sealRecord({ ...record, expires }, admin, account.pubkey, [randomKey()], 1_000).tags.find(([name]) => name === 'expiration')
+  expect(expiration(2_000)).toEqual(['expiration', '2000'])
+  expect(expiration(500)).toBeUndefined()
+})

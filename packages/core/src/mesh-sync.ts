@@ -13,6 +13,8 @@ export type MeshSyncDeps = {
 const REFOLD_DELAY_MS = 50
 /** Expiry is time-based, so the view is refolded now and then even when nothing new arrives */
 const REFOLD_INTERVAL_MS = 60_000
+/** Without the mesh key, how often to ask the relays again (the subscription should bring it, so this is a fallback) */
+const KEYLESS_REFRESH_MS = 5 * 60_000
 /**
  * Filling in relays. A record is written once any relay takes it, so a relay that was down or
  * refusing us then never gets it, and when the one that did goes away the record goes with it.
@@ -45,17 +47,18 @@ export class MeshSync {
   }
 
   public start(): void {
-    const interval = setInterval(() => {
-      this.refold()
-      // Without the mesh key we can't read anything yet, so keep asking rather than trust the subscription alone
+    const interval = setInterval(() => this.refold(), REFOLD_INTERVAL_MS)
+    // Without the mesh key we can't read anything yet, so ask now and then rather than trust the subscription alone
+    const keyless = setInterval(() => {
       if (this.meshKeys.length === 0) void this.refresh().catch(() => {})
-    }, REFOLD_INTERVAL_MS)
+    }, KEYLESS_REFRESH_MS)
     const [soonest, latest] = FILL_FIRST_MS
     const firstFill = setTimeout(() => void this.fillRelays(), soonest + Math.random() * (latest - soonest))
     const fill = setInterval(() => void this.fillRelays(), FILL_INTERVAL_MS)
     this.stopFns = [
       this.deps.relays.subscribe(this.filter, (event) => this.receive(event)),
       () => clearInterval(interval),
+      () => clearInterval(keyless),
       () => clearTimeout(firstFill),
       () => clearInterval(fill),
     ]

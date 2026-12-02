@@ -45,7 +45,8 @@ export type Delegation = {
   /** What to call it, e.g. "Firefox on macOS" for an admin device */
   name?: string
 }
-export type Revocation = { type: 'revocation'; subject: Pubkey; at: number }
+/** `expires`: only when what it revokes lapses then anyway (a thread's container), so relays may drop it after */
+export type Revocation = { type: 'revocation'; subject: Pubkey; at: number; expires?: number }
 export type Link = { type: 'link' | 'unlink'; from: Pubkey; to: Pubkey }
 export type MeshSettings = { type: 'settings'; relays: string[]; stun: string[] }
 /** A node asking to reach another over SSH. Signed by the node itself; an admin answers with a link or unlink */
@@ -91,11 +92,12 @@ export const keyId = (key: Uint8Array): string => bytesToHex(sha256(key)).slice(
  */
 
 /** Sign a payload under a d-tag, encrypted with a symmetric key. NIP-44 takes any 32-byte key, so it is used directly */
-export function sealWithKey(d: string, payload: unknown, signer: Keypair, account: Pubkey, key: Uint8Array, createdAt = now()): Event {
+export function sealWithKey(d: string, payload: unknown, signer: Keypair, account: Pubkey, key: Uint8Array, createdAt = now(), expires?: number): Event {
   return finalizeEvent({
     kind: KIND.record,
     created_at: createdAt,
-    tags: [['d', d], ['p', account], ['k', keyId(key)]],
+    // NIP-40: relays that honour it delete the record once it's no use to anyone
+    tags: [['d', d], ['p', account], ['k', keyId(key)], ...(expires ? [['expiration', String(expires)]] : [])],
     content: nip44.encrypt(JSON.stringify(payload), key),
   }, signer.secret)
 }
@@ -116,7 +118,9 @@ export function openWithKeys<T>(event: Event, keys: Uint8Array[]): Opened<T> | n
 
 /** Sign a record and encrypt it with the newest mesh key */
 export function sealRecord(record: MeshRecord, signer: Keypair, account: Pubkey, meshKeys: Uint8Array[], createdAt = now()): Event {
-  return sealWithKey(recordTag(record), record, signer, account, meshKeys[0]!, createdAt)
+  // Not one that has already expired: that's how a grant is withdrawn, and the relay has to keep it
+  const expires = 'expires' in record && record.expires && record.expires > createdAt ? record.expires : undefined
+  return sealWithKey(recordTag(record), record, signer, account, meshKeys[0]!, createdAt, expires)
 }
 
 /** Decrypt and verify a record event. Whether its signer had the authority is decided by foldMesh */

@@ -130,6 +130,8 @@ export class Spawner {
   /** Stop a child's container and revoke it, so it drops out of every peer's mesh */
   public async stop(node: Pubkey): Promise<void> {
     await this.deps.runtime.stop(node)
-    await this.deps.mesh.publish({ type: 'revocation', subject: node, at: now() })
+    // Needed only as long as its record lasts
+    const expires = this.deps.mesh.view.nodes.get(node)?.expires
+    await this.deps.mesh.publish({ type: 'revocation', subject: node, at: now(), ...(expires ? { expires } : {}) })
   }
 }

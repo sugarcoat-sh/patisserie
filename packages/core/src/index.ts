@@ -1,5 +1,6 @@
 export * from './keys'
 export * from './nostr'
+export * from './relay-status'
 export * from './mesh'
 export * from './mesh-sync'
 export * from './vault'

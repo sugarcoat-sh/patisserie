@@ -12,6 +12,17 @@
 -->
 <template>
   <PageShell title="Settings">
+    <!-- A relay refusing this device: said up front, as it can stop servers connecting -->
+    <div v-if="app.nostr.blocking.value.length" class="flex flex-col gap-1 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">
+      <p v-for="relay in app.nostr.blocking.value" :key="relay.url">
+        <span class="font-mono">{{ relay.url.replace(/^wss?:\/\//, '') }}</span> is refusing this device: {{ relay.reason }}
+      </p>
+      <p class="text-muted-foreground">
+        Your other relays carry on without it, but if none take what this device sends, it can’t reach your servers.
+        Change your relays under Account, below.
+      </p>
+    </div>
+
     <SettingsSection title="Appearance" :icon="RiPaletteLine">
       <div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -192,6 +203,8 @@
       </div>
     </SettingsSection>
 
+    <NostrSection v-if="app.settings.devMode.value" />
+
     <SettingsSection title="Account" :icon="RiUserLine">
       <div class="flex items-center gap-3 px-4 py-3">
         <span class="flex min-w-0 flex-1 flex-col">
@@ -217,6 +230,7 @@
           <span class="text-sm text-muted-foreground">Where this device finds and reaches your servers. Changes apply when the app reloads.</span>
         </span>
         <Input v-model="relaysText" class="font-mono text-sm" @change="saveRelays" />
+        <RelayStatusList class="pt-1" />
       </div>
       <div class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center">
         <span class="flex min-w-0 flex-1 flex-col">
@@ -268,6 +282,8 @@ import PageShell from '@/components/layout/PageShell.vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import CredentialsSection from '@/components/settings/CredentialsSection.vue'
 import LinksSection from '@/components/settings/LinksSection.vue'
+import NostrSection from '@/components/settings/NostrSection.vue'
+import RelayStatusList from '@/components/settings/RelayStatusList.vue'
 import ConnectionsSection from '@/components/settings/ConnectionsSection.vue'
 import ThisComputerSection from '@/components/settings/ThisComputerSection.vue'
 import DownloadSection from '@/components/settings/DownloadSection.vue'
