@@ -63,6 +63,14 @@ export type SpawnerDeps = {
 }
 
 /** A week: children re-registered by a long-lived spawner never need it, and dead ones fall out */
+/**
+ * The thread's folder is the host's, owned by the user there, while everything in the container runs
+ * as someone else (root): git refuses a repository it doesn't own ("dubious ownership"), so neither
+ * checkpoints nor the agent's own git would work. The container is the sandbox, and the folder is
+ * the one the thread was given: trust it. In the environment, not the image, so any image gets it
+ */
+const TRUST_THE_FOLDER = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '*' }
+
 const CHILD_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 /** A child's record is renewed once it has less than this left */
 const RENEW_BEFORE_SECONDS = 2 * 24 * 60 * 60
@@ -185,6 +193,7 @@ export class Spawner {
       image: request.image,
       env: {
         ...credentials.env,
+        ...TRUST_THE_FOLDER,
         MESHD_ACCOUNT: config.account,
         MESHD_RELAYS: config.relays.join(','),
         MESHD_STUN: config.stun.join(','),

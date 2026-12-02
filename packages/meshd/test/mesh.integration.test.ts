@@ -240,6 +240,8 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   expect(bigReply.type === 'item.completed' && bigReply.item.kind === 'assistant_message' && bigReply.item.text).toBe(`echo: ${big}`)
   expect(childEnvs.at(-1)).toMatchObject({ MESHD_BOOT_THREAD_FROM_PARENT: bigThread })
   expect(childEnvs.at(-1)).not.toHaveProperty('MESHD_BOOT_THREAD')
+  // Git works in the host's folder, though it isn't the container user's
+  expect(childEnvs.at(-1)).toMatchObject({ GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '*' })
   // Only that child gets it
   await expect(rpc.call('thread.boot', {})).rejects.toThrow(/No first thread/)
 
