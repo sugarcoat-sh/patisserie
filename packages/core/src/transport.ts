@@ -41,6 +41,59 @@ export class Mailbox<T> {
 }
 
 const HIGH_WATER_MARK = 1 << 20
+
+/*
+ * Messages bigger than a connection carries whole (WebRTC's limit is 256 KiB in browsers and
+ * node-datachannel, and less on some) go as chunks: binary messages that start with CHUNK_MAGIC, then a
+ * flags byte (text or bytes; the last chunk or not), then up to CHUNK_SIZE of the message. A channel
+ * that gets one collects them until the last, and hands on the whole message. Only messages that
+ * couldn't be sent otherwise are chunked, so peers from before chunking see nothing different. A
+ * binary message of its own that happened to start with these 8 bytes would be mistaken for a chunk:
+ * channels carry ciphertext and JSON, where that is as good as impossible
+ */
+const CHUNK_MAGIC = Uint8Array.of(0x8e, 0x1f, 0x6d, 0xc3, 0x52, 0xa9, 0x07, 0xbe)
+const CHUNK_TEXT = 1
+const CHUNK_LAST = 2
+const CHUNK_HEADER = CHUNK_MAGIC.length + 1
+const CHUNK_SIZE = 64 * 1024
+/** What a connection that doesn't say is assumed to carry whole */
+const DEFAULT_MAX_MESSAGE_SIZE = 64 * 1024
+/** What a connection that says it has no limit is taken to carry whole: what browsers and node-datachannel all do */
+const UNLIMITED_MESSAGE_SIZE = 256 * 1024
+/** A message put together from chunks bigger than this is refused, and its channel closed */
+const MAX_ASSEMBLED_SIZE = 64 * 1024 * 1024
+
+/** A message as chunks, each at most `size` with its header */
+export function chunksOf(bytes: Uint8Array, text: boolean, size: number): Uint8Array[] {
+  const room = size - CHUNK_HEADER
+  const chunks: Uint8Array[] = []
+  for (let at = 0; at < bytes.length; at += room) {
+    const payload = bytes.subarray(at, at + room)
+    const chunk = new Uint8Array(CHUNK_HEADER + payload.length)
+    chunk.set(CHUNK_MAGIC)
+    chunk[CHUNK_MAGIC.length] = (text ? CHUNK_TEXT : 0) | (at + room >= bytes.length ? CHUNK_LAST : 0)
+    chunk.set(payload, CHUNK_HEADER)
+    chunks.push(chunk)
+  }
+  return chunks
+}
+
+/** A chunk's part of its message, or null for a message that isn't a chunk */
+export function readChunk(data: Uint8Array): { payload: Uint8Array; text: boolean; last: boolean } | null {
+  if (data.length < CHUNK_HEADER || CHUNK_MAGIC.some((byte, index) => data[index] !== byte)) return null
+  const flags = data[CHUNK_MAGIC.length]!
+  return { payload: data.subarray(CHUNK_HEADER), text: (flags & CHUNK_TEXT) !== 0, last: (flags & CHUNK_LAST) !== 0 }
+}
+
+function concat(parts: Uint8Array[], size: number): Uint8Array {
+  const whole = new Uint8Array(size)
+  let at = 0
+  for (const part of parts) {
+    whole.set(part, at)
+    at += part.length
+  }
+  return whole
+}
 const OPEN_TIMEOUT_MS = 15_000
 /** A connection that drops (the network changed, the tab slept) and doesn't recover in this long is closed */
 const DISCONNECTED_GRACE_MS = 10_000
@@ -55,14 +108,41 @@ class DataChannel implements Channel {
   private readonly raw: RTCDataChannel
   private readonly inbox = new Mailbox<ChannelData>()
 
-  /** `connectionClosed`: the connection it runs on. Browsers don't fire the channel's own `close` when that goes */
-  public constructor(raw: RTCDataChannel, connectionClosed: Promise<void>) {
+  /** The biggest message the connection carries whole, as the two ends agreed */
+  private readonly maxMessageSize: () => number
+  /** Sends go one after another, so a message sent in chunks arrives in one piece and in order */
+  private sending: Promise<void> = Promise.resolve()
+  /** A message arriving in chunks, so far */
+  private assembling: { parts: Uint8Array[]; size: number } | null = null
+
+  /**
+   * `connectionClosed`: the connection it runs on. Browsers don't fire the channel's own `close` when that goes.
+   * `maxMessageSize`: the connection's limit on one message
+   */
+  public constructor(raw: RTCDataChannel, connectionClosed: Promise<void>, maxMessageSize: () => number = () => DEFAULT_MAX_MESSAGE_SIZE) {
     this.raw = raw
     this.label = raw.label
+    this.maxMessageSize = maxMessageSize
     this.closed = Promise.race([nextEvent(raw, 'close'), connectionClosed])
     raw.binaryType = 'arraybuffer'
     raw.bufferedAmountLowThreshold = HIGH_WATER_MARK / 2
-    raw.onmessage = ({ data }) => this.inbox.deliver(typeof data === 'string' ? data : new Uint8Array(data))
+    raw.onmessage = ({ data }) => this.receive(typeof data === 'string' ? data : new Uint8Array(data))
+  }
+
+  private receive(data: ChannelData): void {
+    const chunk = typeof data === 'string' ? null : readChunk(data)
+    if (!chunk) return this.inbox.deliver(data)
+    const assembling = (this.assembling ??= { parts: [], size: 0 })
+    assembling.parts.push(chunk.payload)
+    assembling.size += chunk.payload.length
+    if (assembling.size > MAX_ASSEMBLED_SIZE) {
+      this.assembling = null
+      return this.close()
+    }
+    if (!chunk.last) return
+    this.assembling = null
+    const whole = concat(assembling.parts, assembling.size)
+    this.inbox.deliver(chunk.text ? new TextDecoder().decode(whole) : whole)
   }
 
   public get onmessage() {
@@ -87,8 +167,27 @@ class DataChannel implements Channel {
     return this
   }
 
-  public async send(data: ChannelData): Promise<void> {
-    if (this.raw.bufferedAmount > HIGH_WATER_MARK) await nextEvent(this.raw, 'bufferedamountlow')
+  /**
+   * A message bigger than the connection carries whole goes in chunks (see `chunksOf`), which the other
+   * end puts back together. Anything smaller goes as it is, as it always has
+   */
+  public send(data: ChannelData): Promise<void> {
+    const sent = this.sending.then(() => this.sendNow(data))
+    this.sending = sent.catch(() => {})
+    return sent
+  }
+
+  private async sendNow(data: ChannelData): Promise<void> {
+    const limit = this.maxMessageSize()
+    const bytes = typeof data === 'string' ? (data.length * 3 > limit ? new TextEncoder().encode(data) : null) : data
+    if (!bytes || bytes.length <= limit) return this.sendRaw(data)
+    for (const chunk of chunksOf(bytes, typeof data === 'string', Math.min(limit, CHUNK_SIZE))) await this.sendRaw(chunk)
+  }
+
+  private async sendRaw(data: ChannelData): Promise<void> {
+    // Sends queue behind this one: one that waits on a channel that has closed must not wait forever
+    if (this.raw.bufferedAmount > HIGH_WATER_MARK) await Promise.race([nextEvent(this.raw, 'bufferedamountlow'), this.closed])
+    if (this.raw.readyState === 'closing' || this.raw.readyState === 'closed') throw new Error(`The channel ${this.label} is closed`)
     this.raw.send(data as string & Uint8Array<ArrayBuffer>)
   }
 
@@ -116,7 +215,7 @@ export class Peer {
     this.rtc = rtc
     this.closed = new Promise((resolve) => (this.markClosed = resolve))
     rtc.ondatachannel = ({ channel }) => {
-      if (channel.label !== BOOTSTRAP_CHANNEL) this.incoming.deliver(new DataChannel(channel, this.closed))
+      if (channel.label !== BOOTSTRAP_CHANNEL) this.incoming.deliver(new DataChannel(channel, this.closed, this.maxMessageSize))
     }
     let grace: ReturnType<typeof setTimeout> | undefined
     rtc.onconnectionstatechange = () => {
@@ -127,6 +226,14 @@ export class Peer {
     }
   }
 
+  /** The connection's limit on one message, once it's known */
+  private readonly maxMessageSize = () => {
+    const size = this.rtc.sctp?.maxMessageSize
+    if (!size) return DEFAULT_MAX_MESSAGE_SIZE
+    // "No limit" (Firefox can say so): as much as every peer takes
+    return Number.isFinite(size) ? size : UNLIMITED_MESSAGE_SIZE
+  }
+
   /** Channels the other side opens. Ones that arrive before a listener is set are held for it */
   public set onchannel(listener: ((channel: Channel) => void) | null) {
     this.incoming.listen(listener)
@@ -135,7 +242,7 @@ export class Peer {
   /** A channel that won't open means the connection is dead: close it, so the next try dials afresh */
   public async open(label: string): Promise<Channel> {
     try {
-      return await new DataChannel(this.rtc.createDataChannel(label), this.closed).opened()
+      return await new DataChannel(this.rtc.createDataChannel(label), this.closed, this.maxMessageSize).opened()
     } catch (error) {
       this.close()
       throw error

@@ -88,6 +88,11 @@ export function serveRpc<A extends Methods, Caller>(channel: Channel, handlers: 
       const code = error instanceof RpcError ? error.code : INTERNAL_ERROR
       response = { jsonrpc: '2.0', id, error: { code, message: error instanceof Error ? error.message : String(error) } }
     }
-    await channel.send(JSON.stringify(response))
+    // A reply that can't be sent (the channel closed, say) is a failed call, not a crashed server: say so if we still can
+    await channel.send(JSON.stringify(response)).catch((error: unknown) => {
+      if ('error' in response) return
+      const message = `Couldn’t send the reply: ${error instanceof Error ? error.message : String(error)}`
+      return channel.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: INTERNAL_ERROR, message } })).catch(() => {})
+    })
   }
 }

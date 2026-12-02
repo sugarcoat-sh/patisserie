@@ -86,6 +86,11 @@ const exit = (code: number) => {
 }
 process.on('SIGINT', () => exit(0))
 process.on('SIGTERM', () => exit(0))
+// A node serves many peers and threads: one thing going wrong (a send on a channel that just closed,
+// say) is logged, not a reason to stop them all, and restart into the same thing again
+process.on('unhandledRejection', (reason) => {
+  console.warn('Unhandled:', reason instanceof Error ? reason.stack ?? reason.message : reason)
+})
 
 // A child started as a plain process: its parent holds stdin open, so when the parent goes, so does it
 if (process.env.MESHD_EXIT_WITH_STDIN === '1') {
