@@ -1,9 +1,12 @@
 import { createRequire } from 'node:module'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 
-import type { Envelope, ThreadEvent, ThreadMeta } from '@patisserie/core'
+import type { DeletedThread, Envelope, ThreadEvent, ThreadMeta } from '@patisserie/core'
 
-/** Durable thread state: every durable event, numbered per thread, plus each thread's current meta */
+/**
+ * Durable thread state: every durable event, numbered per thread, plus each thread's current meta.
+ * Of a deleted thread, only that it was deleted, and when
+ */
 export class EventLog {
   private readonly db: DatabaseSync
   private readonly statements = new Map<string, StatementSync>()
@@ -26,6 +29,10 @@ export class EventLog {
         type TEXT NOT NULL,
         body TEXT NOT NULL,
         PRIMARY KEY (thread_id, seq)
+      );
+      CREATE TABLE IF NOT EXISTS deleted_threads (
+        id TEXT PRIMARY KEY,
+        deleted_at INTEGER NOT NULL
       );
     `)
   }
@@ -60,6 +67,17 @@ export class EventLog {
   public saveThread(meta: ThreadMeta): void {
     this.query('INSERT INTO threads (id, meta) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET meta = excluded.meta')
       .run(meta.id, JSON.stringify(meta))
+  }
+
+  /** Forget a thread's history, keeping a record that it was deleted */
+  public deleteThread(threadId: string, deletedAt = Date.now()): void {
+    this.query('DELETE FROM events WHERE thread_id = ?').run(threadId)
+    this.query('DELETE FROM threads WHERE id = ?').run(threadId)
+    this.query('INSERT OR IGNORE INTO deleted_threads (id, deleted_at) VALUES (?, ?)').run(threadId, deletedAt)
+  }
+
+  public deleted(): DeletedThread[] {
+    return this.rows<{ id: string; deleted_at: number }>('SELECT id, deleted_at FROM deleted_threads').map(({ id, deleted_at }) => ({ id, deletedAt: deleted_at }))
   }
 
   /** The harness's own session handle, to resume the conversation after a restart */

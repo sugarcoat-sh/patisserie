@@ -28,6 +28,10 @@ function coalescing(send: (message: ThreadsMessage) => void) {
         for (const message of batch) send(message)
       }, COALESCE_MS)
     },
+    /** A thread deleted: what was waiting to go out about it doesn't */
+    drop(node: Pubkey, threadId: string) {
+      pending.delete(`${node}:${threadId}`)
+    },
     stop() {
       if (timer) clearTimeout(timer)
       pending.clear()
@@ -49,16 +53,19 @@ export class ThreadFeed {
     this.threads = threads
     this.children = children
     const unwatchOwn = threads.watch((meta) => this.outgoing.push({ type: 'thread', node: me, meta }))
-    const unwatchChildren = children?.watch((message) => message.type === 'thread' && this.outgoing.push(message))
+    const unwatchDeletions = threads.watchDeletions((deleted) => this.deleted({ type: 'threads', node: me, threads: [], deleted: [deleted] }))
+    const unwatchChildren = children?.watch((message) => (message.type === 'thread' ? this.outgoing.push(message) : this.deleted(message)))
     this.unwatch = () => {
       unwatchOwn()
+      unwatchDeletions()
       unwatchChildren?.()
     }
   }
 
   /** A subscriber's `threads` channel: everything now, then changes until it closes */
   public serve(channel: Channel): void {
-    void channel.send(JSON.stringify({ type: 'threads', node: this.me, threads: this.threads.list() } satisfies ThreadsMessage)).catch(() => {})
+    const deleted = this.threads.deleted()
+    void channel.send(JSON.stringify({ type: 'threads', node: this.me, threads: this.threads.list(), ...(deleted.length ? { deleted } : {}) } satisfies ThreadsMessage)).catch(() => {})
     for (const message of this.children?.list() ?? []) void channel.send(JSON.stringify(message)).catch(() => {})
     this.subscribers.add(channel)
     void channel.closed.then(() => this.subscribers.delete(channel))
@@ -73,6 +80,12 @@ export class ThreadFeed {
     this.unwatch()
     this.outgoing.stop()
     for (const channel of this.subscribers) channel.close()
+  }
+
+  /** Threads deleted: said straight away, and nothing about them waiting to go out goes after */
+  private deleted(message: Extract<ThreadsMessage, { type: 'threads' }>): void {
+    for (const { id } of message.deleted ?? []) this.outgoing.drop(message.node, id)
+    this.broadcast(message)
   }
 
   private broadcast(message: ThreadsMessage): void {

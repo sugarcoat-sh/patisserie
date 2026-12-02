@@ -179,8 +179,16 @@ export const CHILD_THREADS_CHANNEL = 'child-threads'
  * grouping threads by folder and starting new ones there. Absent from servers before it was sent
  */
 export type ThreadsMessage =
-  | { type: 'threads'; node: Pubkey; threads: ThreadMeta[]; folder?: string }
+  | { type: 'threads'; node: Pubkey; threads: ThreadMeta[]; folder?: string; deleted?: DeletedThread[] }
   | { type: 'thread'; node: Pubkey; meta: ThreadMeta; folder?: string }
+
+/**
+ * A thread that was deleted: all that's kept of it, for good, so a device that wasn't there when it
+ * went drops its copy rather than keeping a stale one. Sent in `threads` messages: every deletion
+ * when the channel opens, then each as it happens (in a `threads` message with no threads, which a
+ * client from before deletions were sent takes as nothing new)
+ */
+export type DeletedThread = { id: string; deletedAt: number }
 
 /** How each durable event changes a thread's summary. The node keeps its ThreadMeta this way; clients follow along */
 export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {

@@ -287,6 +287,34 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   await waitFor(() => afterwards.get(childThread)?.archived)
   await waitFor(() => childEvents.some((event) => event.type === 'thread.updated' && event.patch.archived === true))
   reopened.close()
+
+  // Deleted through the node: the one on the node itself, and one in a container (which goes with it).
+  // Whoever follows the list hears of it now, and a device that connects later is told it was deleted
+  const deletedNow = new Set<string>()
+  threadsChannel.onmessage = (data) => {
+    const message = JSON.parse(String(data)) as ThreadsMessage
+    if (message.type === 'threads') for (const { id } of message.deleted ?? []) deletedNow.add(id)
+  }
+  await rpc.call('thread.delete', { threadId })
+  await rpc.call('thread.delete', { threadId: bigThread })
+  await waitFor(() => deletedNow.has(threadId) && deletedNow.has(bigThread))
+  await waitFor(() => admin.view.revoked.has(bigChild.node))
+  // Deleting again is fine
+  await rpc.call('thread.delete', { threadId: bigThread })
+
+  const lateList = new Map<string, ThreadMeta>()
+  const lateDeleted = new Set<string>()
+  const lateChannel = await peers.open(advert.pubkey, THREADS_CHANNEL)
+  lateChannel.onmessage = (data) => {
+    const message = JSON.parse(String(data)) as ThreadsMessage
+    if (message.type === 'threads') for (const { id } of message.deleted ?? []) lateDeleted.add(id)
+    for (const meta of message.type === 'threads' ? message.threads : [message.meta]) lateList.set(meta.id, meta)
+  }
+  await waitFor(() => lateDeleted.has(threadId) && lateDeleted.has(bigThread))
+  await sleep(300)
+  expect(lateList.has(threadId) || lateList.has(bigThread)).toBe(false)
+  expect(lateList.has(childThread)).toBe(true)
+  lateChannel.close()
 }, 90_000)
 
 test('links: a child asks for one, a rotation keeps everyone current', async () => {

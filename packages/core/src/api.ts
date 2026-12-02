@@ -140,6 +140,12 @@ export type Api = {
   'thread.list': (params: { updatedSince?: number }) => ThreadMeta[]
   'thread.create': (params: NewThread) => ThreadMeta
   'thread.update': (params: { threadId: string; title?: string; archived?: boolean }) => ThreadMeta
+  /**
+   * Delete a thread for good: its history goes, and a record that it was deleted stays, which every
+   * device following the server is sent. A thread in a container of its own has the container
+   * removed. Deleting one that's already gone is fine
+   */
+  'thread.delete': (params: { threadId: string }) => void
   'thread.diff': (params: { threadId: string; turnId?: string }) => { files: FileChange[] }
   /**
    * Start a thread for another thread's agent. Admins, nodes linked to this one, and this node's

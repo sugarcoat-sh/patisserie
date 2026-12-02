@@ -40,7 +40,7 @@ const event = (seq: number, body: Partial<Envelope> & Pick<Envelope, 'type'>): E
 async function setUp(deps: Partial<ChildThreadsDeps> = {}) {
   const path = join(await mkdtemp(join(tmpdir(), 'children-')), 'meshd.db')
   const open = (more: Partial<ChildThreadsDeps> = {}) => new ChildThreads({ store: new ChildLog(path), ...deps, ...more })
-  return { children: open(), reopen: open }
+  return { children: open(), reopen: open, store: () => new ChildLog(path) }
 }
 
 test('a spawned thread is listed straight away, before its child says anything, and after a restart', async () => {
@@ -172,10 +172,50 @@ test('a child can only speak for its own threads', async () => {
   expect(children.nodeOf('t1')).toBe('child')
 })
 
-test('a child removed for good takes its threads with it', async () => {
+test('a deleted thread’s history goes, and only the record that it was deleted is kept, for good', async () => {
+  const { children, reopen, store } = await setUp()
+  const said: ThreadsMessage[] = []
+  children.watch((message) => said.push(message))
+  const link = channel()
+  children.attach(link, 'child')
+  tell(link, { type: 'threads', node: 'child', threads: [meta()] })
+  tell(link, { type: 'event', event: event(1, { type: 'thread.created', thread: meta() }) })
+  await tick()
+  const watching = channel()
+  children.subscribe('t1', watching)
+  tell(watching, { sinceSeq: 0 })
+  // One that hasn't asked for anything yet is closed when it does
+  const early = channel()
+  children.subscribe('t1', early)
+
+  children.delete('t1')
+  expect(said.at(-1)).toEqual({ type: 'threads', node: 'child', threads: [], deleted: [{ id: 't1', deletedAt: expect.any(Number) }] })
+  expect(children.meta('t1')).toBeUndefined()
+  expect(children.wasDeleted('t1')).toBe(true)
+  expect(watching.open).toBe(false)
+  tell(early, { sinceSeq: 0 })
+  expect(early.open).toBe(false)
+  expect(early.sent).toEqual([])
+
+  // The child, not knowing yet, goes on about it: none of that is taken
+  tell(link, { type: 'thread', node: 'child', meta: meta({ headSeq: 5 }) })
+  tell(link, { type: 'event', event: event(2, { type: 'turn.started', turnId: 'u', input: [], basedOn: 1, by: 'me' }) })
+  await tick()
+  expect(children.meta('t1')).toBeUndefined()
+
+  // What a device connecting after a restart is told: it was deleted, and nothing else of it
+  const restarted = reopen()
+  expect(restarted.list()).toEqual([{ type: 'threads', node: 'child', threads: [], deleted: [{ id: 't1', deletedAt: expect.any(Number) }] }])
+  expect(store().since('t1', 0)).toEqual([])
+  expect(restarted.meta('t1')).toBeUndefined()
+})
+
+test('a child removed for good has its threads deleted with it', async () => {
   const { children, reopen } = await setUp()
   children.spawned('child', request, '/code/app')
   children.forget('child')
-  expect(children.list()).toEqual([])
-  expect(reopen().list()).toEqual([])
+  const [listed] = children.list() as Extract<ThreadsMessage, { type: 'threads' }>[]
+  expect(listed!.threads).toEqual([])
+  expect(listed!.deleted?.map((deleted) => deleted.id)).toEqual(['t1'])
+  expect(reopen().list()).toEqual(children.list())
 })

@@ -22,7 +22,7 @@ const channel = () => {
 }
 
 const meta = { id: 't', cwd: '/workspace', headSeq: 1 } as ThreadMeta
-const threads = { watch: () => () => {}, list: () => [] } as unknown as Threads
+const threads = { watch: () => () => {}, watchDeletions: () => () => {}, list: () => [], deleted: () => [] } as unknown as Threads
 
 test('a child’s threads are passed on with the server folder the child works in', async () => {
   const store = new ChildLog(join(await mkdtemp(join(tmpdir(), 'feed-')), 'meshd.db'))

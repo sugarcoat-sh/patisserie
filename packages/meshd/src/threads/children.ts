@@ -3,7 +3,7 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite'
 
 import {
   summarize,
-  type Channel, type ChildMessage, type Envelope, type Item, type NewThread, type Pubkey, type StreamMessage, type Subscribe,
+  type Channel, type ChildMessage, type DeletedThread, type Envelope, type Item, type NewThread, type Pubkey, type StreamMessage, type Subscribe,
   type ThreadMeta, type ThreadsMessage, type ToChild,
 } from '@patisserie/core'
 
@@ -18,6 +18,8 @@ import { applyDelta, titleFrom } from './threads'
  * `child-threads` channel: every summary, and every event (see `ChildMessage` in core), kept on disk,
  * so it outlasts the child going to sleep and this server restarting. An archive (or unarchive) is
  * kept here too, and stands until the child has taken it: the child hears of it when it's next up.
+ * Of a thread deleted (or whose child was removed), only that it was, and when, is kept: for good, so
+ * a device that wasn't there drops its copy, and the child's word on it is never taken again.
  */
 
 /** One child thread as held here */
@@ -37,6 +39,9 @@ type Held = {
 
 /** Children as held here */
 type Child = { folder?: string; mirrored: boolean }
+
+/** A deleted thread: all that's kept of it */
+type Deleted = DeletedThread & { node: Pubkey }
 
 /** Durable: child threads, their events, and what's known of each child. Beside the node's own threads */
 export class ChildLog {
@@ -65,6 +70,11 @@ export class ChildLog {
         seq INTEGER NOT NULL,
         body TEXT NOT NULL,
         PRIMARY KEY (thread_id, seq)
+      );
+      CREATE TABLE IF NOT EXISTS child_deleted (
+        id TEXT PRIMARY KEY,
+        node TEXT NOT NULL,
+        deleted_at INTEGER NOT NULL
       );
     `)
   }
@@ -107,10 +117,20 @@ export class ChildLog {
       .map(({ body }) => JSON.parse(body) as Envelope)
   }
 
-  /** A child gone for good, with everything of its threads */
-  public forget(node: Pubkey, threadIds: string[]): void {
-    for (const threadId of threadIds) this.query('DELETE FROM child_events WHERE thread_id = ?').run(threadId)
-    this.query('DELETE FROM child_threads WHERE node = ?').run(node)
+  /** Forget a thread's history, keeping a record that it was deleted */
+  public deleteThread({ id, node, deletedAt }: Deleted): void {
+    this.query('DELETE FROM child_events WHERE thread_id = ?').run(id)
+    this.query('DELETE FROM child_threads WHERE id = ?').run(id)
+    this.query('INSERT OR IGNORE INTO child_deleted (id, node, deleted_at) VALUES (?, ?, ?)').run(id, node, deletedAt)
+  }
+
+  public deleted(): Deleted[] {
+    return this.rows<{ id: string; node: string; deleted_at: number }>('SELECT id, node, deleted_at FROM child_deleted')
+      .map(({ id, node, deleted_at }) => ({ id, node, deletedAt: deleted_at }))
+  }
+
+  /** A child gone for good (its threads deleted first) */
+  public forgetNode(node: Pubkey): void {
     this.query('DELETE FROM child_nodes WHERE node = ?').run(node)
   }
 
@@ -146,21 +166,32 @@ export class ChildThreads {
   /** Archives on their way to a child */
   private readonly delivering = new Set<string>()
   private readonly watchers = new Set<(message: ThreadsMessage) => void>()
+  private readonly deletedThreads = new Map<string, Deleted>()
 
   public constructor(deps: ChildThreadsDeps) {
     this.deps = deps
+    for (const deleted of deps.store.deleted()) this.deletedThreads.set(deleted.id, deleted)
     for (const { node, ...child } of deps.store.nodes()) this.children.set(node, child)
     for (const held of deps.store.threads()) this.threads.set(held.meta.id, { ...held, inProgress: new Map(), subscribers: new Set() })
   }
 
-  /** Every child's threads, one message per child: what a client following the list starts with */
+  /** Every child's threads, and the ones deleted, one message per child: what a client following the list starts with */
   public list(): ThreadsMessage[] {
-    const byNode = new Map<Pubkey, ThreadMeta[]>()
-    for (const held of this.threads.values()) byNode.set(held.node, [...byNode.get(held.node) ?? [], this.view(held)])
-    return [...byNode].map(([node, threads]) => ({ type: 'threads', node, threads, ...this.folderOf(node) }))
+    const byNode = new Map<Pubkey, { threads: ThreadMeta[]; deleted: DeletedThread[] }>()
+    const of = (node: Pubkey) => {
+      let entry = byNode.get(node)
+      if (!entry) byNode.set(node, (entry = { threads: [], deleted: [] }))
+      return entry
+    }
+    for (const held of this.threads.values()) of(held.node).threads.push(this.view(held))
+    for (const { node, id, deletedAt } of this.deletedThreads.values()) of(node).deleted.push({ id, deletedAt })
+    return [...byNode].map(([node, { threads, deleted }]) => ({ type: 'threads', node, threads, ...this.folderOf(node), ...(deleted.length ? { deleted } : {}) }))
   }
 
-  /** Called with every change to a child thread, as the message a client following the list gets; returns a stop */
+  /**
+   * Called with every change to a child thread, as the message a client following the list gets: a
+   * `thread` message, or for a deletion, a `threads` message with no threads. Returns a stop
+   */
   public watch(listener: (message: ThreadsMessage) => void): () => void {
     this.watchers.add(listener)
     return () => void this.watchers.delete(listener)
@@ -182,6 +213,11 @@ export class ChildThreads {
     return [...this.threads.values()].filter((held) => held.node === node).map((held) => this.view(held))
   }
 
+  /** Whether a thread of one of our children was deleted */
+  public wasDeleted(threadId: string): boolean {
+    return this.deletedThreads.has(threadId)
+  }
+
   /** Whether a child sends us its threads' events, so we can answer for them ourselves */
   public mirrored(node: Pubkey): boolean {
     return this.children.get(node)?.mirrored ?? false
@@ -193,7 +229,7 @@ export class ChildThreads {
    */
   public spawned(node: Pubkey, request: NewThread, folder: string): void {
     this.child(node, { folder })
-    if (this.threads.has(request.threadId)) return
+    if (this.threads.has(request.threadId) || this.deletedThreads.has(request.threadId)) return
     const now = Date.now()
     const meta: ThreadMeta = {
       id: request.threadId, title: titleFrom(request.input), titleSource: 'prompt', cwd: request.cwd, harness: request.harness,
@@ -228,6 +264,8 @@ export class ChildThreads {
     const held = this.threads.get(threadId)
     if (!held) return channel.close()
     channel.onmessage = (data) => {
+      // Deleted before it asked for anything
+      if (this.threads.get(threadId) !== held) return channel.close()
       const { sinceSeq } = JSON.parse(String(data)) as Subscribe
       for (const event of this.deps.store.since(threadId, sinceSeq)) void channel.send(JSON.stringify(event)).catch(() => {})
       void channel.send(JSON.stringify({ type: 'snapshot', items: [...held.inProgress.values()], activity: held.meta.activity } satisfies StreamMessage)).catch(() => {})
@@ -259,16 +297,28 @@ export class ChildThreads {
     return this.meta(meta.id)
   }
 
-  /** A child removed for good: its threads go with it */
+  /**
+   * Delete a child's thread: its history goes, and the record that it was deleted stays, for every
+   * client. Whatever the child says of it from now on is ignored
+   */
+  public delete(threadId: string): void {
+    const held = this.threads.get(threadId)
+    if (!held) return
+    for (const channel of held.subscribers) channel.close()
+    this.threads.delete(threadId)
+    const deleted: Deleted = { id: threadId, node: held.node, deletedAt: Date.now() }
+    this.deletedThreads.set(threadId, deleted)
+    this.deps.store.deleteThread(deleted)
+    const message: ThreadsMessage = { type: 'threads', node: held.node, threads: [], ...this.folderOf(held.node), deleted: [{ id: threadId, deletedAt: deleted.deletedAt }] }
+    for (const watcher of this.watchers) watcher(message)
+  }
+
+  /** A child removed for good: its threads are deleted with it */
   public forget(node: Pubkey): void {
-    const ids = [...this.threads.values()].filter((held) => held.node === node).map((held) => held.meta.id)
-    for (const threadId of ids) {
-      for (const channel of this.threads.get(threadId)!.subscribers) channel.close()
-      this.threads.delete(threadId)
-    }
+    for (const held of [...this.threads.values()]) if (held.node === node) this.delete(held.meta.id)
     this.children.delete(node)
     this.attached.get(node)?.close()
-    this.deps.store.forget(node, ids)
+    this.deps.store.forgetNode(node)
   }
 
   public stop(): void {
@@ -318,6 +368,7 @@ export class ChildThreads {
   /** A summary from the child: newer than ours replaces it */
   private take(child: Pubkey, meta: ThreadMeta): void {
     const held = this.threads.get(meta.id)
+    if (this.deletedThreads.has(meta.id)) return
     if (held && held.node !== child) return
     if (held && meta.headSeq < held.meta.headSeq) return
     const next: Held = held ?? { node: child, meta, head: 0, inProgress: new Map(), subscribers: new Set() }
@@ -334,7 +385,7 @@ export class ChildThreads {
     let held = this.owned(child, event.threadId)
     if (!held) {
       // A thread new since the child last reported: its first event says what it is
-      if (this.threads.has(event.threadId) || event.type !== 'thread.created') return
+      if (this.threads.has(event.threadId) || this.deletedThreads.has(event.threadId) || event.type !== 'thread.created') return
       this.take(child, summarize(event.thread, event))
       held = this.owned(child, event.threadId)!
     }

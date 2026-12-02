@@ -212,6 +212,16 @@ export class Messages {
     );
     this.revision.value++;
 
+    // A thread deleted (here, or on another device): everything kept of it here goes too
+    const dropped = new Set<string>();
+    watch(() => Object.keys(this.threads.deleted.value), (ids) => {
+      for (const threadId of ids) {
+        if (dropped.has(threadId)) continue;
+        dropped.add(threadId);
+        this.drop(threadId);
+      }
+    }, { immediate: true });
+
     watch(() => this.liveThreads().map((thread) => thread.id + thread.nodeId).join(), () => this.subscribeAll(), { immediate: true });
     setInterval(() => {
       this.subscribeAll();
@@ -507,6 +517,8 @@ export class Messages {
   }
 
   private receive(threadId: string, stream: Stream, message: StreamMessage): void {
+    // Dropped (the thread was deleted) while this was on its way
+    if (this.streams.get(threadId) !== stream) return;
     switch (message.type) {
       case 'snapshot':
         stream.live = new Map(message.items.map((item) => [item.id, item]));
@@ -601,6 +613,21 @@ export class Messages {
       this.saveTimers.delete(threadId);
       void this.storage.set(threadId, stream.events);
     }, SAVE_DELAY_MS));
+  }
+
+  /** Forget a deleted thread: its stream, its cached events, and anything waiting to be sent to it */
+  private drop(threadId: string): void {
+    const stream = this.streams.get(threadId);
+    stream?.channel?.close();
+    this.streams.delete(threadId);
+    clearTimeout(this.saveTimers.get(threadId));
+    this.saveTimers.delete(threadId);
+    void this.storage.delete(threadId);
+    delete this.pending.value[threadId];
+    delete this.unsent.value[threadId];
+    delete this.failures.value[threadId];
+    if (this.queued.value[threadId]) this.setQueue(threadId, []);
+    this.revision.value++;
   }
 
   private stream(threadId: string): Stream {

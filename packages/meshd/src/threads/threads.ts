@@ -1,9 +1,9 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
   RpcError, summarize,
-  type Channel, type ChildMessage, type Decision, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
+  type Channel, type ChildMessage, type Decision, type DeletedThread, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
   type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
@@ -40,6 +40,8 @@ type Thread = {
   /** Items still streaming, for subscribers who join partway through one */
   inProgress: Map<string, Item>
   subscribers: Set<Channel>
+  /** Deleted: nothing more is recorded of it, whatever its harness still says on its way out */
+  deleted?: boolean
 }
 
 /**
@@ -50,6 +52,9 @@ export class Threads {
   private readonly deps: ThreadsDeps
   private readonly threads = new Map<string, Thread>()
   private readonly watchers = new Set<(meta: ThreadMeta) => void>()
+  private readonly deletionWatchers = new Set<(deleted: DeletedThread) => void>()
+  /** Threads deleted here, kept as a record */
+  private readonly deletedThreads = new Map<string, DeletedThread>()
   /** Every thread's stream at once (the parent, keeping a copy) */
   private readonly followers = new Set<(message: ChildMessage) => void>()
 
@@ -60,6 +65,7 @@ export class Threads {
   /** Load threads from the log. A turn cut short by a restart is recorded as failed */
   static open(deps: ThreadsDeps): Threads {
     const threads = new Threads(deps)
+    for (const deleted of deps.log.deleted()) threads.deletedThreads.set(deleted.id, deleted)
     for (const meta of deps.log.threads()) {
       const thread = threads.hold({ ...meta, activity: 'idle' })
       const unfinished = deps.log.unfinishedTurn(meta.id)
@@ -80,6 +86,7 @@ export class Threads {
   public create(request: NewThread, by: Pubkey): ThreadMeta {
     const existing = this.threads.get(request.threadId)
     if (existing) return existing.meta
+    if (this.deletedThreads.has(request.threadId)) throw RpcError.invalid('That thread was deleted')
     this.adapter(request.harness)
 
     const now = Date.now()
@@ -113,6 +120,39 @@ export class Threads {
     this.append(thread, { type: 'thread.updated', patch })
     if (changes.archived && !thread.turn) this.closeSession(thread)
     return thread.meta
+  }
+
+  /**
+   * Delete a thread: its harness stops, its history and images go, and a record that it was deleted
+   * stays. Deleting one that's already gone does nothing
+   */
+  public delete(threadId: string): void {
+    const thread = this.threads.get(threadId)
+    if (!thread) {
+      if (!this.deletedThreads.has(threadId)) throw RpcError.notFound(`No thread ${threadId} on this node`)
+      return
+    }
+    thread.deleted = true
+    thread.queued = []
+    this.threads.delete(threadId)
+    this.closeSession(thread)
+    for (const channel of thread.subscribers) channel.close()
+    const deleted = { id: threadId, deletedAt: Date.now() }
+    this.deps.log.deleteThread(threadId, deleted.deletedAt)
+    this.deletedThreads.set(threadId, deleted)
+    if (this.deps.imageDir) rmSync(join(this.deps.imageDir, threadId), { recursive: true, force: true })
+    for (const watcher of this.deletionWatchers) watcher(deleted)
+  }
+
+  /** Threads deleted here */
+  public deleted(): DeletedThread[] {
+    return [...this.deletedThreads.values()]
+  }
+
+  /** Called with each thread deleted here; returns a stop */
+  public watchDeletions(listener: (deleted: DeletedThread) => void): () => void {
+    this.deletionWatchers.add(listener)
+    return () => void this.deletionWatchers.delete(listener)
   }
 
   /**
@@ -232,11 +272,14 @@ export class Threads {
   }
 
   private async startTurn(thread: Thread, { turnId, input, by }: Turn): Promise<void> {
+    if (thread.deleted) return
     // Claim the turn before anything awaits, so a send that arrives meanwhile queues behind it
     thread.turn = { id: turnId }
     this.append(thread, { type: 'turn.started', turnId, input, basedOn: thread.meta.headSeq, by })
     this.append(thread, userMessage(turnId, input))
     thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
+    // Deleted meanwhile: no harness for it
+    if (thread.deleted) return
     // New credentials (a sign-in, say) reach a harness only through a new process; it resumes the conversation
     if (thread.sessionEnv !== this.deps.credentials.env) this.closeSession(thread)
     // A running harness takes the prompt straight away; a new one says `requesting` once it's up
@@ -248,6 +291,7 @@ export class Threads {
     const turn = thread.turn
     if (!turn) return
     const after = turn.before && await this.checkpoint(thread, `${turn.id}/after`)
+    if (thread.deleted) return
     const checkpoint = turn.before && after ? { before: turn.before, after } : undefined
     this.append(thread, { type: 'turn.completed', turnId: turn.id, status, usage, error, checkpoint })
     thread.turn = null
@@ -339,6 +383,7 @@ export class Threads {
   }
 
   private append(thread: Thread, event: ThreadEvent): void {
+    if (thread.deleted) return
     const envelope = this.deps.log.append(thread.meta.id, thread.meta.headSeq + 1, event)
     thread.meta = summarize(thread.meta, envelope)
     this.deps.log.saveThread(thread.meta)
@@ -351,6 +396,7 @@ export class Threads {
   }
 
   private live(thread: Thread, event: LiveEvent): void {
+    if (thread.deleted) return
     if (event.type === 'thread.activity') {
       thread.meta = { ...thread.meta, activity: event.activity }
       this.changed(thread)

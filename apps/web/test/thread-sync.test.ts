@@ -11,7 +11,7 @@ const meta = (id: string, updatedAt: number): ThreadMeta => ({
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 /** A connected server whose `threads` channel the test pushes messages down */
-function setUp(rpc: (method: string, params: unknown) => Promise<unknown> = async () => { throw new Error('no RPC expected') }) {
+function setUp(rpc: (method: string, params: unknown) => Promise<unknown> = async () => { throw new Error('no RPC expected') }, data = new Map<string, unknown>()) {
   let close!: () => void
   const channel = {
     onmessage: null as ((data: string) => void) | null,
@@ -21,7 +21,7 @@ function setUp(rpc: (method: string, params: unknown) => Promise<unknown> = asyn
   const server = { id: 'server', name: 'Server', state: 'connected', capabilities: ['spawn'], info: null }
   const servers = ref([server])
   const deps = {
-    storage: { get: async () => undefined, set: async () => {} },
+    storage: { get: async (key: string) => data.get(key), set: async (key: string, value: unknown) => void data.set(key, structuredClone(JSON.parse(JSON.stringify(value)))) },
     servers: { servers: computed(() => servers.value), workspaces: computed(() => servers.value), get: (id: string) => servers.value.find((entry) => entry.id === id) },
     connections: {
       channel: async (node: string, label: string) => {
@@ -196,5 +196,99 @@ describe('archiving', () => {
     await tick()
     expect(attempts).toBe(1)
     expect(threads.get('t')!.archivedAt).not.toBeNull()
+  })
+})
+
+describe('deleting', () => {
+  test('asks the server, which deletes it for every device; what’s said of it afterwards doesn’t bring it back, after a reload either', async () => {
+    const calls: unknown[] = []
+    const data = new Map<string, unknown>()
+    const { deps, push } = setUp(async (method, params) => void calls.push([method, params]), data)
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'threads', node: 'child', threads: [meta('boxed', 100)] })
+
+    threads.remove('boxed')
+    await tick()
+    await tick()
+    expect(calls).toEqual([['thread.delete', { threadId: 'boxed' }]])
+    expect(threads.get('boxed')).toBeUndefined()
+    expect(threads.deleted.value.boxed).toMatchObject({ serverId: 'server', nodeId: 'child' })
+    expect(threads.deleted.value.boxed!.pending).toBeUndefined()
+
+    // News of it from before the server took it
+    push({ type: 'thread', node: 'child', meta: meta('boxed', 200) })
+    expect(threads.get('boxed')).toBeUndefined()
+
+    // Reloaded, with an old cache of it
+    const reloaded = await Threads.from(setUp(undefined, data).deps)
+    expect(reloaded.get('boxed')).toBeUndefined()
+    expect(reloaded.deleted.value.boxed).toBeDefined()
+  })
+
+  test('a device that wasn’t there when a thread was deleted drops it when the server says so', async () => {
+    const { deps, push } = setUp()
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'threads', node: 'server', threads: [meta('mine', 100), meta('other', 100)] })
+    threads.select('mine')
+
+    push({ type: 'threads', node: 'server', threads: [meta('other', 100)], deleted: [{ id: 'mine', deletedAt: 150 }] })
+    expect(threads.get('mine')).toBeUndefined()
+    expect(threads.deleted.value.mine).toEqual({ serverId: 'server', nodeId: 'server', deletedAt: 150 })
+    // The open thread moves on
+    expect(threads.activeThreadId.value).toBe('other')
+  })
+
+  test('a server out of reach is asked again until it takes it, after a reload too', async () => {
+    vi.useFakeTimers()
+    try {
+      let up = false
+      const calls: string[] = []
+      const data = new Map<string, unknown>()
+      const rpc = async (method: string) => {
+        if (!up) throw new Error('Connection closed')
+        calls.push(method)
+      }
+      const { deps, push } = setUp(rpc, data)
+      const threads = await Threads.from(deps)
+      await vi.advanceTimersByTimeAsync(0)
+      push({ type: 'threads', node: 'server', threads: [meta('t', 100)] })
+      threads.remove('t')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(threads.deleted.value.t!.pending).toBe(true)
+
+      up = true
+      const reloaded = await Threads.from(setUp(rpc, data).deps)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toEqual(['thread.delete'])
+      expect(reloaded.deleted.value.t!.pending).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a server from before deleting threads still has a thread’s container removed', async () => {
+    const calls: unknown[] = []
+    const { deps, push } = setUp(async (method, params) => {
+      calls.push([method, params])
+      if (method === 'thread.delete') throw new RpcError(-32601, 'Unknown method thread.delete')
+    })
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'threads', node: 'child', threads: [meta('boxed', 100)] })
+    threads.remove('boxed')
+    for (let i = 0; i < 4; i++) await tick()
+    expect(calls).toEqual([['thread.delete', { threadId: 'boxed' }], ['spawn.stop', { node: 'child' }]])
+    expect(threads.deleted.value.boxed!.pending).toBeUndefined()
+  })
+
+  test('a draft only ever existed here: nothing to tell anyone', async () => {
+    const { deps } = setUp()
+    const threads = await Threads.from(deps)
+    const draft = threads.newDraft({ serverId: 'server' })
+    threads.remove(draft.id)
+    expect(threads.get(draft.id)).toBeUndefined()
+    expect(threads.deleted.value[draft.id]).toBeUndefined()
   })
 })

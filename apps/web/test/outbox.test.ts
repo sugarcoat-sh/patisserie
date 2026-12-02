@@ -49,10 +49,10 @@ function setup(storage = new MemoryStorage(), { inContainer = false } = {}) {
   }
   const threads = {
     threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn(),
-    route: (of: Thread) => ({ node: of.serverId }),
+    route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
   }
   const messages = new Messages({ storage, threads: threads as never, servers: {} as never, connections: connections as never })
-  return { messages, sent, server, storage, reached }
+  return { messages, sent, server, storage, reached, threads }
 }
 
 describe('the outbox', () => {
@@ -123,6 +123,21 @@ describe('the outbox', () => {
     expect(sent).toEqual(['later'])
   })
 
+  it('drops a thread’s waiting messages and cached history when it’s deleted', async () => {
+    const storage = new MemoryStorage()
+    await storage.set('t1', [{ seq: 1, threadId: 't1', ts: 1, type: 'turn.started' }])
+    const { messages, threads } = setup(storage)
+    await messages.start()
+    await messages.send('t1', text('never mind'), options)
+    expect(messages.queued.value.t1).toHaveLength(1)
+
+    threads.deleted.value = { t1: { serverId: 's1', nodeId: 's1', deletedAt: 1 } }
+    await vi.advanceTimersByTimeAsync(0)
+    expect(messages.queued.value.t1).toBeUndefined()
+    expect(storage.data.has('t1')).toBe(false)
+    expect(messages.activePath('t1')).toEqual([])
+  })
+
   it('outlasts a reload', async () => {
     const storage = new MemoryStorage()
     const first = setup(storage)
@@ -159,7 +174,7 @@ describe('a new thread’s first message', () => {
     }
     const threads = {
       threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(),
-      route: (of: Thread) => ({ node: of.serverId }),
+      route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
       // The container is starting: the thread is on its way to existing
       created: vi.fn(() => (thread.meta = { headSeq: 0, activity: 'starting' } as never)),
     }

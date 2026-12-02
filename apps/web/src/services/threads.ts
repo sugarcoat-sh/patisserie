@@ -1,6 +1,6 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
-import { RpcError, summarize, THREADS_CHANNEL, type Activity, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@patisserie/core";
+import { RpcError, summarize, THREADS_CHANNEL, type Activity, type DeletedThread, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@patisserie/core";
 
 import { threadStatus } from "@/lib/thread-projection";
 import type { Connections } from "./connections";
@@ -56,6 +56,12 @@ export const isDraft = (thread: Thread): boolean => thread.meta === null;
  */
 export type Route = { node: Pubkey; via?: Pubkey };
 
+/**
+ * A thread deleted, here or on another device: kept (for good, it's small) so nothing a server or a
+ * cache says brings it back. `pending`: deleted here, and its server hasn't taken it yet
+ */
+export type Deletion = { serverId: string; nodeId: string; deletedAt: number; pending?: boolean };
+
 export type ThreadsDeps = {
   storage: BaseStorage;
   servers: Servers;
@@ -73,6 +79,10 @@ const REFOLLOW_DELAY_MS = 2_000;
 /** An archive (or unarchive) the node hasn't taken is asked again after this, doubling to the most */
 const ARCHIVE_RETRY_FIRST_MS = 2_000;
 const ARCHIVE_RETRY_MAX_MS = 60_000;
+/** Where deletions are kept */
+const DELETED_KEY = 'deleted-threads';
+/** JSON-RPC's unknown method: a server from before deleting threads */
+const METHOD_NOT_FOUND = -32601;
 
 export class Threads {
   public readonly storage: BaseStorage;
@@ -81,11 +91,15 @@ export class Threads {
 
   public threads: Ref<Thread[]> = ref([]);
   public activeThreadId: Ref<string | null> = ref(null);
+  /** Threads deleted, by id: never shown again (see `Deletion`) */
+  public deleted: Ref<Record<string, Deletion>> = ref({});
 
   /** Servers whose `threads` channel is open (or opening) */
   private readonly following = new Set<string>();
   /** Threads whose archive (or unarchive) is on its way to their node */
   private readonly archiveSending = new Set<string>();
+  /** Threads whose deletion is on its way to their server */
+  private readonly deleteSending = new Set<string>();
 
   /** Live (not archived) threads, most recently active first */
   public sortedThreads: ComputedRef<Thread[]> = computed(() =>
@@ -119,7 +133,8 @@ export class Threads {
   }
 
   public async start(): Promise<void> {
-    this.threads.value = (await this.storage.get('threads')) ?? [];
+    this.deleted.value = (await this.storage.get(DELETED_KEY)) ?? {};
+    this.threads.value = ((await this.storage.get('threads')) ?? []).filter((thread: Thread) => !this.deleted.value[thread.id]);
 
     // Restore the last open thread, if it still exists
     const activeThreadId = await this.storage.get('activeThreadId');
@@ -129,9 +144,12 @@ export class Threads {
 
     watch(this.activeThreadId, (value) => this.storage.set('activeThreadId', value));
     watch(this.threads, (value) => this.storage.set('threads', value), { deep: true });
+    watch(this.deleted, (value) => this.storage.set(DELETED_KEY, JSON.parse(JSON.stringify(value))), { deep: true });
 
     // Archived or unarchived before a reload, and not yet taken by the node: ask again
     for (const thread of this.threads.value) if (thread.archiving !== undefined) void this.sendArchive(thread.id);
+    // Deleted before a reload, and not yet taken by the server: ask again
+    for (const [threadId, deletion] of Object.entries(this.deleted.value)) if (deletion.pending) void this.sendDelete(threadId);
 
     // Follow each server's thread list while connected: it sends them all, then each change
     watch(
@@ -190,6 +208,7 @@ export class Threads {
   /** The draft now exists on a node */
   public created(threadId: string, nodeId: Pubkey, meta: ThreadMeta): void {
     const thread = this.get(threadId);
+    if (this.deleted.value[threadId]) return;
     if (!thread) return;
     thread.nodeId = nodeId;
     this.apply(thread, meta);
@@ -284,14 +303,69 @@ export class Threads {
     }
   }
 
-  /** Forget a thread on this device. A thread in its own container also has that container stopped */
+  /**
+   * Delete a thread for good, on every device: gone here now, and its server is told (asked again
+   * until it has taken it, after a reload too). The server drops its history, removes its container
+   * if it has one, and tells every other device. A draft only ever existed here
+   */
   public remove(threadId: string): void {
     const thread = this.get(threadId);
     this.threads.value = this.threads.value.filter((candidate) => candidate.id !== threadId);
     this.moveOffIfActive(threadId);
-    if (thread && thread.nodeId !== thread.serverId) {
-      void this.connections.rpc(thread.serverId).then((rpc) => rpc.call('spawn.stop', { node: thread.nodeId })).catch(() => {});
+    if (!thread || isDraft(thread)) return;
+    this.deleted.value[threadId] = { serverId: thread.serverId, nodeId: thread.nodeId, deletedAt: Date.now(), pending: true };
+    void this.sendDelete(threadId);
+  }
+
+  /**
+   * Tell a deleted thread's server, until it has taken it: one out of reach now is asked again, with
+   * longer waits between. A server from before deleting threads can only remove a container: the
+   * thread stays deleted here, whatever it says
+   */
+  private async sendDelete(threadId: string): Promise<void> {
+    if (this.deleteSending.has(threadId)) return;
+    this.deleteSending.add(threadId);
+    try {
+      let wait = ARCHIVE_RETRY_FIRST_MS;
+      for (;;) {
+        const deletion = this.deleted.value[threadId];
+        if (!deletion?.pending) return;
+        try {
+          const rpc = await this.connections.rpc(deletion.serverId);
+          try {
+            await rpc.call('thread.delete', { threadId });
+          } catch (error) {
+            if (!(error instanceof RpcError)) throw error;
+            if (error.code === METHOD_NOT_FOUND && deletion.nodeId !== deletion.serverId) {
+              await rpc.call('spawn.stop', { node: deletion.nodeId }).catch(() => {});
+            } else if (error.code !== METHOD_NOT_FOUND) {
+              console.warn(`Couldn’t delete thread ${threadId} on its server: ${error.message}`);
+            }
+          }
+          deletion.pending = undefined;
+          return;
+        } catch {
+          // Not reachable: try again in a while
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        wait = Math.min(wait * 2, ARCHIVE_RETRY_MAX_MS);
+      }
+    } finally {
+      this.deleteSending.delete(threadId);
     }
+  }
+
+  /** Threads a server says were deleted (on another device, say): gone here too */
+  private forgetDeleted(serverId: string, nodeId: string, deleted: DeletedThread[]): void {
+    const ids = new Set(deleted.map((entry) => entry.id));
+    for (const { id, deletedAt } of deleted) {
+      // Taken, if it was deleted here
+      if (this.deleted.value[id]) this.deleted.value[id]!.pending = undefined;
+      else this.deleted.value[id] = { serverId, nodeId, deletedAt };
+    }
+    if (!this.threads.value.some((thread) => ids.has(thread.id))) return;
+    this.threads.value = this.threads.value.filter((thread) => !ids.has(thread.id));
+    if (this.activeThreadId.value && ids.has(this.activeThreadId.value)) this.moveOffIfActive(this.activeThreadId.value);
   }
 
   /**
@@ -308,6 +382,7 @@ export class Threads {
       channel.onmessage = (data) => {
         heard = true;
         const message = JSON.parse(String(data)) as ThreadsMessage;
+        if (message.type === 'threads' && message.deleted?.length) this.forgetDeleted(server.id, message.node, message.deleted);
         this.merge(server.id, message.node, message.type === 'threads' ? message.threads : [message.meta], message.folder);
       };
       await channel.closed;
@@ -341,6 +416,8 @@ export class Threads {
   /** `folder`: for a server's container, the server's folder it works in (its threads' cwd is /workspace) */
   private merge(serverId: string, nodeId: string, metas: ThreadMeta[], folder?: string): void {
     for (const meta of metas) {
+      // Deleted: whatever says otherwise is out of date
+      if (this.deleted.value[meta.id]) continue;
       const thread = this.get(meta.id);
       if (thread) {
         // Where the node says it runs wins: a draft sent to a server that starts containers is put in

@@ -20,6 +20,9 @@ and its live stream from the orchestrator, whether or not its container is up:
 - A thread is listed from the moment its container is spawned, before the child says anything
 - Archiving (or unarchiving) is kept by the orchestrator, for every device now, and passed on to the
   child next time it's up. Archiving never wakes a container
+- Deleting a thread (`thread.delete`) removes its container and its history, and keeps only a record
+  that it was deleted, for good: every device following the orchestrator is told, now or whenever
+  it next connects, so none keeps a stale copy. The same goes for threads on the orchestrator itself
 - A message, a stop, an approval, a diff or a file read (`fs.*` with a `threadId`) is passed on to
   the child on the device's behalf, waking it if it's asleep. If the child can't be reached, the device
   is told so (`RpcError.UNREACHABLE`) and the app keeps the message in its outbox

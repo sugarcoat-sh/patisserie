@@ -112,6 +112,24 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
         if (archived !== undefined) children!.archive(threadId, archived, caller.pubkey)
         return children!.meta(threadId)!
       },
+      'thread.delete': async ({ threadId }, caller) => {
+        const child = childOf(threadId)
+        if (!child) {
+          // Deleted already: done
+          if (children?.wasDeleted(threadId)) return
+          return threads.delete(threadId)
+        }
+        // Gone for every client now, whatever becomes of its container
+        children!.delete(threadId)
+        if (spawner && children!.threadsOf(child).length === 0) {
+          // Its container's only thread: the container goes too
+          await spawner.stop(child).catch((error: Error) => console.warn(`Couldn’t remove the container of deleted thread ${threadId}: ${error.message}`))
+        } else {
+          // The container runs other threads too: it forgets this one if it can (one from before deleting
+          // keeps its history, which nothing asks it for)
+          await callChild!(child, caller.pubkey, 'thread.delete', { threadId }).catch(() => {})
+        }
+      },
       'thread.diff': onThread('thread.diff', async ({ threadId, turnId }) => ({ files: await threads.diff(threadId, turnId) })),
 
       'turn.send': onThread('turn.send', (request, caller) => threads.send({ ...request, by: caller.pubkey })),
