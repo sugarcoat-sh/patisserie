@@ -116,6 +116,36 @@ const subscribe = async (channel: Awaited<ReturnType<typeof peers.open>>) => {
   return received
 }
 
+/**
+ * A thread's events, followed as the app does: when the channel closes (a node that has only just
+ * started closes it while it hasn't read the mesh yet, so it can't tell we're an admin), open it
+ * again and carry on from the last event
+ */
+const follow = (open: () => Promise<Awaited<ReturnType<typeof peers.open>>>) => {
+  const received: StreamMessage[] = []
+  let lastSeq = 0
+  const run = async () => {
+    while (!stopped) {
+      const channel = await retry(open).catch(() => null)
+      if (!channel) continue
+      channel.onmessage = (data) => {
+        const message = JSON.parse(String(data)) as StreamMessage
+        if ('seq' in message) {
+          if (message.seq <= lastSeq) return
+          lastSeq = message.seq
+        }
+        received.push(message)
+      }
+      await channel.send(JSON.stringify({ sinceSeq: lastSeq })).catch(() => {})
+      await channel.closed
+      await sleep(250)
+    }
+  }
+  void run()
+  return received
+}
+let stopped = false
+
 beforeAll(async () => {
   // The account appoints this device as an admin; the device keeps the mesh key for itself
   await relays.publish(sealRecord({ type: 'delegation', subject: device.pubkey, role: 'admin' }, account, account.pubkey, [meshKey]))
@@ -124,6 +154,7 @@ beforeAll(async () => {
 })
 
 afterAll(() => {
+  stopped = true
   stops.forEach((stop) => stop())
   peers.stop()
   admin.stop()
@@ -175,7 +206,7 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   const child = await rpc.call('spawn.thread', { threadId: childThread, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'from a child' }] })
   await waitFor(() => admin.view.nodes.get(child.node)?.parent === advert.pubkey)
 
-  const childEvents = await subscribe(await retry(() => peers.open(child.node, eventsChannel(childThread), advert.pubkey)))
+  const childEvents = follow(() => peers.open(child.node, eventsChannel(childThread), advert.pubkey))
   await waitFor(() => childEvents.some((event) => event.type === 'turn.completed'))
   const childReply = childEvents.find((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message')
   expect(childReply?.type === 'item.completed' && childReply.item.kind === 'assistant_message' && childReply.item.text).toBe('echo: from a child')

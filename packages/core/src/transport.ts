@@ -401,8 +401,14 @@ export function parseRoutedLabel(label: string): { route: 'relay' | 'from'; pubk
 
 /** Join two channels so bytes flow both ways, closing each when the other closes */
 export function pipe(a: Channel, b: Channel): void {
-  a.onmessage = (data) => void b.send(data)
-  b.onmessage = (data) => void a.send(data)
+  // A message can arrive just as the other end closes, before its close reaches us: the pair closes
+  // then, rather than the failed send going unhandled (which would stop a node)
+  const close = () => {
+    a.close()
+    b.close()
+  }
+  a.onmessage = (data) => void b.send(data).catch(close)
+  b.onmessage = (data) => void a.send(data).catch(close)
   void a.closed.then(() => b.close())
   void b.closed.then(() => a.close())
 }
