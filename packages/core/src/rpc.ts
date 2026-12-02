@@ -58,7 +58,15 @@ export class RpcClient<A extends Methods> {
     const id = this.nextId++
     const request: Request = { jsonrpc: '2.0', id, method, params: params[0] }
     const response = new Promise<unknown>((resolve, reject) => this.pending.set(id, { resolve, reject }))
-    await this.channel.send(JSON.stringify(request))
+    // The channel can close while the request waits to go out (sends queue): the reply then fails
+    // before it's returned, and is only the caller's to handle once it is
+    response.catch(() => {})
+    try {
+      await this.channel.send(JSON.stringify(request))
+    } catch (error) {
+      this.pending.delete(id)
+      throw error
+    }
     return response as Promise<Result<A, M>>
   }
 
