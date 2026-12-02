@@ -97,8 +97,8 @@ export class Folders {
     return [...new Set(folders)].slice(0, RECENT_LIMIT);
   }
 
-  /** Where the picker starts on a server: the last folder used there, else the server's workspace */
+  /** Where the picker starts on a server: always its workspace (recent folders are shortcuts, not the start) */
   public startingFolder(serverId: string): string {
-    return this.recent(serverId)[0] ?? this.servers.get(serverId)?.info?.workspace ?? '/';
+    return this.servers.get(serverId)?.info?.workspace ?? '/';
   }
 }

@@ -204,7 +204,7 @@ const target = computed((): string | null => {
   return exact ? pathOf(exact) : null
 })
 
-// Opening: start on the draft's server (or the first connected one), in the last folder used there
+// Opening: start on the draft's server (or the first connected one), in the draft's folder or the server's workspace
 watch(open, (isOpen) => {
   if (!isOpen) return
   const draft = folders.pickingFor.value ? app.threads.get(folders.pickingFor.value) : undefined
