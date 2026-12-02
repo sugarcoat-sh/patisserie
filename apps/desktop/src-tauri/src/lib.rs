@@ -105,8 +105,9 @@ impl Desktop {
             "platform": if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS },
             "hostname": gethostname::gethostname().to_string_lossy(),
             "home": std::env::var("HOME").unwrap_or_default(),
-            // What this app's API offers, for a web app newer or older than it: 2 has the environment and harness choice
-            "api": 2,
+            // What this app's API offers, for a web app newer or older than it: 2 has the environment and harness
+            // choice, 3 revealing and opening files (revealPath, openPath)
+            "api": 3,
         })
     }
 
@@ -208,6 +209,22 @@ impl Desktop {
             "showInFolder" => {
                 let path = arg(0);
                 let path = path.as_str().ok_or("No folder")?;
+                tauri_plugin_opener::open_path(path, None::<&str>).map_err(|error| error.to_string())?;
+                Ok(Value::Null)
+            }
+            // A file an agent mentioned, on this computer: shown in the file manager, or opened in its app
+            "revealPath" => {
+                let path = arg(0);
+                let path = path.as_str().ok_or("No file")?.to_owned();
+                tauri::async_runtime::spawn_blocking(move || tauri_plugin_opener::reveal_item_in_dir(path))
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+                Ok(Value::Null)
+            }
+            "openPath" => {
+                let path = arg(0);
+                let path = path.as_str().ok_or("No file")?;
                 tauri_plugin_opener::open_path(path, None::<&str>).map_err(|error| error.to_string())?;
                 Ok(Value::Null)
             }

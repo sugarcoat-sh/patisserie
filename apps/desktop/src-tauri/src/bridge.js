@@ -41,6 +41,8 @@
     logs: (id) => call('logs', id),
     chooseFolder: (start) => call('chooseFolder', start ?? null),
     showInFolder: (path) => call('showInFolder', path),
+    revealPath: (path) => call('revealPath', path),
+    openPath: (path) => call('openPath', path),
     checkForUpdates: () => call('checkForUpdates'),
     installUpdate: () => call('installUpdate'),
   }
