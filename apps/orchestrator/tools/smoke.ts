@@ -115,7 +115,7 @@ try {
   spawned = child.node
   console.log(`  child ${child.node.slice(0, 12)}…`)
 
-  step('Reaching the child through the orchestrator')
+  step('Waiting for the child to come up')
   const childRpc = await waitFor('the child', async () => {
     const client = new RpcClient<Api>(await peers.open(child.node, 'control', advert.pubkey))
     await client.call('peer.info')
@@ -123,8 +123,10 @@ try {
   }, 120_000)
   console.log(`  child is ${(await childRpc.call('peer.info')).name}`)
 
+  // As the app does: from the orchestrator, which keeps the child's thread, never the child
+  step('Following the thread through the orchestrator')
   const events: StreamMessage[] = []
-  const channel = await peers.open(child.node, eventsChannel(threadId), advert.pubkey)
+  const channel = await peers.open(advert.pubkey, eventsChannel(threadId))
   channel.onmessage = (data) => events.push(JSON.parse(String(data)))
   await channel.send(JSON.stringify({ sinceSeq: 0 }))
   const ended = await waitFor('the first turn to end', () => events.find((event) => event.type === 'turn.completed'), 180_000)

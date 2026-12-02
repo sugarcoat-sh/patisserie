@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { RpcError, type Api, type Delegation as Grant, type FileContent, type FsEntry, type Handlers, type Hello, type MeshSync, type PeerInfo, type Pubkey } from '@patisserie/core'
 
 import type { Credentials } from './credentials'
+import type { ChildThreads } from './threads/children'
 import type { Delegation } from './delegation'
 import type { Links } from './links'
 import type { Logins } from './logins'
@@ -33,7 +34,13 @@ export type HandlersDeps = {
   bridge?: boolean
   /** Updates this node, when it can update itself */
   updater?: Updater
+  /** What a server holds of its children's threads, so it answers for them */
+  children?: ChildThreads
+  /** Call a child of ours on the caller's behalf (it takes our word on who that is), waking it if it's asleep */
+  callChild?: CallChild
 }
+
+export type CallChild = <M extends keyof Api & string>(child: Pubkey, caller: Pubkey, method: M, params: Parameters<Api[M]>[0]) => Promise<ReturnType<Api[M]>>
 
 /** What a bridge answers */
 const BRIDGE_ANSWERS = new Set<string>(['peer.hello', 'peer.info', 'mesh.refresh', 'update.status', 'update.check', 'update.apply', 'update.configure'])
@@ -51,7 +58,7 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, spawner, delegation, parent, updater }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, spawner, delegation, parent, updater, children, callChild }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
@@ -60,6 +67,15 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
     if (!updater) throw RpcError.invalid('This server doesn’t update itself: update it the way it was installed (a new image, or the desktop app)')
     return updater
   }
+  /** The child a thread runs on, when it's one of our children's rather than ours: calls about it go there */
+  const childOf = (threadId: string | undefined): Pubkey | undefined =>
+    threadId && callChild && !threads.has(threadId) ? children?.nodeOf(threadId) : undefined
+  /** A thread method: ours handles it here, a child's is passed on to the child */
+  const onThread = <M extends 'thread.diff' | 'turn.send' | 'turn.interrupt' | 'approval.respond'>(method: M, here: Handlers<Api, Caller>[M]) =>
+    ((params: Parameters<Api[M]>[0], caller: Caller) => {
+      const child = childOf(params.threadId)
+      return child ? callChild!(child, caller.pubkey, method, params) : here(params as never, caller)
+    }) as Handlers<Api, Caller>[M]
 
   return {
     'peer.hello': () => ({ version: hello.version, capabilities: hello.capabilities, grants: hello.grants() }),
@@ -76,18 +92,31 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
       await spawner?.shareCredentials(env)
     },
     ...adminOnly({
-      'fs.list': ({ path, hidden }) => listFolder(path, { hidden }),
-      'fs.read': ({ path, limit }) => readFile(path, limit),
+      'fs.list': ({ path, hidden, threadId }, caller) => {
+        const child = childOf(threadId)
+        return child ? callChild!(child, caller.pubkey, 'fs.list', { path, hidden }) : listFolder(path, { hidden })
+      },
+      'fs.read': ({ path, limit, threadId }, caller) => {
+        const child = childOf(threadId)
+        return child ? callChild!(child, caller.pubkey, 'fs.read', { path, limit }) : readFile(path, limit)
+      },
       'fs.mkdir': ({ path }) => makeFolder(path),
 
       'thread.list': ({ updatedSince }) => threads.list(updatedSince),
       'thread.create': (request, caller) => threads.create(request, caller.pubkey),
-      'thread.update': ({ threadId, title, archived }) => threads.update(threadId, { title, archived }),
-      'thread.diff': async ({ threadId, turnId }) => ({ files: await threads.diff(threadId, turnId) }),
+      'thread.update': async ({ threadId, title, archived }, caller) => {
+        const child = childOf(threadId)
+        if (!child) return threads.update(threadId, { title, archived })
+        // A new title is the child's to record. An archive is kept here, for every client now, and the child hears when it's up
+        if (title !== undefined) children!.report(child, await callChild!(child, caller.pubkey, 'thread.update', { threadId, title }))
+        if (archived !== undefined) children!.archive(threadId, archived, caller.pubkey)
+        return children!.meta(threadId)!
+      },
+      'thread.diff': onThread('thread.diff', async ({ threadId, turnId }) => ({ files: await threads.diff(threadId, turnId) })),
 
-      'turn.send': (request, caller) => threads.send({ ...request, by: caller.pubkey }),
-      'turn.interrupt': ({ threadId }) => threads.interrupt(threadId),
-      'approval.respond': ({ threadId, approvalId, decision }, caller) => threads.respond(threadId, approvalId, decision, caller.pubkey),
+      'turn.send': onThread('turn.send', (request, caller) => threads.send({ ...request, by: caller.pubkey })),
+      'turn.interrupt': onThread('turn.interrupt', ({ threadId }) => threads.interrupt(threadId)),
+      'approval.respond': onThread('approval.respond', ({ threadId, approvalId, decision }, caller) => threads.respond(threadId, approvalId, decision, caller.pubkey)),
 
       'spawn.thread': (request) => spawn().spawnThread(request),
       'spawn.list': () => spawn().list(),

@@ -24,8 +24,9 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
- * WebRTC connections to nodes, and an RPC client on each. A spawned child is reached through its
- * parent, so one connection per host carries all of that host's threads.
+ * WebRTC connections to nodes, and an RPC client on each. Only servers are dialed: a server answers
+ * for the threads in its containers, so one connection per server carries all of its threads.
+ * (A server from before that passes channels on to a container: `via`.)
  */
 export class Connections {
   public readonly relays: Relays;

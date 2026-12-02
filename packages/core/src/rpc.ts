@@ -30,6 +30,9 @@ export class RpcError extends Error {
   static forbidden = (message = 'Not allowed') => new RpcError(-32001, message)
   static notFound = (message: string) => new RpcError(-32004, message)
   static invalid = (message: string) => new RpcError(-32602, message)
+  /** The call never got where it was going (a thread's container that can't be reached): nothing happened, so it's safe to try again */
+  static unreachable = (message: string) => new RpcError(RpcError.UNREACHABLE, message)
+  static readonly UNREACHABLE = -32010
 }
 
 const METHOD_NOT_FOUND = -32601

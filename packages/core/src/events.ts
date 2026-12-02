@@ -168,7 +168,10 @@ export const eventsChannel = (threadId: string) => `events:${threadId}`
  * then a `thread` message whenever one changes. Nothing is sent to it; reopen it to start over.
  */
 export const THREADS_CHANNEL = 'threads'
-/** The same messages, sent by a spawned child up to its parent, which passes them on in its own stream */
+/**
+ * Opened by a spawned child to its parent, which keeps what it hears and answers for the child's
+ * threads from then on (see `ChildMessage`)
+ */
 export const CHILD_THREADS_CHANNEL = 'child-threads'
 /**
  * `folder`, for a node that is a server's container: the server's folder it works in. Its threads'
@@ -193,3 +196,19 @@ export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
     default: return next
   }
 }
+
+/*
+ * The `child-threads` channel. The child sends its threads, all of them on opening and then each
+ * change (ThreadsMessage). The parent answers `sync`: the last seq it holds of each thread. The child
+ * then sends every durable event after those, a snapshot of each thread's live state, `synced`, and
+ * from then on every event as it happens, durable or live. So the parent holds each thread whole, and
+ * a client gets a thread's list, history and live stream from the parent, whether or not the child
+ * is up. A child from before `sync` never answers it: its parent then passes clients through to it
+ */
+export type ToChild = { type: 'sync'; heads: Record<string, number> }
+export type ChildMessage =
+  | ThreadsMessage
+  | { type: 'event'; event: Envelope }
+  | { type: 'live'; threadId: string; event: LiveEvent }
+  | { type: 'snapshot'; threadId: string; items: Item[]; activity: Activity }
+  | { type: 'synced' }

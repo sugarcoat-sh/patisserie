@@ -6,7 +6,7 @@ import { resolvePath, splitLocation } from "@/lib/file-links";
 import type { Connections } from "./connections";
 import type { Desktop } from "./desktop";
 import type { Servers } from "./servers";
-import { routeOf, type Thread, type Threads } from "./threads";
+import type { Thread, Threads } from "./threads";
 
 export type FilesDeps = {
   /** What turns changed, kept: a turn's changes never change, and asking again would wake its node */
@@ -87,7 +87,7 @@ export class Files {
   }
 
   public async read(threadId: string, path: string, limit?: number): Promise<FileContent> {
-    return (await this.rpc(threadId)).call('fs.read', { path, ...(limit ? { limit } : {}) });
+    return (await this.rpc(threadId)).call('fs.read', { path, threadId, ...(limit ? { limit } : {}) });
   }
 
   /**
@@ -112,7 +112,7 @@ export class Files {
   }
 
   public async list(threadId: string, path: string): Promise<{ path: string; entries: FsEntry[] }> {
-    return (await this.rpc(threadId)).call('fs.list', { path, hidden: true });
+    return (await this.rpc(threadId)).call('fs.list', { path, hidden: true, threadId });
   }
 
   /** Whether files of this thread can be shown in this computer's file manager */
@@ -186,10 +186,12 @@ export class Files {
     return list;
   }
 
+  /** The thread's server, which reads files where the thread runs (`threadId`): in its container, say */
   private async rpc(threadId: string) {
     const thread = this.threads.get(threadId);
     if (!thread) throw new Error('No such thread');
-    return this.connections.rpc(thread.nodeId, routeOf(thread));
+    const { node, via } = this.threads.route(thread);
+    return this.connections.rpc(node, via);
   }
 }
 

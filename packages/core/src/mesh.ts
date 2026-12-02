@@ -16,7 +16,11 @@ export type HarnessId = 'claude' | 'codex' | 'pi'
 
 /** What a peer says it can do. Saying so grants nothing: authority comes from signed records */
 /** `update`: it updates itself from the release feed (see UpdateStatus) */
-export type Capability = 'ui' | 'spawn' | 'ssh' | 'relay' | 'gpu' | 'update' | `harness:${HarnessId}`
+/**
+ * `children`: a spawner that answers for its children's threads (their list, events and calls), so a
+ * client only ever talks to it. Spawners from before it are passed through to the child
+ */
+export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | `harness:${HarnessId}`
 
 export type Role = 'admin' | 'spawner'
 

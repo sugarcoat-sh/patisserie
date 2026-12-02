@@ -1,6 +1,6 @@
 # @patisserie/orchestrator
 
-meshd that starts a child node for each new thread, reached through the orchestrator. Where the child runs is the runtime (`MESHD_RUNTIME`):
+meshd that starts a child node for each new thread. Where the child runs is the runtime (`MESHD_RUNTIME`):
 
 | Runtime  | Each thread runs                                                                 |
 | -------- | -------------------------------------------------------------------------------- |
@@ -9,6 +9,24 @@ meshd that starts a child node for each new thread, reached through the orchestr
 | `host`   | as a plain meshd process on this machine, in its folder, with the user's full access  |
 
 It uses `@patisserie/core` and `@patisserie/meshd` from the workspace (`npm install` at the repository root). `npm run build` bundles it, with meshd beside it (the host runtime runs that), into `dist/`.
+
+### The orchestrator answers for its threads
+
+Devices only ever talk to the orchestrator, never to its children. Each child reports its threads up
+to it over the connection it keeps to its parent, events and all, and the orchestrator keeps them
+(beside its own, in `meshd.db`). So the app gets a thread's place in the list, its whole history
+and its live stream from the orchestrator, whether or not its container is up:
+
+- A thread is listed from the moment its container is spawned, before the child says anything
+- Archiving (or unarchiving) is kept by the orchestrator, for every device now, and passed on to the
+  child next time it's up. Archiving never wakes a container
+- A message, a stop, an approval, a diff or a file read (`fs.*` with a `threadId`) is passed on to
+  the child on the device's behalf, waking it if it's asleep. If the child can't be reached, the device
+  is told so (`RpcError.UNREACHABLE`) and the app keeps the message in its outbox
+
+Children from before this (an image from an older release) send no events: the orchestrator passes
+the device through to them for those, as it used to. The app does the same with orchestrators from
+before this (no `children` capability).
 
 ## The published image
 

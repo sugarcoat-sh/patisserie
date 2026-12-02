@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
+import { RpcError } from '@patisserie/core'
+
 import { Messages } from '../src/services/messages'
 import type { Thread } from '../src/services/threads'
 import { BaseStorage } from '../src/utils/base-storage'
@@ -17,25 +19,40 @@ class MemoryStorage extends BaseStorage {
 const options = { model: 'm', harness: 'codex', effort: 'medium', approval: 'auto' } as never
 const text = (value: string) => [{ type: 'text' as const, text: value }]
 
-/** A thread already on its node, a server that can be switched off, and what reached it */
-function setup(storage = new MemoryStorage()) {
+/**
+ * A thread already on its node (in a container, with `inContainer`), a server that can be switched
+ * off, a container that can be too, and what reached it
+ */
+function setup(storage = new MemoryStorage(), { inContainer = false } = {}) {
   const thread: Thread = {
-    id: 't1', name: 'Thread', description: '', status: 'idle' as never, serverId: 's1', nodeId: 's1', folder: '/code',
+    id: 't1', name: 'Thread', description: '', status: 'idle' as never, serverId: 's1', nodeId: inContainer ? 'c1' : 's1', folder: '/code',
     updatedAt: 0, seenAt: null, archivedAt: null, meta: { headSeq: 0, activity: 'idle' } as never,
   }
   const sent: string[] = []
-  const server = { up: false }
+  const server = { up: false, container: true }
+  const reached: string[] = []
   const connections = {
-    rpc: vi.fn(async () => {
+    rpc: vi.fn(async (node: string) => {
+      reached.push(node)
       if (!server.up) throw new Error('No route')
-      return { call: async (_method: string, params: { input: { text: string }[] }) => (sent.push(params.input[0]!.text), { ok: true }) }
+      return {
+        call: async (_method: string, params: { input: { text: string }[] }) => {
+          // The server is up, but the thread's container can't be reached: nothing was sent
+          if (!server.container) throw new RpcError(RpcError.UNREACHABLE, 'Couldn’t reach the thread’s container')
+          sent.push(params.input[0]!.text)
+          return { ok: true }
+        },
+      }
     }),
     channel: vi.fn(async () => { throw new Error('No route') }),
     drop: vi.fn(),
   }
-  const threads = { threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn() }
+  const threads = {
+    threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn(),
+    route: (of: Thread) => ({ node: of.serverId }),
+  }
   const messages = new Messages({ storage, threads: threads as never, servers: {} as never, connections: connections as never })
-  return { messages, sent, server, storage }
+  return { messages, sent, server, storage, reached }
 }
 
 describe('the outbox', () => {
@@ -88,6 +105,24 @@ describe('the outbox', () => {
     expect(sent).toEqual(['hello'])
   })
 
+  it('keeps what the server couldn’t pass on to the thread’s container, and sends it once it can', async () => {
+    const { messages, sent, server, reached } = setup(undefined, { inContainer: true })
+    server.up = true
+    server.container = false
+    await messages.start()
+
+    await messages.send('t1', text('later'), options)
+    expect(sent).toEqual([])
+    expect(messages.queued.value.t1).toHaveLength(1)
+    expect(messages.unsent.value.t1).toBeUndefined()
+    // Only ever the server, never the container
+    expect(new Set(reached)).toEqual(new Set(['s1']))
+
+    server.container = true
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sent).toEqual(['later'])
+  })
+
   it('outlasts a reload', async () => {
     const storage = new MemoryStorage()
     const first = setup(storage)
@@ -124,6 +159,7 @@ describe('a new thread’s first message', () => {
     }
     const threads = {
       threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(),
+      route: (of: Thread) => ({ node: of.serverId }),
       // The container is starting: the thread is on its way to existing
       created: vi.fn(() => (thread.meta = { headSeq: 0, activity: 'starting' } as never)),
     }

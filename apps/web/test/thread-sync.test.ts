@@ -82,6 +82,56 @@ describe('Threads following a server', () => {
   })
 })
 
+describe('reaching a thread', () => {
+  test('a thread in a container is reached through its server, which answers for it; through it to the container only on a server from before that', async () => {
+    const { deps, push } = setUp()
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'threads', node: 'server', threads: [meta('here', 100)] })
+    push({ type: 'threads', node: 'child', threads: [meta('boxed', 100)] })
+    const server = deps.servers.get('server') as unknown as { info: { capabilities: string[] } | null }
+
+    // Before the server has said what it can, and once it has
+    expect(threads.route(threads.get('boxed')!)).toEqual({ node: 'server' })
+    server.info = { capabilities: ['spawn', 'children'] }
+    expect(threads.route(threads.get('boxed')!)).toEqual({ node: 'server' })
+    expect(threads.route(threads.get('here')!)).toEqual({ node: 'server' })
+
+    server.info = { capabilities: ['spawn'] }
+    expect(threads.route(threads.get('boxed')!)).toEqual({ node: 'child', via: 'server' })
+    expect(threads.route(threads.get('here')!)).toEqual({ node: 'server' })
+  })
+
+  test('archiving a thread in a container asks its server, which keeps it whether or not the container is up', async () => {
+    const reached: string[] = []
+    const { deps, push } = setUp()
+    deps.connections.rpc = (async (node: string) => {
+      reached.push(node)
+      return { call: async (_method: string, params: { threadId: string }) => ({ ...meta(params.threadId, 200), headSeq: 2, archived: true }) }
+    }) as never
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'threads', node: 'child', threads: [meta('boxed', 100)] })
+    threads.archive('boxed')
+    await tick()
+    await tick()
+    expect(reached).toEqual(['server'])
+    expect(threads.get('boxed')!.archiving).toBeUndefined()
+    expect(threads.get('boxed')!.archivedAt).not.toBeNull()
+  })
+
+  test('a device that wasn’t there when a thread was archived on another learns it from the server', async () => {
+    const { deps, push } = setUp()
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'threads', node: 'child', threads: [meta('boxed', 100)] })
+    expect(threads.sortedThreads.value.map((thread) => thread.id)).toEqual(['boxed'])
+    // What it's sent next time it follows the server: archived, at the same point in the thread
+    push({ type: 'threads', node: 'child', threads: [{ ...meta('boxed', 100), archived: true }] })
+    expect(threads.archivedThreads.value.map((thread) => thread.id)).toEqual(['boxed'])
+  })
+})
+
 describe('archiving', () => {
   test('stays archived while the node hasn’t taken it yet, whatever older news of the thread says', async () => {
     let answer!: (meta: ThreadMeta) => void

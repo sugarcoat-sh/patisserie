@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import {
   RpcError, summarize,
-  type Channel, type Decision, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
+  type Channel, type ChildMessage, type Decision, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
   type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
@@ -50,6 +50,8 @@ export class Threads {
   private readonly deps: ThreadsDeps
   private readonly threads = new Map<string, Thread>()
   private readonly watchers = new Set<(meta: ThreadMeta) => void>()
+  /** Every thread's stream at once (the parent, keeping a copy) */
+  private readonly followers = new Set<(message: ChildMessage) => void>()
 
   private constructor(deps: ThreadsDeps) {
     this.deps = deps
@@ -209,6 +211,22 @@ export class Threads {
     void channel.closed.then(() => thread.subscribers.delete(channel))
   }
 
+  /**
+   * Every thread's stream, for the parent that keeps them: each thread's durable events after the seq
+   * `heads` says it holds (all of them for a thread it doesn't), a snapshot of what's in progress, then
+   * every event of every thread, new ones included, as it happens. Returns a stop
+   */
+  public follow(heads: Record<string, number>, send: (message: ChildMessage) => void): () => void {
+    // Replay and join in one synchronous step, so no event can slip between them
+    for (const thread of this.threads.values()) {
+      const threadId = thread.meta.id
+      for (const event of this.deps.log.since(threadId, heads[threadId] ?? 0)) send({ type: 'event', event })
+      send({ type: 'snapshot', threadId, items: [...thread.inProgress.values()], activity: thread.meta.activity })
+    }
+    this.followers.add(send)
+    return () => void this.followers.delete(send)
+  }
+
   public stop(): void {
     for (const thread of this.threads.values()) this.closeSession(thread)
   }
@@ -329,6 +347,7 @@ export class Threads {
     if (event.type === 'item.started') thread.inProgress.set(event.item.id, structuredClone(event.item))
     if (event.type === 'item.completed') thread.inProgress.delete(event.item.id)
     this.broadcast(thread, envelope)
+    for (const follower of this.followers) follower({ type: 'event', event: envelope })
   }
 
   private live(thread: Thread, event: LiveEvent): void {
@@ -337,6 +356,7 @@ export class Threads {
       this.changed(thread)
     } else applyDelta(thread.inProgress.get(event.itemId), event)
     this.broadcast(thread, event)
+    for (const follower of this.followers) follower({ type: 'live', threadId: thread.meta.id, event })
   }
 
   private changed(thread: Thread): void {
@@ -381,7 +401,7 @@ export class Threads {
   }
 }
 
-function applyDelta(item: Item | undefined, { field, chunk }: Extract<LiveEvent, { type: 'item.delta' }>): void {
+export function applyDelta(item: Item | undefined, { field, chunk }: Extract<LiveEvent, { type: 'item.delta' }>): void {
   if (field === 'text' && (item?.kind === 'assistant_message' || item?.kind === 'reasoning')) item.text = (item.text ?? '') + chunk
   if (field === 'output' && item?.kind === 'command') item.output = (item.output ?? '') + chunk
 }
@@ -392,7 +412,8 @@ const extensionOf = (mimeType?: string) => EXTENSIONS[mimeType ?? ''] ?? 'png'
 const userMessage = (turnId: string, content: UserInput[]): ThreadEvent =>
   ({ type: 'item.completed', turnId, item: { id: crypto.randomUUID(), kind: 'user_message', status: 'completed', content } })
 
-function titleFrom(input: UserInput[]): string {
+/** A thread's first title: its first prompt's first line */
+export function titleFrom(input: UserInput[]): string {
   const text = input.find((part) => part.type === 'text')?.text.trim().split('\n')[0] ?? ''
   return text.length > 60 ? `${text.slice(0, 57)}…` : text || 'New thread'
 }

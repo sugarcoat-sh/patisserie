@@ -124,12 +124,19 @@ export type Api = {
   /** Any member: who are you, and what are you allowed to do? */
   'peer.hello': (params: Hello) => Hello & { grants: Delegation[] }
   'peer.info': () => PeerInfo
-  'fs.list': (params: { path: string; hidden?: boolean }) => { path: string; entries: FsEntry[] }
-  /** Read a file (admins). `limit` bytes at most (default 1 MB) */
-  'fs.read': (params: { path: string; limit?: number }) => FileContent
+  /** `threadId`: on the node that thread runs on (one of this server's containers, say), rather than this one */
+  'fs.list': (params: { path: string; hidden?: boolean; threadId?: string }) => { path: string; entries: FsEntry[] }
+  /** Read a file (admins). `limit` bytes at most (default 1 MB). `threadId`: as for `fs.list` */
+  'fs.read': (params: { path: string; limit?: number; threadId?: string }) => FileContent
   /** Make one folder inside an existing one; returns its full path */
   'fs.mkdir': (params: { path: string }) => { path: string }
 
+  /*
+   * A server with the `children` capability answers for its containers' threads as for its own: the
+   * thread methods, `events:<threadId>` and `fs.*` with a `threadId` reach a thread wherever it runs.
+   * Archiving one is kept by the server, and passed on to the container when it's next up
+   */
+  /** This node's own threads (a server's containers' are on the `threads` channel) */
   'thread.list': (params: { updatedSince?: number }) => ThreadMeta[]
   'thread.create': (params: NewThread) => ThreadMeta
   'thread.update': (params: { threadId: string; title?: string; archived?: boolean }) => ThreadMeta

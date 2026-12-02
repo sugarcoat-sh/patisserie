@@ -49,8 +49,12 @@ export const isUnseen = (thread: Thread): boolean =>
 
 export const isDraft = (thread: Thread): boolean => thread.meta === null;
 
-/** The server a thread in its own container is reached through; undefined when it runs on the server itself */
-export const routeOf = (thread: Thread): Pubkey | undefined => (thread.nodeId !== thread.serverId ? thread.serverId : undefined);
+/**
+ * Where a thread is reached: `node`, through `via` when given. That's its server, which answers for
+ * the threads in its containers too (the `children` capability), so the app never talks to a container.
+ * A server from before that passes the app through to the container instead
+ */
+export type Route = { node: Pubkey; via?: Pubkey };
 
 export type ThreadsDeps = {
   storage: BaseStorage;
@@ -60,8 +64,9 @@ export type ThreadsDeps = {
 
 /**
  * Threads across every server, cached here so they still show while a server is unreachable.
- * Nodes are the source of truth: this follows what they report, plus what only this device knows
- * (which thread is open, what has been seen).
+ * Servers are the source of truth: each reports every thread under it (its own, and its containers',
+ * which it keeps, archives included, whether or not the container is up), and this follows that,
+ * plus what only this device knows (which thread is open, what has been seen).
  */
 /** A server's `threads` channel closed while the server stayed connected: open it again after this */
 const REFOLLOW_DELAY_MS = 2_000;
@@ -138,6 +143,15 @@ export class Threads {
 
   public get(threadId: string): Thread | undefined {
     return this.threads.value.find((thread) => thread.id === threadId);
+  }
+
+  /** Where to reach a thread: its server (see `Route`) */
+  public route(thread: Thread): Route {
+    if (thread.nodeId === thread.serverId) return { node: thread.serverId };
+    // Until the server has said what it can, it's taken to answer for its containers
+    const capabilities = this.servers.get(thread.serverId)?.info?.capabilities;
+    if (capabilities && !capabilities.includes('children')) return { node: thread.nodeId, via: thread.serverId };
+    return { node: thread.serverId };
   }
 
   public select(threadId: string): void {
@@ -232,9 +246,10 @@ export class Threads {
   }
 
   /**
-   * Tell the thread's node it's archived (or not), until it has taken it: a node out of reach now is
+   * Tell the thread's server it's archived (or not), until it has taken it: one out of reach now is
    * asked again, with longer waits between. One that says it can't (it doesn't know the thread, say)
-   * isn't asked again, and the thread stays as the user left it here
+   * isn't asked again, and the thread stays as the user left it here. The server keeps it for every
+   * device, and passes it on to the thread's container whenever that's up
    */
   private async sendArchive(threadId: string): Promise<void> {
     if (this.archiveSending.has(threadId)) return;
@@ -246,7 +261,8 @@ export class Threads {
         const archived = thread?.archiving;
         if (!thread || archived === undefined) return;
         try {
-          const rpc = await this.connections.rpc(thread.nodeId, routeOf(thread));
+          const { node, via } = this.route(thread);
+          const rpc = await this.connections.rpc(node, via);
           const meta = await rpc.call('thread.update', { threadId, archived });
           // Changed again meanwhile: that goes next
           if (thread.archiving !== archived) continue;

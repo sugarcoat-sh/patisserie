@@ -13,7 +13,8 @@ export type ChannelRouterDeps = {
   peers: Peers
   serve: {
     control: (channel: Channel, origin: Pubkey) => void
-    events: (channel: Channel, threadId: string) => void
+    /** A thread's stream: ours, or (a server's) one of its children's. `origin`: who asks */
+    events: (channel: Channel, threadId: string, origin: Pubkey) => void
     /** The thread list, live */
     threads: (channel: Channel) => void
     /** A child of ours reporting its threads */
@@ -36,7 +37,7 @@ export function createChannelRouter({ me, parent, mesh, peers, serve, wake }: Ch
   const accept = (channel: Channel, origin: Pubkey, label: string) => {
     const view = mesh.view
     if (label === 'control') return serve.control(channel, origin)
-    if (label.startsWith('events:') && view.isAdmin(origin)) return serve.events(channel, label.slice('events:'.length))
+    if (label.startsWith('events:') && view.isAdmin(origin)) return serve.events(channel, label.slice('events:'.length), origin)
     if (label === THREADS_CHANNEL && view.isAdmin(origin)) return serve.threads(channel)
     if (label === CHILD_THREADS_CHANNEL && view.nodes.get(origin)?.parent === me.pubkey) return serve.childThreads(channel, origin)
     if (label.startsWith('ssh:') && serve.ssh && view.linked(origin, me.pubkey)) return serve.ssh(channel)

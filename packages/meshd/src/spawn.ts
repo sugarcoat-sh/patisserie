@@ -60,6 +60,13 @@ export type SpawnerDeps = {
   threadsOf?: (node: Pubkey) => ThreadMeta[]
   /** A child whose threads have all been idle this long is suspended until it's needed. 0: never */
   idleMs?: number
+  /**
+   * A thread's container was started: from now on its server lists the thread, whether or not the
+   * child ever reports in. `thread.cwd` is its folder as the child sees it; `folder`, the server's
+   */
+  onspawned?: (node: Pubkey, thread: NewThread, folder: string) => void
+  /** A child was removed for good: whatever was kept of its threads goes too */
+  onremoved?: (node: Pubkey) => void
 }
 
 /** A week: children re-registered by a long-lived spawner never need it, and dead ones fall out */
@@ -186,11 +193,14 @@ export class Spawner {
       if (target.subject !== child.pubkey) await mesh.publish({ type: 'link', from: child.pubkey, to: target.subject })
     }
 
+    // The first thread, as the child runs it: in its folder as it sees it
+    const { image, ...first } = request
+    const thread: NewThread = { ...first, cwd: runtime.workspaceFor?.(request.cwd) ?? '/workspace' }
     await runtime.run({
       node: child.pubkey,
       threadId: request.threadId,
       folder: request.cwd,
-      image: request.image,
+      image,
       env: {
         ...credentials.env,
         ...TRUST_THE_FOLDER,
@@ -202,11 +212,12 @@ export class Spawner {
         MESHD_PARENT: me.pubkey,
         MESHD_NODE_KEY: toHex(child.secret),
         MESHD_MESH_KEY: mesh.meshKeys.map(toHex).join(','),
-        ...await this.boot(child.pubkey, { ...request, cwd: runtime.workspaceFor?.(request.cwd) ?? '/workspace' }),
+        ...await this.boot(child.pubkey, thread),
         ...(sshKey ? { MESHD_SSH: '1', MESHD_SSH_KEY: sshKey.privateKey } : { MESHD_SSH: '0' }),
       },
     })
-    return { node: child.pubkey, threadId: request.threadId, state: 'starting' }
+    this.deps.onspawned?.(child.pubkey, thread, request.cwd)
+    return { node: child.pubkey, threadId: request.threadId, state: 'starting', folder: request.cwd }
   }
 
   /**
@@ -238,8 +249,9 @@ export class Spawner {
     return join(this.bootDir, `${child}.json`)
   }
 
-  /** A child gone: its first thread, if it was kept, goes too */
+  /** A child gone: its first thread, if it was kept, goes too, and what its server kept of its threads */
   private async removed(node: Pubkey): Promise<void> {
+    this.deps.onremoved?.(node)
     await rm(this.bootFile(node), { force: true })
   }
 

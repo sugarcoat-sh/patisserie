@@ -1,12 +1,12 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { ref, watch, type Ref } from "vue";
-import { eventsChannel, type Channel, type Envelope, type FileChange, type Item, type NewThread, type StreamMessage, type TurnStatus, type Usage, type UserInput } from "@patisserie/core";
+import { eventsChannel, RpcError, type Channel, type Envelope, type FileChange, type Item, type NewThread, type StreamMessage, type TurnStatus, type Usage, type UserInput } from "@patisserie/core";
 
 import { projectMessages, turnTimings, type PendingApprovals } from "@/lib/thread-projection";
 import type { ComposerOptions } from "./composer";
 import { withTimeout, type Connections } from "./connections";
 import type { Servers } from "./servers";
-import { isDraft, routeOf, type Thread, type Threads } from "./threads";
+import { isDraft, type Thread, type Threads } from "./threads";
 
 export type ToolState = 'running' | 'awaiting-approval' | 'done' | 'error' | 'denied';
 
@@ -80,8 +80,8 @@ type Stream = {
   live: Map<string, Item>;
   approvals: PendingApprovals;
   channel: Channel | null;
-  /** The node the channel is open to: when the thread turns out to run elsewhere, it's opened again there */
-  node: string | null;
+  /** Where the channel is open to: when the thread is to be reached elsewhere, it's opened again there */
+  route: string | null;
   connecting: boolean;
 }
 
@@ -317,7 +317,8 @@ export class Messages {
       else await this.continue(thread, input, parts);
     } catch (error) {
       delete this.pending.value[threadId];
-      if (error instanceof Unreachable) return unreachable();
+      // The server is there, but the thread's container isn't, and the message never reached it: it waits too
+      if (error instanceof Unreachable || (error instanceof RpcError && error.code === RpcError.UNREACHABLE)) return unreachable();
       this.unsent.value[threadId] = { parts, reason: 'failed' };
       this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
     }
@@ -393,7 +394,7 @@ export class Messages {
   /** Stop the agent's current turn */
   public async stop(threadId: string): Promise<void> {
     const thread = this.threads.get(threadId);
-    if (thread) await (await this.connections.rpc(thread.nodeId, routeOf(thread))).call('turn.interrupt', { threadId });
+    if (thread) await (await this.rpc(thread)).call('turn.interrupt', { threadId });
   }
 
   public approveTool(messageId: string, partIndex: number): void {
@@ -430,7 +431,8 @@ export class Messages {
   }
 
   private async sendTurn(thread: Thread, input: UserInput[], mode: 'steer' | 'queue', basedOn: number) {
-    const rpc = await this.reach(thread.nodeId, routeOf(thread));
+    const { node, via } = this.threads.route(thread);
+    const rpc = await this.reach(node, via);
     return rpc.call('turn.send', { threadId: thread.id, turnId: crypto.randomUUID(), input, basedOn, mode });
   }
 
@@ -453,7 +455,13 @@ export class Messages {
     const thread = this.threads.activeThread.value;
     const part = thread && this.activePath(thread.id).find((message) => message.id === messageId)?.parts[partIndex];
     if (!thread || part?.type !== 'tool' || !part.approvalId) return;
-    await (await this.connections.rpc(thread.nodeId, routeOf(thread))).call('approval.respond', { threadId: thread.id, approvalId: part.approvalId, decision });
+    await (await this.rpc(thread)).call('approval.respond', { threadId: thread.id, approvalId: part.approvalId, decision });
+  }
+
+  /** The RPC client for where the thread is reached: its server */
+  private rpc(thread: Thread) {
+    const { node, via } = this.threads.route(thread);
+    return this.connections.rpc(node, via);
   }
 
   private liveThreads(): Thread[] {
@@ -464,21 +472,26 @@ export class Messages {
     for (const thread of this.liveThreads()) void this.subscribe(thread);
   }
 
-  /** Open the thread's events channel, picking up after the last event we hold */
+  /**
+   * Open the thread's events channel, picking up after the last event we hold. It's the server's: it
+   * keeps its containers' threads, so this needs no container to be up, and wakes none
+   */
   private async subscribe(thread: Thread): Promise<void> {
     const stream = this.stream(thread.id);
     if (stream.connecting) return;
+    const { node, via } = this.threads.route(thread);
+    const route = `${node}/${via ?? ''}`;
     if (stream.channel) {
-      if (stream.node === thread.nodeId) return;
-      // Subscribed where the thread was thought to be (its server, while its container was set up)
+      if (stream.route === route) return;
+      // Subscribed where the thread was reached before (its container, through a server that has since updated)
       stream.channel.close();
       stream.channel = null;
     }
     stream.connecting = true;
     try {
-      const channel = await this.connections.channel(thread.nodeId, eventsChannel(thread.id), routeOf(thread));
+      const channel = await this.connections.channel(node, eventsChannel(thread.id), via);
       stream.channel = channel;
-      stream.node = thread.nodeId;
+      stream.route = route;
       channel.onmessage = (data) => this.receive(thread.id, stream, JSON.parse(String(data)));
       void channel.closed.then(() => {
         if (stream.channel !== channel) return;
@@ -593,7 +606,7 @@ export class Messages {
   private stream(threadId: string): Stream {
     let stream = this.streams.get(threadId);
     if (!stream) {
-      stream = { events: [], live: new Map(), approvals: new Map(), channel: null, node: null, connecting: false };
+      stream = { events: [], live: new Map(), approvals: new Map(), channel: null, route: null, connecting: false };
       this.streams.set(threadId, stream);
     }
     return stream;

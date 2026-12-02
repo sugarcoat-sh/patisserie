@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
 import {
-  ADVERT_INTERVAL_SECONDS, createAdvert, fingerprint, fromHex, MeshSync, Peers, RelayPool, relayNodes, Routes, RpcClient, serveRpc, toNpub,
+  ADVERT_INTERVAL_SECONDS, createAdvert, eventsChannel, fingerprint, forwardedLabel, fromHex, MeshSync, Peers, pipe, RelayPool, relayNodes, Routes,
+  RpcClient, RpcError, serveRpc, toNpub,
   type Api, type Capability, type Channel, type PeerInfo, type Pubkey,
 } from '@patisserie/core'
 
@@ -12,7 +13,7 @@ import { createChannelRouter } from './channels'
 import { VERSION, type MeshdConfig } from './config'
 import { Credentials } from './credentials'
 import { Delegation } from './delegation'
-import { createHandlers } from './handlers'
+import { createHandlers, type CallChild } from './handlers'
 import { ClaudeHarness } from './harness/claude'
 import { CodexHarness } from './harness/codex/codex'
 import type { HarnessAdapter } from './harness/harness'
@@ -27,6 +28,7 @@ import { nodeCommand, sleep, which } from './platform'
 import { Spawner, type ContainerRuntime } from './spawn'
 import { SshBridge } from './ssh'
 import { Checkpoints } from './threads/checkpoints'
+import { ChildLog, ChildThreads } from './threads/children'
 import { EventLog } from './threads/event-log'
 import { reportToParent, ThreadFeed } from './threads/feed'
 import type { Updater } from './updates'
@@ -143,11 +145,51 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     imageDir: join(config.stateDir, 'images'),
   })
 
-  const spawner = runtime && new Spawner({
+  const spawner: Spawner | undefined = runtime && new Spawner({
     me, config, mesh, credentials, runtime, rpc,
     harnesses: harnesses.map((harness) => harness.id),
-    threadsOf: (node) => feed.childThreads(node),
+    threadsOf: (node) => children.threadsOf(node),
     idleMs: config.childIdleMinutes * 60_000,
+    onspawned: (node, thread, folder) => children.spawned(node, thread, folder),
+    onremoved: (node) => children.forget(node),
+  })
+
+  /**
+   * A channel to a child of ours, as `label` asks (on a client's behalf, `from:<client>:…`), over the
+   * connection it keeps to us. `act`: what asks it to act (a call, not watching): a child that isn't
+   * connected is woken if it's asleep, and dialed. Watching never does either: a child connects to us
+   * by itself when it's up, and dialing it as it does would cut one of the two connections short
+   */
+  const reachChild = async (child: Pubkey, label: string, { act }: { act: boolean }): Promise<Channel> => {
+    try {
+      const connected = peers.get(child)
+      if (connected) return await connected.open(label)
+      if (!act) throw new Error('it isn’t connected')
+      const woken = spawner ? await spawner.wake(child).catch(() => false) : false
+      const peer = await peers.connect(child).catch(async (error: unknown) => {
+        if (!woken) throw error
+        await sleep(WAKE_RETRY_DELAY_MS)
+        return peers.connect(child)
+      })
+      return await peer.open(label)
+    } catch (error) {
+      throw RpcError.unreachable(`Couldn’t reach the thread’s container: ${error instanceof Error ? error.message : error}`)
+    }
+  }
+  const callChild: CallChild = async <M extends keyof Api & string>(child: Pubkey, caller: Pubkey, method: M, params: Parameters<Api[M]>[0]) => {
+    const client = new RpcClient<Api>(await reachChild(child, forwardedLabel(caller, 'control'), { act: true }))
+    try {
+      return await client.call(method, ...[params] as Parameters<Api[M]>)
+    } finally {
+      client.close()
+    }
+  }
+  // What this server holds of its children's threads, so clients ask it, never the children
+  const children: ChildThreads = new ChildThreads({
+    store: new ChildLog(join(config.stateDir, 'meshd.db')),
+    folderOf: async (child): Promise<string | undefined> => spawner?.folderOf(child),
+    archive: (child, by, threadId, archived) => callChild(child, by, 'thread.update', { threadId, archived }),
+    warn: (message) => console.warn(message),
   })
 
   delegation = new Delegation({ me: me.pubkey, config, mesh, threads, spawner, rpc })
@@ -156,7 +198,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...harnesses.map((harness) => `harness:${harness.id}` as const),
     'relay',
     ...(ssh ? ['ssh' as const] : []),
-    ...(spawner ? ['spawn' as const] : []),
+    ...(spawner ? ['spawn' as const, 'children' as const] : []),
     ...(updater ? ['update' as const] : []),
   ]
   const info = async (): Promise<PeerInfo> => ({
@@ -169,8 +211,11 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   })
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
 
-  const feed: ThreadFeed = new ThreadFeed(me.pubkey, threads, async (child): Promise<string | undefined> => spawner?.folderOf(child))
-  const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, delegation, parent: config.parent, bridge: config.bridge, updater })
+  const feed = new ThreadFeed(me.pubkey, threads, children)
+  const handlers = createHandlers({
+    hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
+    children, callChild,
+  })
   const route = createChannelRouter({
     me,
     parent: config.parent,
@@ -178,9 +223,16 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     peers,
     serve: {
       control: (channel, origin) => serveRpc(channel, handlers, { pubkey: origin, get admin() { return mesh.view.isAdmin(origin) } }),
-      events: (channel, threadId) => threads.subscribe(threadId, channel),
+      events: (channel, threadId, origin) => {
+        if (threads.has(threadId)) return threads.subscribe(threadId, channel)
+        const child = children.nodeOf(threadId)
+        if (!child) return channel.close()
+        if (children.mirrored(child)) return children.subscribe(threadId, channel)
+        // A child from before it sent its events up: the client is passed through to it, if it's up
+        void reachChild(child, forwardedLabel(origin, eventsChannel(threadId)), { act: false }).then((onward) => pipe(channel, onward), () => channel.close())
+      },
       threads: (channel) => feed.serve(channel),
-      childThreads: (channel, child) => feed.attachChild(channel, child),
+      childThreads: (channel, child) => children.attach(channel, child),
       ssh: ssh && ((channel) => ssh.accept(channel)),
     },
     wake: spawner && ((target) => spawner.wake(target)),
@@ -261,6 +313,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       stopReporting()
       spawner?.stopSweeping()
       feed.stop()
+      children.stop()
       peers.stop()
       mesh.stop()
       threads.stop()
@@ -269,6 +322,9 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     },
   }
 }
+
+/** A woken child is booting: after a first failed connection, wait this long and try once more */
+const WAKE_RETRY_DELAY_MS = 2_000
 
 /** What an agent is told about starting threads of its own */
 function spawnContext(cli: string, nodes: string[]): string {

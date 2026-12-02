@@ -18,8 +18,8 @@ import { startRelay } from '@patisserie/core/dev-relay'
 
 /*
  * The whole path, in one process: a node advertises, an admin adopts it over Nostr, connects over
- * WebRTC and runs a thread; then the node spawns a child (with a fake container runtime) and the
- * admin reaches the child through it.
+ * WebRTC and runs a thread; then the node spawns a child (with a fake container runtime), and the
+ * admin follows and drives the child's thread through the node, never the child itself.
  */
 
 /** Replies "echo: <input>" and ends the turn */
@@ -216,12 +216,15 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   await waitFor(() => later.get(threadId)?.archived)
   again.close()
 
-  // A thread in its own container, reached through the parent
+  // A thread in its own container. The node answers for it: it's listed as soon as it's spawned
+  expect((await rpc.call('peer.info')).capabilities).toContain('children')
   const childThread = crypto.randomUUID()
   const child = await rpc.call('spawn.thread', { threadId: childThread, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'from a child' }] })
+  await waitFor(() => listed.get(childThread)?.node === child.node)
   await waitFor(() => admin.view.nodes.get(child.node)?.parent === advert.pubkey)
 
-  const childEvents = follow(() => peers.open(child.node, eventsChannel(childThread), advert.pubkey))
+  // Its events come from the node, which keeps what the child sends it
+  const childEvents = follow(() => peers.open(advert.pubkey, eventsChannel(childThread)))
   await waitFor(() => childEvents.some((event) => event.type === 'turn.completed'))
   const childReply = childEvents.find((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message')
   expect(childReply?.type === 'item.completed' && childReply.item.kind === 'assistant_message' && childReply.item.text).toBe('echo: from a child')
@@ -229,13 +232,23 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   // The child's thread reached the list through the parent, without asking
   await waitFor(() => listed.get(childThread)?.node === child.node && listed.get(childThread)!.meta.activity === 'idle')
 
+  // The next message goes to the node too, which passes it on
+  const sent = await rpc.call('turn.send', { threadId: childThread, turnId: crypto.randomUUID(), input: [{ type: 'text', text: 'again' }], basedOn: listed.get(childThread)!.meta.headSeq, mode: 'queue' })
+  expect(sent).toEqual({ ok: true })
+  await waitFor(() => childEvents.some((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message' && event.item.text === 'echo: again'))
+
+  // A device that opens the thread only now gets all of it from the node
+  const late = await subscribe(await retry(() => peers.open(advert.pubkey, eventsChannel(childThread))))
+  await waitFor(() => late.some((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message' && event.item.text === 'echo: again'))
+  expect(late.filter((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message')).toHaveLength(2)
+
   // A first message too big for a container's environment (a pasted image, say: Linux takes no
   // variable over 128 KiB) comes from the parent instead
   const bigThread = crypto.randomUUID()
   const big = 'x'.repeat(200 * 1024)
   const bigChild = await rpc.call('spawn.thread', { threadId: bigThread, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: big }] })
   await waitFor(() => admin.view.nodes.get(bigChild.node)?.parent === advert.pubkey)
-  const bigEvents = follow(() => peers.open(bigChild.node, eventsChannel(bigThread), advert.pubkey))
+  const bigEvents = follow(() => peers.open(advert.pubkey, eventsChannel(bigThread)))
   const bigReply = await waitFor(() => bigEvents.find((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message'), 30_000)
   expect(bigReply.type === 'item.completed' && bigReply.item.kind === 'assistant_message' && bigReply.item.text).toBe(`echo: ${big}`)
   expect(childEnvs.at(-1)).toMatchObject({ MESHD_BOOT_THREAD_FROM_PARENT: bigThread })
@@ -261,6 +274,19 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   expect(await callLocal(socket, 'thread-status', [childThread, helperThread])).toContain('completed')
   // Someone else's thread can't be read by a node that didn't start it
   await expect(rpc.call('thread.childDone', { threadId: childThread, child: helperThread, status: 'completed', result: 'x' })).rejects.toThrow()
+
+  // Archived through the node: archived for whoever follows the list from now on, and the child has it
+  expect(await rpc.call('thread.update', { threadId: childThread, archived: true })).toMatchObject({ archived: true })
+  await waitFor(() => listed.get(childThread)?.meta.archived)
+  const afterwards = new Map<string, ThreadMeta>()
+  const reopened = await peers.open(advert.pubkey, THREADS_CHANNEL)
+  reopened.onmessage = (data) => {
+    const message = JSON.parse(String(data)) as ThreadsMessage
+    for (const meta of message.type === 'threads' ? message.threads : [message.meta]) afterwards.set(meta.id, meta)
+  }
+  await waitFor(() => afterwards.get(childThread)?.archived)
+  await waitFor(() => childEvents.some((event) => event.type === 'thread.updated' && event.patch.archived === true))
+  reopened.close()
 }, 90_000)
 
 test('links: a child asks for one, a rotation keeps everyone current', async () => {
