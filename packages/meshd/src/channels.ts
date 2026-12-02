@@ -3,6 +3,8 @@ import {
   type Channel, type Keypair, type MeshSync, type Peers, type Pubkey,
 } from '@patisserie/core'
 
+import { sleep } from './platform'
+
 export type ChannelRouterDeps = {
   me: Keypair
   /** Our spawner, the one peer whose word we take on who a forwarded channel is from */
@@ -18,6 +20,11 @@ export type ChannelRouterDeps = {
     childThreads: (channel: Channel, child: Pubkey) => void
     ssh?: (channel: Channel) => void
   }
+  /**
+   * Before a channel that asks `target` to act (its `control` channel) is passed on: start it if it's
+   * a suspended child of ours. True when it was, so the connection gets a second try while it boots
+   */
+  wake?: (target: Pubkey) => Promise<boolean>
 }
 
 /**
@@ -25,7 +32,7 @@ export type ChannelRouterDeps = {
  * `from` is the peer the channel arrived from; who it's really from (its origin) can differ when
  * it was relayed, and is only believed with proof: a parent's word, or a sealed channel's handshake
  */
-export function createChannelRouter({ me, parent, mesh, peers, serve }: ChannelRouterDeps) {
+export function createChannelRouter({ me, parent, mesh, peers, serve, wake }: ChannelRouterDeps) {
   const accept = (channel: Channel, origin: Pubkey, label: string) => {
     const view = mesh.view
     if (label === 'control') return serve.control(channel, origin)
@@ -50,7 +57,13 @@ export function createChannelRouter({ me, parent, mesh, peers, serve }: ChannelR
     const { sealed, hops } = routeAhead(label)
     if ((!proven && !sealed) || hops > MAX_HOPS) return channel.close()
     try {
-      pipe(channel, await (await peers.connect(target)).open(forwardedLabel(origin, label)))
+      const woken = innermostLabel(label) === 'control' && wake ? await wake(target) : false
+      const peer = await peers.connect(target).catch(async (error: unknown) => {
+        if (!woken) throw error
+        await sleep(WAKE_RETRY_DELAY_MS)
+        return peers.connect(target)
+      })
+      pipe(channel, await peer.open(forwardedLabel(origin, label)))
     } catch {
       channel.close()
     }
@@ -82,6 +95,15 @@ export function createChannelRouter({ me, parent, mesh, peers, serve }: ChannelR
     channel.close()
   }
   return route
+}
+
+/** A woken child is booting: after a first failed connection, wait this long and try once more */
+const WAKE_RETRY_DELAY_MS = 2_000
+
+/** The label a route ends in, past its hops and seal: what the last node is asked for */
+function innermostLabel(label: string): string {
+  for (let next = parseRoutedLabel(label); next; next = parseRoutedLabel(label)) label = next.label
+  return unsealedLabel(label) ?? label
 }
 
 /** What's left of a route: how many more hops, and whether it ends sealed for its last node */

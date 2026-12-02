@@ -191,6 +191,8 @@ class PiSession implements HarnessSession {
     const usage: Usage = {
       inputTokens: replies.reduce((sum, reply) => sum + reply.usage.input, 0),
       outputTokens: replies.reduce((sum, reply) => sum + reply.usage.output, 0),
+      cacheReadTokens: replies.reduce((sum, reply) => sum + (reply.usage.cacheRead ?? 0), 0),
+      cacheWriteTokens: replies.reduce((sum, reply) => sum + (reply.usage.cacheWrite ?? 0), 0),
       costUsd: replies.reduce((sum, reply) => sum + reply.usage.cost.total, 0),
     }
     const last = replies.at(-1)

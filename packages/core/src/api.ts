@@ -1,6 +1,6 @@
 import type { Pubkey } from './keys'
 import type { Capability, Delegation, HarnessId } from './mesh'
-import type { ApprovalPolicy, Decision, FileChange, ThreadMeta, UserInput } from './events'
+import type { ApprovalPolicy, Decision, FileChange, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
 
 /*
  * The RPC surface a node serves on its `control` channel. A method is only served when the
@@ -63,9 +63,35 @@ export type NewThread = {
   approval: ApprovalPolicy
   /** The first turn starts with the thread */
   input: UserInput[]
+  /** Started by another thread's agent */
+  parent?: ThreadParent
 }
 
-export type SpawnedChild = { node: Pubkey; threadId: string; state: 'starting' | 'running' | 'exited' }
+/** What a thread's agent asks for with `meshd spawn-thread`: the node it lands on picks the folder when none is given */
+export type DelegatedThread = Omit<NewThread, 'cwd'> & { cwd?: string }
+
+export type SpawnedChild = {
+  node: Pubkey
+  threadId: string
+  state: 'starting' | 'running' | 'exited'
+  /** The host folder it works in, when the runtime knows */
+  folder?: string
+}
+
+/** A file's contents, for the app's file viewer */
+export type FileContent = {
+  path: string
+  size: number
+  /** Epoch ms */
+  modifiedAt: number
+  /** Text up to the limit asked for; absent for a binary file */
+  text?: string
+  /** For a binary file, or text past the limit: base64, up to the limit */
+  base64?: string
+  truncated: boolean
+  binary: boolean
+}
+
 
 export type SendResult = { ok: true } | { error: 'stale'; headSeq: number } | { error: 'turn_ended' }
 
@@ -73,7 +99,9 @@ export type Api = {
   /** Any member: who are you, and what are you allowed to do? */
   'peer.hello': (params: Hello) => Hello & { grants: Delegation[] }
   'peer.info': () => PeerInfo
-  'fs.list': (params: { path: string }) => { path: string; entries: FsEntry[] }
+  'fs.list': (params: { path: string; hidden?: boolean }) => { path: string; entries: FsEntry[] }
+  /** Read a file (admins). `limit` bytes at most (default 1 MB) */
+  'fs.read': (params: { path: string; limit?: number }) => FileContent
   /** Make one folder inside an existing one; returns its full path */
   'fs.mkdir': (params: { path: string }) => { path: string }
 
@@ -81,6 +109,15 @@ export type Api = {
   'thread.create': (params: NewThread) => ThreadMeta
   'thread.update': (params: { threadId: string; title?: string; archived?: boolean }) => ThreadMeta
   'thread.diff': (params: { threadId: string; turnId?: string }) => { files: FileChange[] }
+  /**
+   * Start a thread for another thread's agent. Admins, nodes linked to this one, and this node's
+   * children may ask. Lands in a container of its own when this node can start them
+   */
+  'thread.delegate': (params: DelegatedThread) => { node: Pubkey; threadId: string }
+  /** A thread's summary and latest reply. Admins, or the node of the thread that started it */
+  'thread.read': (params: { threadId: string }) => { meta: ThreadMeta; result: string }
+  /** From a thread started by one of ours, to the node of the thread that started it: a turn there ended */
+  'thread.childDone': (params: { threadId: string; child: string; status: TurnStatus; result: string }) => void
 
   'turn.send': (params: { threadId: string; turnId: string; input: UserInput[]; basedOn: number; mode: 'steer' | 'queue' }) => SendResult
   'turn.interrupt': (params: { threadId: string }) => void

@@ -57,7 +57,13 @@ const MODELS: ModelInfo[] = [
  * overloaded) still comes as subtype "success", with `is_error` set and the error text in `result`
  */
 export function turnEnded(message: SDKResultMessage, interrupting: boolean): Extract<HarnessEvent, { type: 'turn.ended' }> {
-  const usage = { inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens, costUsd: message.total_cost_usd }
+  const usage = {
+    inputTokens: message.usage.input_tokens,
+    outputTokens: message.usage.output_tokens,
+    cacheReadTokens: message.usage.cache_read_input_tokens ?? 0,
+    cacheWriteTokens: message.usage.cache_creation_input_tokens ?? 0,
+    costUsd: message.total_cost_usd,
+  }
   if (interrupting) return { type: 'turn.ended', status: 'interrupted', usage }
   if (message.subtype !== 'success') {
     return { type: 'turn.ended', status: 'failed', usage, error: message.errors.join('\n') || message.subtype.replace(/^error_/, '').replaceAll('_', ' ') }

@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readdir } from 'node:fs/promises'
+import { mkdir, open, readdir, stat } from 'node:fs/promises'
+import { isUtf8 } from 'node:buffer'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
-import { RpcError, type Api, type Delegation, type FsEntry, type Handlers, type Hello, type MeshSync, type PeerInfo, type Pubkey } from '@patisserie/core'
+import { RpcError, type Api, type Delegation as Grant, type FileContent, type FsEntry, type Handlers, type Hello, type MeshSync, type PeerInfo, type Pubkey } from '@patisserie/core'
 
 import type { Credentials } from './credentials'
+import type { Delegation } from './delegation'
 import type { Links } from './links'
 import type { Logins } from './logins'
 import type { Spawner } from './spawn'
@@ -15,7 +17,7 @@ import type { Threads } from './threads/threads'
 export type Caller = { pubkey: Pubkey; readonly admin: boolean }
 
 export type HandlersDeps = {
-  hello: Hello & { grants: () => Delegation[] }
+  hello: Hello & { grants: () => Grant[] }
   info: () => Promise<PeerInfo>
   mesh: MeshSync
   threads: Threads
@@ -23,6 +25,7 @@ export type HandlersDeps = {
   links: Links
   logins: Logins
   spawner?: Spawner
+  delegation: Delegation
   /** The node that spawned this one, if any: it may push credentials too */
   parent?: Pubkey
   /** A bridge only says who it is: it holds no credentials and runs nothing */
@@ -45,7 +48,7 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, spawner, parent }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, spawner, delegation, parent }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
@@ -55,13 +58,18 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
     'peer.hello': () => ({ version: hello.version, capabilities: hello.capabilities, grants: hello.grants() }),
     'peer.info': () => info(),
     'link.request': ({ target }, caller) => links.grant(caller.pubkey, target),
+    // Threads that start threads: each checks who's asking itself (linked nodes, children, the parent thread's node)
+    'thread.delegate': (request, caller) => delegation.start(request, caller.pubkey, caller.admin),
+    'thread.read': ({ threadId }, caller) => delegation.read(threadId, caller.pubkey, caller.admin),
+    'thread.childDone': (params, caller) => delegation.childDone(params, caller.pubkey),
     'creds.push': async ({ env }, caller) => {
       if (!caller.admin && caller.pubkey !== parent) throw RpcError.forbidden()
       await credentials.replace(env)
       await spawner?.shareCredentials(env)
     },
     ...adminOnly({
-      'fs.list': ({ path }) => listFolder(path),
+      'fs.list': ({ path, hidden }) => listFolder(path, { hidden }),
+      'fs.read': ({ path, limit }) => readFile(path, limit),
       'fs.mkdir': ({ path }) => makeFolder(path),
 
       'thread.list': ({ updatedSince }) => threads.list(updatedSince),
@@ -85,7 +93,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
   }
 }
 
-type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push'>
+type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'thread.delegate' | 'thread.read' | 'thread.childDone'>
 
 function adminOnly(handlers: AdminHandlers): AdminHandlers {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, (params: unknown, caller: Caller) => {
@@ -94,19 +102,53 @@ function adminOnly(handlers: AdminHandlers): AdminHandlers {
   }])) as AdminHandlers
 }
 
-/** For the folder picker: visible entries, folders first, noting which are git repositories */
-async function listFolder(path: string): Promise<{ path: string; entries: FsEntry[] }> {
+/**
+ * For the folder picker and the file browser: entries, folders first, noting which are git
+ * repositories. Hidden ones (dotfiles) only when asked for
+ */
+async function listFolder(path: string, { hidden = false }: { hidden?: boolean } = {}): Promise<{ path: string; entries: FsEntry[] }> {
   const folder = expand(path)
   const dirents = await readdir(folder, { withFileTypes: true }).catch(() => {
     throw RpcError.notFound(`Can’t open ${folder}`)
   })
   const entries = dirents
-    .filter((dirent) => !dirent.name.startsWith('.'))
+    .filter((dirent) => hidden ? dirent.name !== '.git' : !dirent.name.startsWith('.'))
     .map((dirent): FsEntry => dirent.isDirectory()
       ? { name: dirent.name, kind: 'dir', isGitRepo: existsSync(join(folder, dirent.name, '.git')) }
       : { name: dirent.name, kind: 'file' })
     .sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))
   return { path: folder, entries }
+}
+
+const READ_LIMIT = 1024 * 1024
+const READ_LIMIT_MAX = 8 * 1024 * 1024
+
+/** A file for the app's viewer: text when it reads as text, otherwise its bytes; up to `limit` either way */
+async function readFile(path: string, limit = READ_LIMIT): Promise<FileContent> {
+  const file = expand(path)
+  const info = await stat(file).catch(() => {
+    throw RpcError.notFound(`Can’t open ${file}`)
+  })
+  if (!info.isFile()) throw RpcError.invalid(`${file} isn’t a file`)
+  const size = Math.min(info.size, Math.max(1, Math.min(limit, READ_LIMIT_MAX)))
+  const handle = await open(file, 'r')
+  try {
+    const buffer = Buffer.alloc(size)
+    const { bytesRead } = await handle.read(buffer, 0, size, 0)
+    const bytes = buffer.subarray(0, bytesRead)
+    const binary = bytes.includes(0) || !isUtf8(bytes)
+    const truncated = info.size > bytesRead
+    return {
+      path: file,
+      size: info.size,
+      modifiedAt: info.mtimeMs,
+      truncated,
+      binary,
+      ...(binary ? { base64: bytes.toString('base64') } : { text: bytes.toString('utf8') }),
+    }
+  } finally {
+    await handle.close()
+  }
 }
 
 /** Paths as the app sends them: absolute, or under ~ */

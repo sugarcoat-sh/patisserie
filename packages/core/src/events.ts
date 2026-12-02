@@ -23,6 +23,17 @@ export type Activity = 'idle' | 'starting' | 'requesting' | 'thinking' | 'runnin
 
 export type TurnStatus = 'completed' | 'interrupted' | 'failed'
 
+/** A thread started by another thread's agent (`meshd spawn-thread`), and where it reports back */
+export type ThreadParent = {
+  node: Pubkey
+  threadId: string
+  /** Tell the parent thread when a turn here ends, as a message to its agent. Off when it waits for the result itself */
+  notify: boolean
+}
+
+/** A thread this one's agent started, as the parent records it */
+export type ThreadChild = { node: Pubkey; threadId: string; title: string; createdAt: number }
+
 export type ThreadMeta = {
   id: string
   title: string
@@ -47,9 +58,35 @@ export type ThreadMeta = {
   /** The latest assistant text, for thread lists */
   preview: string
   archived: boolean
+  /** Started by another thread's agent */
+  parent?: ThreadParent
+  /** Threads this one's agent started, oldest first */
+  children?: ThreadChild[]
+  /** Tokens and cost of every turn so far, as the harness reported them */
+  usage?: Usage
 }
 
-export type Usage = { inputTokens: number; outputTokens: number; costUsd?: number }
+export type Usage = {
+  inputTokens: number
+  outputTokens: number
+  /** Input read from, and written to, the provider's prompt cache, when it says */
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  costUsd?: number
+}
+
+/** Two usages added up */
+export function addUsage(a: Usage | undefined, b: Usage): Usage {
+  const sum = (x?: number, y?: number) => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0))
+  const total: Usage = { inputTokens: (a?.inputTokens ?? 0) + b.inputTokens, outputTokens: (a?.outputTokens ?? 0) + b.outputTokens }
+  const cacheReadTokens = sum(a?.cacheReadTokens, b.cacheReadTokens)
+  const cacheWriteTokens = sum(a?.cacheWriteTokens, b.cacheWriteTokens)
+  const costUsd = sum(a?.costUsd, b.costUsd)
+  if (cacheReadTokens !== undefined) total.cacheReadTokens = cacheReadTokens
+  if (cacheWriteTokens !== undefined) total.cacheWriteTokens = cacheWriteTokens
+  if (costUsd !== undefined) total.costUsd = costUsd
+  return total
+}
 
 export type ApprovalRequest = { tool: string; input: unknown }
 export type Decision = 'allow' | 'deny'
@@ -125,7 +162,7 @@ export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
     case 'thread.created': return { ...event.thread, headSeq: event.seq, updatedAt: event.ts }
     case 'thread.updated': return { ...next, ...event.patch }
     case 'turn.started': return { ...next, activity: 'thinking' }
-    case 'turn.completed': return { ...next, activity: 'idle', lastTurn: event.status }
+    case 'turn.completed': return { ...next, activity: 'idle', lastTurn: event.status, ...(event.usage ? { usage: addUsage(meta.usage, event.usage) } : {}) }
     case 'approval.requested': return { ...next, activity: 'awaiting_approval' }
     case 'approval.resolved': return { ...next, activity: 'running_tool' }
     case 'item.completed': return event.item.kind === 'assistant_message' ? { ...next, preview: event.item.text } : next

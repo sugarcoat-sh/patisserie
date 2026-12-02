@@ -31,6 +31,8 @@ export type DockerRuntimeDeps = {
 const LABEL_NODE = 'patisserie.node'
 const LABEL_THREAD = 'patisserie.thread'
 const LABEL_OWNER = 'patisserie.owner'
+/** The host folder it works in */
+const LABEL_FOLDER = 'patisserie.folder'
 
 const STATES: Record<string, SpawnedChild['state']> = { created: 'starting', restarting: 'starting', running: 'running' }
 
@@ -71,7 +73,7 @@ export class DockerRuntime implements ContainerRuntime {
       name: `patisserie-thread-${threadId.slice(0, 8)}-${node.slice(0, 6)}`,
       Image: image,
       Env: Object.entries(env).map(([name, value]) => `${name}=${value}`),
-      Labels: { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) },
+      Labels: { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, [LABEL_FOLDER]: folder, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) },
       HostConfig: {
         // The folder and nothing else from the host: no ~/.ssh, no host secrets
         Binds: [`${source}:/workspace`, ...volumes],
@@ -94,7 +96,20 @@ export class DockerRuntime implements ContainerRuntime {
       node: container.Labels[LABEL_NODE]!,
       threadId: container.Labels[LABEL_THREAD]!,
       state: STATES[container.State] ?? 'exited',
+      folder: container.Labels[LABEL_FOLDER],
     }))
+  }
+
+  public async suspend(node: Pubkey): Promise<void> {
+    for (const { Id, State } of await this.containers({ [LABEL_NODE]: node })) {
+      if (State === 'running') await this.deps.docker.getContainer(Id).stop({ t: 10 })
+    }
+  }
+
+  public async resume(node: Pubkey): Promise<void> {
+    for (const { Id, State } of await this.containers({ [LABEL_NODE]: node })) {
+      if (State !== 'running') await this.deps.docker.getContainer(Id).start()
+    }
   }
 
   public async suspendAll(): Promise<void> {

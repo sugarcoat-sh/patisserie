@@ -23,6 +23,8 @@ export type AppleRuntimeDeps = {
 const LABEL_NODE = 'patisserie.node'
 const LABEL_THREAD = 'patisserie.thread'
 const LABEL_OWNER = 'patisserie.owner'
+/** The host folder it works in */
+const LABEL_FOLDER = 'patisserie.folder'
 
 /** What `container list --format json` says about one container (only the parts used here) */
 type Listed = {
@@ -61,7 +63,7 @@ export class AppleRuntime implements ContainerRuntime {
     const envFile = join(dir, 'env')
     writeFileSync(envFile, Object.entries(env).map(([name, value]) => `${name}=${value.replace(/\n/g, '\\n')}`).join('\n') + '\n', { mode: 0o600 })
     try {
-      const labels = { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) }
+      const labels = { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, [LABEL_FOLDER]: folder, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) }
       await this.cli([
         'run', '--detach',
         '--name', `patisserie-thread-${threadId.slice(0, 8)}-${node.slice(0, 6)}`,
@@ -89,7 +91,20 @@ export class AppleRuntime implements ContainerRuntime {
       node: container.labels[LABEL_NODE]!,
       threadId: container.labels[LABEL_THREAD]!,
       state: container.status === 'running' ? 'running' : 'exited',
+      folder: container.labels[LABEL_FOLDER],
     }))
+  }
+
+  public async suspend(node: Pubkey): Promise<void> {
+    const running = (await this.containers()).filter((c) => c.labels[LABEL_NODE] === node && c.status === 'running')
+    if (running.length > 0) await this.cli(['stop', ...running.map((container) => container.id)])
+  }
+
+  public async resume(node: Pubkey): Promise<void> {
+    await this.start()
+    for (const container of (await this.containers()).filter((c) => c.labels[LABEL_NODE] === node && c.status !== 'running')) {
+      await this.cli(['start', container.id])
+    }
   }
 
   public async suspendAll(): Promise<void> {

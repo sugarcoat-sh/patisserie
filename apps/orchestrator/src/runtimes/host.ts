@@ -16,7 +16,7 @@ export type HostRuntimeDeps = {
 }
 
 /** What it takes to start a child again after a restart */
-type Registered = { node: Pubkey; threadId: string; folder: string; env: Record<string, string> }
+type Registered = { node: Pubkey; threadId: string; folder: string; env: Record<string, string>; suspended?: boolean }
 
 /** A child that won't stay up isn't started again more often than this */
 const RESTART_DELAY_MS = 5_000
@@ -59,10 +59,23 @@ export class HostRuntime implements ContainerRuntime {
   }
 
   public async list(): Promise<SpawnedChild[]> {
-    return this.registered().map(({ node, threadId }) => {
+    return this.registered().map(({ node, threadId, folder }) => {
       const running = this.processes.get(node)
-      return { node, threadId, state: running ? (Date.now() - running.startedAt < 3_000 ? 'starting' : 'running') : 'exited' }
+      return { node, threadId, folder, state: running ? (Date.now() - running.startedAt < 3_000 ? 'starting' : 'running') : 'exited' }
     })
+  }
+
+  /** Stopped until it's needed: it stays registered, and isn't started again with the others */
+  public async suspend(node: Pubkey): Promise<void> {
+    this.save(this.registered().map((entry) => (entry.node === node ? { ...entry, suspended: true } : entry)))
+    await this.kill(node)
+  }
+
+  public async resume(node: Pubkey): Promise<void> {
+    const children = this.registered().map((entry) => (entry.node === node ? { ...entry, suspended: false } : entry))
+    this.save(children)
+    const child = children.find((entry) => entry.node === node)
+    if (child && !this.processes.has(node)) this.launch(child)
   }
 
   public async suspendAll(): Promise<void> {
@@ -72,7 +85,7 @@ export class HostRuntime implements ContainerRuntime {
 
   public async resumeAll(): Promise<void> {
     this.suspended = false
-    for (const child of this.registered()) if (!this.processes.has(child.node)) this.launch(child)
+    for (const child of this.registered()) if (!child.suspended && !this.processes.has(child.node)) this.launch(child)
   }
 
   private launch(spec: Registered, failures = 0): void {
@@ -110,7 +123,7 @@ export class HostRuntime implements ContainerRuntime {
       if (next > MAX_QUICK_RESTARTS) return
       setTimeout(() => {
         const still = this.registered().find((registered) => registered.node === spec.node)
-        if (still && !this.suspended && !this.processes.has(spec.node)) this.launch(still, next)
+        if (still && !still.suspended && !this.suspended && !this.processes.has(spec.node)) this.launch(still, next)
       }, RESTART_DELAY_MS)
     })
   }

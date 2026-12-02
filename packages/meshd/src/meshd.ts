@@ -11,6 +11,7 @@ import {
 import { createChannelRouter } from './channels'
 import { VERSION, type MeshdConfig } from './config'
 import { Credentials } from './credentials'
+import { Delegation } from './delegation'
 import { createHandlers } from './handlers'
 import { ClaudeHarness } from './harness/claude'
 import { CodexHarness } from './harness/codex/codex'
@@ -107,16 +108,26 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   // The agent asks for links by running a command, which finds this meshd through its socket
   const socket = join(config.runDir, 'meshd.sock')
   process.env.MESHD_SOCKET = socket
+  // Set once the threads are open: the agent's thread commands need them
+  let delegation: Delegation | undefined
+  const delegating = () => {
+    if (!delegation) throw new Error('meshd is still starting')
+    return delegation
+  }
   const local = await serveLocal(socket, {
     'request-link': ([target, ...reason]) => {
       if (!target) throw new Error('Usage: meshd request-link <node> [why you need it]')
       return links.request(target, reason.join(' '))
     },
+    // The CLI puts the asking thread's id (MESHD_THREAD_ID) first
+    'spawn-thread': ([from, ...args]) => delegating().spawnCommand(from || undefined, args),
+    'thread-status': ([from, ...args]) => delegating().statusCommand(from || undefined, args),
   })
   const cli = which('meshd') ? 'meshd' : nodeCommand(process.argv[1]!).join(' ')
-  const context = () => ssh
-    ? [ssh.context(), `To reach another node over ssh, run \`${cli} request-link <node name> "<why>"\`; once linked, its host is \`<node name>.mesh\`.`].filter(Boolean).join('\n')
-    : ''
+  const context = () => [
+    ssh && [ssh.context(), `To reach another node over ssh, run \`${cli} request-link <node name> "<why>"\`; once linked, its host is \`<node name>.mesh\`.`].filter(Boolean).join('\n'),
+    config.bridge ? '' : spawnContext(cli, delegation?.candidates().map((node) => node.name) ?? []),
+  ].filter(Boolean).join('\n\n')
 
   const threads = Threads.open({
     log: new EventLog(join(config.stateDir, 'meshd.db')),
@@ -125,9 +136,17 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     credentials,
     node: me.pubkey,
     context,
+    onTurnEnded: (meta, status) => delegation?.turnEnded(meta, status),
   })
 
-  const spawner = runtime && new Spawner({ me, config, mesh, credentials, runtime, rpc, harnesses: harnesses.map((harness) => harness.id) })
+  const spawner = runtime && new Spawner({
+    me, config, mesh, credentials, runtime, rpc,
+    harnesses: harnesses.map((harness) => harness.id),
+    threadsOf: (node) => feed.childThreads(node),
+    idleMs: config.childIdleMinutes * 60_000,
+  })
+
+  delegation = new Delegation({ me: me.pubkey, config, mesh, threads, spawner, rpc })
 
   const capabilities: Capability[] = [
     ...harnesses.map((harness) => `harness:${harness.id}` as const),
@@ -146,7 +165,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
 
   const feed = new ThreadFeed(me.pubkey, threads)
-  const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, parent: config.parent, bridge: config.bridge })
+  const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, delegation, parent: config.parent, bridge: config.bridge })
   const route = createChannelRouter({
     me,
     parent: config.parent,
@@ -159,6 +178,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       childThreads: (channel, child) => feed.attachChild(channel, child),
       ssh: ssh && ((channel) => ssh.accept(channel)),
     },
+    wake: spawner && ((target) => spawner.wake(target)),
   })
   peers.onpeer = (peer) => {
     peer.onchannel = (channel) => route(channel, peer.pubkey)
@@ -180,6 +200,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   mesh.start()
   peers.start()
   neighbors?.start()
+  spawner?.start()
 
   // Until it is adopted, the node announces itself to the account
   const advert = { name: config.name, capabilities, sshKey: sshKey?.publicKey, version: VERSION }
@@ -210,6 +231,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       clearInterval(advertising)
       neighbors?.stop()
       stopReporting()
+      spawner?.stopSweeping()
       feed.stop()
       peers.stop()
       mesh.stop()
@@ -218,4 +240,15 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       local.close()
     },
   }
+}
+
+/** What an agent is told about starting threads of its own */
+function spawnContext(cli: string, nodes: string[]): string {
+  return [
+    `You can hand work to a separate agent thread, which runs on its own and shows up in the user's app: \`${cli} spawn-thread "<what it should do>"\`.`,
+    'Give it everything it needs in the prompt: it shares no memory with you. When it finishes, its reply arrives here as a message;',
+    `add \`--wait\` to wait for the reply instead (for short tasks). \`${cli} thread-status [id]\` shows how the threads you started are doing.`,
+    nodes.length > 0 ? `\`--on <node>\` runs it on another machine: ${nodes.join(', ')}.` : '',
+    `Run \`${cli} spawn-thread\` without a prompt for every option.`,
+  ].filter(Boolean).join(' ')
 }

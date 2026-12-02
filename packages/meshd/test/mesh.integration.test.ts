@@ -182,7 +182,24 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
 
   // The child's thread reached the list through the parent, without asking
   await waitFor(() => listed.get(childThread)?.node === child.node && listed.get(childThread)!.meta.activity === 'idle')
-}, 60_000)
+
+  // The child's agent starts a thread of its own (`meshd spawn-thread`): its spawner starts it in another
+  // container, the child's thread records it, and once it has replied, the reply comes back as a turn
+  const socket = join(childRunDirs[0]!, 'meshd.sock')
+  const started = await callLocal(socket, 'spawn-thread', [childThread, '--title', 'Helper', 'help', 'out'])
+  expect(started).toMatch(/^Started thread “Helper” \(([0-9a-f-]+)\)/)
+  const helperThread = /\(([0-9a-f-]+)\)/.exec(started)![1]!
+  await waitFor(() => listed.get(childThread)?.meta.children?.some((entry) => entry.threadId === helperThread))
+  await waitFor(() => listed.get(helperThread)?.meta.parent?.threadId === childThread && listed.get(helperThread)!.meta.lastTurn === 'completed')
+  const report = await waitFor(() => childEvents.find((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message'
+    && event.item.text.includes('[Thread “Helper”')), 30_000)
+  expect(report.type === 'item.completed' && report.item.kind === 'assistant_message' && report.item.text).toContain('echo: help out')
+
+  // And can ask how it's doing
+  expect(await callLocal(socket, 'thread-status', [childThread, helperThread])).toContain('completed')
+  // Someone else's thread can't be read by a node that didn't start it
+  await expect(rpc.call('thread.childDone', { threadId: childThread, child: helperThread, status: 'completed', result: 'x' })).rejects.toThrow()
+}, 90_000)
 
 test('links: a child asks for one, a rotation keeps everyone current', async () => {
   const [orchestrator] = [...admin.view.spawners.keys()]

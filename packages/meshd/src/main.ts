@@ -15,6 +15,10 @@ const USAGE = `Usage:
                                   node lives as long as that command does (for image entrypoints).
   meshd request-link <node> [why] Ask for SSH access to another node. Once linked, reach it
                                   with \`ssh <node>.mesh\`.
+  meshd spawn-thread [options] <prompt>
+                                  From an agent's shell: start another thread, here or on a
+                                  linked node. It reports back when it finishes (or use --wait).
+  meshd thread-status [id]        From an agent's shell: how the threads it started are doing.
   meshd help                      Show this.
 
 Configured with MESHD_* environment variables; see the meshd README.`
@@ -29,10 +33,17 @@ if (verb === 'help' || verb === '--help' || verb === '-h') {
   process.exit(0)
 }
 
-if (verb === 'request-link') {
+const LOCAL_COMMANDS = ['request-link', 'spawn-thread', 'thread-status']
+/** Commands about the thread an agent is in: its id goes first */
+const THREAD_COMMANDS = ['spawn-thread', 'thread-status']
+
+if (LOCAL_COMMANDS.includes(verb)) {
   const socket = process.env.MESHD_SOCKET ?? join(runDirFromEnv(), 'meshd.sock')
   try {
-    console.log(await callLocal(socket, 'request-link', rest))
+    // `-` for the prompt: read it from stdin, which suits long ones
+    const words = rest.at(-1) === '-' ? [...rest.slice(0, -1), await readStdin()] : rest
+    const args = THREAD_COMMANDS.includes(verb) ? [process.env.MESHD_THREAD_ID ?? '', ...words] : words
+    console.log(await callLocal(socket, verb, args))
     process.exit(0)
   } catch (error) {
     console.error(error instanceof Error ? error.message : error)
@@ -43,6 +54,12 @@ if (verb === 'request-link') {
 if (verb !== 'run' || rest.length > 0) {
   console.error(`Unknown command: ${args.join(' ')}\n\n${USAGE}`)
   process.exit(2)
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = []
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer)
+  return Buffer.concat(chunks).toString('utf8')
 }
 
 const config = (() => {

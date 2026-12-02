@@ -1,6 +1,6 @@
 import {
   generateKeypair, matchesScope, now, RpcError, toHex,
-  type Api, type HarnessId, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild,
+  type Api, type HarnessId, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type ThreadMeta,
 } from '@patisserie/core'
 
 import type { MeshdConfig } from './config'
@@ -32,6 +32,10 @@ export interface ContainerRuntime {
   suspendAll?(): Promise<void>
   /** Start the children that aren't running */
   resumeAll?(): Promise<void>
+  /** Stop one child but keep it (its thread is idle), to start again with `resume` */
+  suspend?(node: Pubkey): Promise<void>
+  /** Start a suspended child again */
+  resume?(node: Pubkey): Promise<void>
 }
 
 export type SpawnerDeps = {
@@ -44,10 +48,18 @@ export type SpawnerDeps = {
   harnesses: HarnessId[]
   /** An RPC client on a child, to pass it new credentials */
   rpc: (node: Pubkey) => Promise<RpcClient<Api>>
+  /** What a child last reported of its threads (see ThreadFeed); empty until it has */
+  threadsOf?: (node: Pubkey) => ThreadMeta[]
+  /** A child whose threads have all been idle this long is suspended until it's needed. 0: never */
+  idleMs?: number
 }
 
 /** A week: children re-registered by a long-lived spawner never need it, and dead ones fall out */
 const CHILD_LIFETIME_SECONDS = 7 * 24 * 60 * 60
+/** A child's record is renewed once it has less than this left */
+const RENEW_BEFORE_SECONDS = 2 * 24 * 60 * 60
+/** How often children are looked over: idle ones suspended, records renewed, revoked ones removed */
+const SWEEP_INTERVAL_MS = 60_000
 
 /**
  * One container per thread. The spawner makes the child's keys, signs its birth certificate (its
@@ -56,9 +68,79 @@ const CHILD_LIFETIME_SECONDS = 7 * 24 * 60 * 60
  */
 export class Spawner {
   private readonly deps: SpawnerDeps
+  /** When each child was last started again, so it isn't suspended before its threads report in */
+  private readonly wokenAt = new Map<Pubkey, number>()
+  private readonly waking = new Map<Pubkey, Promise<boolean>>()
+  private sweeping: ReturnType<typeof setInterval> | null = null
 
   public constructor(deps: SpawnerDeps) {
     this.deps = deps
+  }
+
+  /** Look over the children now and then: see `sweep` */
+  public start(): void {
+    this.sweeping ??= setInterval(() => void this.sweep().catch((error: Error) => console.warn(`Couldn’t look over the thread containers: ${error.message}`)), SWEEP_INTERVAL_MS)
+  }
+
+  public stopSweeping(): void {
+    if (this.sweeping) clearInterval(this.sweeping)
+    this.sweeping = null
+  }
+
+  /**
+   * Keep the children tidy:
+   *  - A child revoked (its thread removed from another device, say) has its container removed
+   *  - A running child whose threads are all archived, or all idle for `idleMs`, is suspended: its
+   *    container stops but stays, and starts again the next time something asks it to act (`wake`)
+   *  - A child whose record will lapse soon is re-registered, so a long-lived thread stays a member
+   */
+  public async sweep(): Promise<void> {
+    const { me, mesh, runtime, threadsOf, idleMs = 0 } = this.deps
+    const view = mesh.view
+    // Until we see ourselves, the mesh isn't loaded (or we aren't adopted): absence means nothing yet
+    if (!view.nodes.has(me.pubkey)) return
+    for (const child of await runtime.list()) {
+      const record = view.nodes.get(child.node)
+      if (!record) {
+        console.log(`Removing the container of thread ${child.threadId}: its node is no longer in the mesh`)
+        await runtime.stop(child.node).catch((error: Error) => console.warn(`Couldn’t remove it: ${error.message}`))
+        continue
+      }
+      if (record.parent === me.pubkey && record.expires !== undefined && record.expires - now() < RENEW_BEFORE_SECONDS) {
+        await mesh.publish({ ...record, expires: now() + CHILD_LIFETIME_SECONDS })
+      }
+      if (child.state !== 'running' || !runtime.suspend) continue
+      const threads = threadsOf?.(child.node) ?? []
+      if (threads.length === 0 || threads.some((thread) => !thread.archived && thread.activity !== 'idle')) continue
+      const lastActive = Math.max(this.wokenAt.get(child.node) ?? 0, ...threads.map((thread) => thread.updatedAt))
+      const archived = threads.every((thread) => thread.archived)
+      if (archived || (idleMs > 0 && Date.now() - lastActive > idleMs)) {
+        console.log(`Suspending the container of thread ${child.threadId}: ${archived ? 'archived' : 'idle'}`)
+        await runtime.suspend(child.node).catch((error: Error) => console.warn(`Couldn’t suspend it: ${error.message}`))
+      }
+    }
+  }
+
+  /**
+   * Start a suspended child of ours again, before a connection that asks it to act is passed on.
+   * True when it was suspended: it's booting, so the connection may need a second try
+   */
+  public wake(node: Pubkey): Promise<boolean> {
+    const { me, mesh, runtime } = this.deps
+    if (!runtime.resume || mesh.view.nodes.get(node)?.parent !== me.pubkey) return Promise.resolve(false)
+    let waking = this.waking.get(node)
+    if (!waking) {
+      waking = (async () => {
+        const child = (await runtime.list()).find((candidate) => candidate.node === node)
+        if (child?.state !== 'exited') return false
+        console.log(`Waking the container of thread ${child.threadId}`)
+        this.wokenAt.set(node, Date.now())
+        await runtime.resume!(node)
+        return true
+      })().finally(() => this.waking.delete(node))
+      this.waking.set(node, waking)
+    }
+    return waking
   }
 
   public async spawnThread(request: NewThread & { image?: string }): Promise<SpawnedChild> {
@@ -112,6 +194,11 @@ export class Spawner {
 
   public list(): Promise<SpawnedChild[]> {
     return this.deps.runtime.list()
+  }
+
+  /** The host folder a child works in, when the runtime knows */
+  public async folderOf(node: Pubkey): Promise<string | undefined> {
+    return (await this.deps.runtime.list()).find((child) => child.node === node)?.folder
   }
 
   /** Children get credentials when they start; this hands running ones whatever was pushed since */

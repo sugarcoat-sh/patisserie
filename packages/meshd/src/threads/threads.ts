@@ -1,7 +1,7 @@
 import {
   RpcError, summarize,
   type Channel, type Decision, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
-  type SendResult, type StreamMessage, type Subscribe, type ThreadEvent, type ThreadMeta, type UserInput,
+  type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
 import type { Credentials } from '../credentials'
@@ -18,6 +18,8 @@ export type ThreadsDeps = {
   node: Pubkey
   /** What the agent should know about its surroundings, read whenever a harness starts */
   context: () => string
+  /** A turn ended (after it's recorded): for a thread another thread started, to report back */
+  onTurnEnded?: (meta: ThreadMeta, status: TurnStatus) => void
 }
 
 type Turn = { turnId: string; input: UserInput[]; by: Pubkey }
@@ -90,6 +92,7 @@ export class Threads {
       activity: 'idle',
       preview: '',
       archived: false,
+      ...(request.parent ? { parent: request.parent } : {}),
     })
     this.append(thread, { type: 'thread.created', thread: thread.meta })
     void this.startTurn(thread, { turnId: crypto.randomUUID(), input: request.input, by })
@@ -127,6 +130,35 @@ export class Threads {
     if (thread.turn) thread.queued.push(turn)
     else void this.startTurn(thread, turn)
     return { ok: true }
+  }
+
+  /** A thread's summary, if it's here */
+  public meta(threadId: string): ThreadMeta | undefined {
+    return this.threads.get(threadId)?.meta
+  }
+
+  /** Note a thread this one's agent started, so the app can show it and its reports are let in */
+  public addChild(threadId: string, child: ThreadChild): void {
+    const thread = this.get(threadId)
+    const children = [...(thread.meta.children ?? []).filter((existing) => existing.threadId !== child.threadId), child]
+    this.append(thread, { type: 'thread.updated', patch: { children } })
+  }
+
+  /**
+   * Tell the agent something without the user (a thread it started has finished): steers the
+   * running turn when the harness can take that, else starts the next turn, or queues behind it
+   */
+  public notify(threadId: string, text: string, by: Pubkey): void {
+    const thread = this.get(threadId)
+    const input: UserInput[] = [{ type: 'text', text }]
+    if (thread.turn && this.adapter(thread.meta.harness).supports.steer && thread.session) {
+      this.append(thread, userMessage(thread.turn.id, input))
+      thread.session.send(input)
+      return
+    }
+    const turn = { turnId: crypto.randomUUID(), input, by }
+    if (thread.turn) thread.queued.push(turn)
+    else void this.startTurn(thread, turn)
   }
 
   public async interrupt(threadId: string): Promise<void> {
@@ -196,6 +228,11 @@ export class Threads {
     const checkpoint = turn.before && after ? { before: turn.before, after } : undefined
     this.append(thread, { type: 'turn.completed', turnId: turn.id, status, usage, error, checkpoint })
     thread.turn = null
+    try {
+      this.deps.onTurnEnded?.(thread.meta, status)
+    } catch (error) {
+      console.warn('Reporting the end of a turn failed:', error instanceof Error ? error.message : error)
+    }
 
     const next = thread.queued.shift()
     if (next) void this.startTurn(thread, next)
@@ -209,7 +246,8 @@ export class Threads {
     thread.session = this.adapter(harness).start({
       cwd, model, effort, approval,
       resume: this.deps.log.resumeToken(id),
-      env: thread.sessionEnv,
+      // The thread's id, so the commands its agent runs (`meshd spawn-thread`) know which thread asks
+      env: { ...thread.sessionEnv, MESHD_THREAD_ID: id },
       context: this.deps.context(),
     })
     void this.pump(thread, thread.session)

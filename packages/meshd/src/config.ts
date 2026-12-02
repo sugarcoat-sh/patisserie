@@ -30,6 +30,11 @@ export type MeshdConfig = {
    * harnesses, no SSH, no containers. One somewhere easy to reach links up the ones that aren't
    */
   bridge?: boolean
+  /**
+   * Thread containers whose threads have all been idle this long are suspended until they're needed
+   * (MESHD_CHILD_IDLE_MINUTES, default 30; 0 keeps them running)
+   */
+  childIdleMinutes: number
 
   /* Set by a spawner for the containers it creates; absent for nodes that wait to be adopted */
   parent?: Pubkey
@@ -71,6 +76,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     harnessDir: env.MESHD_HARNESS_DIR ?? join(stateDir, 'harnesses'),
     harnesses: env.MESHD_HARNESSES ? harnessList(env.MESHD_HARNESSES) : undefined,
     bridge: env.MESHD_BRIDGE === '1',
+    childIdleMinutes: minutes(env.MESHD_CHILD_IDLE_MINUTES, 30),
     parent: env.MESHD_PARENT ? parsePubkey(env.MESHD_PARENT) : undefined,
     nodeKey: env.MESHD_NODE_KEY,
     meshKeys: env.MESHD_MESH_KEY ? list(env.MESHD_MESH_KEY) : undefined,
@@ -84,6 +90,13 @@ export function runDirFromEnv(env: Record<string, string | undefined> = process.
   if (env.MESHD_RUN_DIR) return env.MESHD_RUN_DIR
   if (inContainer) return '/run/meshd'
   return join(env.XDG_RUNTIME_DIR ?? join(tmpdir(), `meshd-${userInfo().uid}`), 'meshd')
+}
+
+function minutes(value: string | undefined, fallback: number): number {
+  if (value === undefined || value === '') return fallback
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`Expected a number of minutes, not ${value}`)
+  return parsed
 }
 
 const HARNESS_IDS: readonly HarnessId[] = ['claude', 'codex', 'pi']

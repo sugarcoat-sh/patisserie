@@ -32,6 +32,7 @@ import type { ThreadResumeResponse } from './protocol/v2/ThreadResumeResponse'
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams'
 import type { ThreadStartResponse } from './protocol/v2/ThreadStartResponse'
 import type { ThreadTokenUsageUpdatedNotification } from './protocol/v2/ThreadTokenUsageUpdatedNotification'
+import type { TokenUsageBreakdown } from './protocol/v2/TokenUsageBreakdown'
 import type { TurnCompletedNotification } from './protocol/v2/TurnCompletedNotification'
 import type { TurnInterruptParams } from './protocol/v2/TurnInterruptParams'
 import type { TurnPlanUpdatedNotification } from './protocol/v2/TurnPlanUpdatedNotification'
@@ -214,6 +215,9 @@ class CodexSession implements HarnessSession {
   private readonly options: StartOptions
   private activeTurn: string | null = null
   private usage: Usage | undefined
+  /** The thread's running totals: as they stood when the turn began, and now. A turn's usage is the difference */
+  private totalAtTurnStart: TokenUsageBreakdown | null = null
+  private total: TokenUsageBreakdown | null = null
   private plan: Item | null = null
   private readonly approvals = new Map<string, (decision: Decision) => void>()
 
@@ -269,6 +273,7 @@ class CodexSession implements HarnessSession {
       case 'turn/started':
         this.activeTurn = notification.params.turn.id
         this.usage = undefined
+        this.totalAtTurnStart = this.total
         return this.events.push({ type: 'thread.activity', activity: 'requesting' })
       case 'turn/completed': {
         const { turn } = notification.params
@@ -304,8 +309,9 @@ class CodexSession implements HarnessSession {
         return
       }
       case 'thread/tokenUsage/updated': {
-        const { last } = notification.params.tokenUsage
-        this.usage = { inputTokens: last.inputTokens, outputTokens: last.outputTokens }
+        const { total } = notification.params.tokenUsage
+        this.total = total
+        this.usage = turnUsage(total, this.totalAtTurnStart)
       }
     }
   }
@@ -382,4 +388,15 @@ function toCodexInput(input: UserInput): CodexInput {
   return input.type === 'text'
     ? { type: 'text', text: input.text, text_elements: [] }
     : { type: 'image', url: `data:${input.mimeType};base64,${input.data}` }
+}
+
+/** What a turn used: the thread's totals now, less what they were when it began. Codex counts cached input within input */
+export function turnUsage(total: TokenUsageBreakdown, before: TokenUsageBreakdown | null): Usage {
+  const less = (key: keyof TokenUsageBreakdown) => Math.max(0, total[key] - (before?.[key] ?? 0))
+  return {
+    inputTokens: less('inputTokens'),
+    outputTokens: less('outputTokens'),
+    cacheReadTokens: less('cachedInputTokens'),
+    cacheWriteTokens: less('cacheWriteInputTokens'),
+  }
 }

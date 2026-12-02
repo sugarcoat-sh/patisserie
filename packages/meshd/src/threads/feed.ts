@@ -74,6 +74,11 @@ export class ThreadFeed {
     }
   }
 
+  /** What a child last reported of its threads */
+  public childThreads(child: Pubkey): ThreadMeta[] {
+    return [...this.children.get(child)?.values() ?? []]
+  }
+
   public stop(): void {
     this.unwatch()
     this.outgoing.stop()

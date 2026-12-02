@@ -39,6 +39,13 @@ The orchestrator reaches Docker only through a socket proxy limited to the conta
 | `MESHD_CHILD_NETWORK`    | Docker only: the children's network (in a container, the orchestrator's own by default) |
 | `MESHD_RUNTIME_OWNER`    | labels its containers, so orchestrators sharing a Docker keep to their own        |
 | `MESHD_SUSPEND_CHILDREN` | `1`: stop the children when it stops, start them again when it starts             |
+| `MESHD_CHILD_IDLE_MINUTES` | suspend a child whose threads have all been idle this long (default `30`; `0`: never) |
+
+Thread containers are looked after once a minute: a child whose threads are all archived, or all idle
+for `MESHD_CHILD_IDLE_MINUTES`, is suspended (its container stops but stays), and starts again by
+itself the next time anything asks it to act (a message, an archive, a report from a thread it
+started). A child revoked from the mesh (its thread removed in the app) has its container removed,
+and a long-lived child's record is renewed before it lapses.
 
 The desktop app runs it this way, and reads what it reports over the IPC channel (`process.send`).
 
