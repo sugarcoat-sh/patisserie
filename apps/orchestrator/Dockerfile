@@ -27,4 +27,6 @@ ENV MESHD_HARNESS_DIR=/opt/harnesses
 ENV MESHD_CHILD_VOLUMES=patisserie-harnesses:/opt/harnesses,patisserie-codex:/root/.codex
 WORKDIR /workspace
 VOLUME /var/lib/meshd
-ENTRYPOINT ["node", "/app/orchestrator.mjs"]
+# The launcher runs the orchestrator: the newest release it updated itself to (kept in
+# /var/lib/meshd/updates), else this image's. Turn updating off in the app, or with MESHD_UPDATE_FEED=off
+ENTRYPOINT ["node", "/app/launcher.mjs"]

@@ -57,6 +57,10 @@ export class DockerRuntime implements ContainerRuntime {
     })
   }
 
+  public prepareImage(image: string): Promise<void> {
+    return this.images.ensure(image)
+  }
+
   public async run({ node, threadId, folder, image = this.deps.image, env }: ChildSpec): Promise<void> {
     // Bind mounts name host paths. When the orchestrator runs in a container, mount host folders at the same path in it
     if (!isAbsolute(folder)) throw new Error(`Thread folders must be absolute paths, not ${folder}`)

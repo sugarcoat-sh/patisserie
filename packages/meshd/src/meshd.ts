@@ -29,6 +29,7 @@ import { SshBridge } from './ssh'
 import { Checkpoints } from './threads/checkpoints'
 import { EventLog } from './threads/event-log'
 import { reportToParent, ThreadFeed } from './threads/feed'
+import type { Updater } from './updates'
 import { Threads } from './threads/threads'
 
 export type MeshdOptions = {
@@ -38,6 +39,8 @@ export type MeshdOptions = {
   harnesses?: HarnessAdapter[]
   /** Told when the node joins (or leaves) the mesh */
   onadopted?: (adopted: boolean) => void
+  /** Updates this node from the release feed (the orchestrator's image does) */
+  updater?: Updater
 }
 
 /**
@@ -60,7 +63,7 @@ export type Meshd = {
 }
 
 export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}): Promise<Meshd> {
-  const { onadopted } = options
+  const { onadopted, updater } = options
   // A bridge only carries other nodes' connections, which every node does: it offers nothing else
   const { runtime, harnesses } = config.bridge
     ? { runtime: undefined, harnesses: [] }
@@ -154,6 +157,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     'relay',
     ...(ssh ? ['ssh' as const] : []),
     ...(spawner ? ['spawn' as const] : []),
+    ...(updater ? ['update' as const] : []),
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,
@@ -166,7 +170,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
 
   const feed: ThreadFeed = new ThreadFeed(me.pubkey, threads, async (child): Promise<string | undefined> => spawner?.folderOf(child))
-  const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, delegation, parent: config.parent, bridge: config.bridge })
+  const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, delegation, parent: config.parent, bridge: config.bridge, updater })
   const route = createChannelRouter({
     me,
     parent: config.parent,
@@ -202,6 +206,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   peers.start()
   neighbors?.start()
   spawner?.start()
+  // Restarting onto a new release cuts short whatever a thread here is doing: it waits for none to be
+  updater?.start(() => threads.list().some((meta) => meta.activity !== 'idle'))
 
   // Until it is adopted, the node announces itself to the account
   const advert = { name: config.name, capabilities, sshKey: sshKey?.publicKey, version: VERSION }
@@ -230,6 +236,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     get adopted() { return adopted },
     stop: () => {
       clearInterval(advertising)
+      updater?.stop()
       neighbors?.stop()
       stopReporting()
       spawner?.stopSweeping()

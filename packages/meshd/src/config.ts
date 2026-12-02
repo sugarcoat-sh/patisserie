@@ -4,7 +4,10 @@ import { join } from 'node:path'
 
 import { parsePubkey, type HarnessId, type NewThread, type Pubkey } from '@patisserie/core'
 
-export const VERSION = '0.1.0'
+/** Set when bundled (tools/bundle.mjs): the release this is */
+declare const __MESHD_VERSION__: string | undefined
+/** The release this is, as updates compare it; 0.0.0-dev unbundled */
+export const VERSION: string = typeof __MESHD_VERSION__ === 'string' ? __MESHD_VERSION__ : '0.0.0-dev'
 
 export type MeshdConfig = {
   /** The account this node belongs to: the only setting a user must supply */

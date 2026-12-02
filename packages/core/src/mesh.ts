@@ -15,7 +15,8 @@ import { KIND, now } from './nostr'
 export type HarnessId = 'claude' | 'codex' | 'pi'
 
 /** What a peer says it can do. Saying so grants nothing: authority comes from signed records */
-export type Capability = 'ui' | 'spawn' | 'ssh' | 'relay' | 'gpu' | `harness:${HarnessId}`
+/** `update`: it updates itself from the release feed (see UpdateStatus) */
+export type Capability = 'ui' | 'spawn' | 'ssh' | 'relay' | 'gpu' | 'update' | `harness:${HarnessId}`
 
 export type Role = 'admin' | 'spawner'
 

@@ -28,10 +28,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Bundles
-        run: |
-          npm run build -w @patisserie/meshd
-          npm run build -w @patisserie/orchestrator
       - name: Names and tags
         run: |
           registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
@@ -42,11 +38,18 @@ jobs:
             version="edge-${GITHUB_SHA::7}"
             tags=("$version" edge)
           fi
-          echo "NODE_IMAGE=$registry/patisserie-node:$version" >> "$GITHUB_ENV"
+          # The bundles say which release they are, and an orchestrator that updates itself starts
+          # threads in the thread image of the release it's on: {version} is filled in as it runs
+          echo "PATISSERIE_ENVIRONMENT_VERSION=$version" >> "$GITHUB_ENV"
+          echo "NODE_IMAGE=$registry/patisserie-node:{version}" >> "$GITHUB_ENV"
           for name in node orchestrator; do
             list=$(printf "$registry/patisserie-$name:%s," "${tags[@]}")
             echo "${name^^}_TAGS=${list%,}" >> "$GITHUB_ENV"
           done
+      - name: Bundles
+        run: |
+          npm run build -w @patisserie/meshd
+          npm run build -w @patisserie/orchestrator
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3

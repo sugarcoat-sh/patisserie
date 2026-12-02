@@ -12,6 +12,7 @@ import type { Links } from './links'
 import type { Logins } from './logins'
 import type { Spawner } from './spawn'
 import type { Threads } from './threads/threads'
+import type { Updater } from './updates'
 
 /** Who is calling. `admin` is read at call time, so a revocation applies to connections already open */
 export type Caller = { pubkey: Pubkey; readonly admin: boolean }
@@ -30,10 +31,12 @@ export type HandlersDeps = {
   parent?: Pubkey
   /** A bridge only says who it is: it holds no credentials and runs nothing */
   bridge?: boolean
+  /** Updates this node, when it can update itself */
+  updater?: Updater
 }
 
 /** What a bridge answers */
-const BRIDGE_ANSWERS = new Set<string>(['peer.hello', 'peer.info', 'mesh.refresh'])
+const BRIDGE_ANSWERS = new Set<string>(['peer.hello', 'peer.info', 'mesh.refresh', 'update.status', 'update.check', 'update.apply', 'update.configure'])
 
 /**
  * The RPC surface. Anyone in the mesh may ask who we are, our children may ask for links, and our
@@ -48,10 +51,14 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, spawner, delegation, parent }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, spawner, delegation, parent, updater }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
+  }
+  const updating = () => {
+    if (!updater) throw RpcError.invalid('This server doesn’t update itself: update it the way it was installed (a new image, or the desktop app)')
+    return updater
   }
 
   return {
@@ -89,6 +96,11 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
       'harness.login.finish': ({ loginId, code }) => logins.finish(loginId, code),
       'harness.login.cancel': ({ loginId }) => logins.cancel(loginId),
       'mesh.refresh': () => mesh.refresh(),
+
+      'update.status': () => updating().status(),
+      'update.check': () => updating().check(),
+      'update.apply': () => updating().apply(),
+      'update.configure': ({ auto }) => updating().configure(auto),
     }),
   }
 }

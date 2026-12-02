@@ -53,6 +53,10 @@ export class AppleRuntime implements ContainerRuntime {
     })
   }
 
+  public prepareImage(image: string): Promise<void> {
+    return this.images.ensure(image)
+  }
+
   public async run({ node, threadId, folder, image = this.deps.image, env }: ChildSpec): Promise<void> {
     if (!isAbsolute(folder)) throw new Error(`Thread folders must be absolute paths, not ${folder}`)
     await this.start()

@@ -79,6 +79,31 @@ export type SpawnedChild = {
 }
 
 /** A file's contents, for the app's file viewer */
+/**
+ * A server updating itself from the release feed, without pulling a new image: it installs the new
+ * meshd beside its state and restarts onto it (see apps/orchestrator: the launcher and the updater)
+ */
+export type UpdateStatus = {
+  /** The release running now */
+  current: string
+  /** The newest release, as last checked */
+  latest?: string
+  /** `latest` is newer than `current` */
+  available: boolean
+  /** Installs new releases by itself */
+  auto: boolean
+  /**
+   * checking, downloading, installing: under way. waiting: installed, restarting once no thread here
+   * is working. restarting: about to. failed: see `error`
+   */
+  state: 'idle' | 'checking' | 'downloading' | 'installing' | 'waiting' | 'restarting' | 'failed'
+  /** Epoch ms of the last check */
+  checkedAt?: number
+  error?: string
+  /** Why `latest` needs a new image instead (it's built for a different Node.js) */
+  needsImage?: string
+}
+
 export type FileContent = {
   path: string
   size: number
@@ -139,6 +164,15 @@ export type Api = {
   'harness.login.cancel': (params: { loginId: string }) => void
   /** Admins only: re-read the mesh from the relays */
   'mesh.refresh': () => void
+
+  /** A server that updates itself (the `update` capability): where it's at */
+  'update.status': () => UpdateStatus
+  /** Look for a newer release now */
+  'update.check': () => UpdateStatus
+  /** Install the newest release, then restart onto it once no thread here is working */
+  'update.apply': () => UpdateStatus
+  /** Install new releases as they come out, or not */
+  'update.configure': (params: { auto: boolean }) => UpdateStatus
   /**
    * From a child to its spawner, on behalf of its agent: let me SSH into `target`. Inside the
    * spawner's own links it is granted at once; otherwise it waits for an admin.

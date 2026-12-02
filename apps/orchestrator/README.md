@@ -14,6 +14,19 @@ It uses `@patisserie/core` and `@patisserie/meshd` from the workspace (`npm inst
 
 `ghcr.io/sugarcoat-sh/patisserie-orchestrator` (amd64 and arm64), with `ghcr.io/sugarcoat-sh/patisserie-node` beside it: the thread image, which it pulls the first time a thread starts. `.github/workflows/images.yml` publishes both with each environment release (`environment-v<version>`: tagged `<version>` and `latest`). Settings → *Run a server elsewhere* in the app gives the `docker run` command and the Compose service, with the account filled in.
 
+### Updates, without pulling
+
+The image updates itself. Its entry point is a launcher (`src/updates/launcher.ts`) that runs the orchestrator, and the orchestrator checks the release feed (`MESHD_UPDATE_FEED`, else `https://patisserie.sugarcoat.sh/environment/`: the environment the desktop app installs) a minute after starting and every six hours (`src/updates/updater.ts`). A newer release is:
+
+1. downloaded, and checked against the manifest's SHA-256
+2. unpacked into `/var/lib/meshd/updates/versions/<version>`, beside the state (so it outlives the container), and its npm packages installed there for this platform
+3. given its thread image: the published image names it `patisserie-node:{version}`, filled in with the release running, so threads started after an update run the new release too. It's pulled before the switch, so a thread image that isn't published yet holds the update back rather than new threads
+4. run: once no thread on the orchestrator itself is working, it exits for the launcher to start the new release. Threads in containers carry on; the app reconnects
+
+A release that fails within a minute of starting is marked bad (`updates/bad.json`) and the image's own release runs instead. A release built for another major version of Node.js says it needs a new image, and isn't installed. A newer image than the installed release wins: pulling stays a way to update.
+
+Settings → Servers in the app shows each server's version, with *Check for updates*, *Update to …*, and *Update automatically* (on by default; kept in `updates/settings.json`). `MESHD_UPDATE_FEED=off` turns updating off altogether. Images from before 0.1.16 have no launcher: pull once.
+
 ## Running it in Docker (from source)
 
 ```sh

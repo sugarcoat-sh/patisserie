@@ -175,7 +175,8 @@
 
     <SettingsSection title="Servers" :icon="RiServerLine">
       <ul class="divide-y">
-        <li v-for="server in app.servers.servers.value" :key="server.id" class="flex items-center gap-3 px-4 py-3">
+        <li v-for="server in app.servers.servers.value" :key="server.id" class="flex flex-col gap-2 px-4 py-3">
+          <div class="flex items-center gap-3">
           <span :class="cn('size-2 shrink-0 rounded-full', serverStates[server.state].dot)" />
           <span class="flex min-w-0 flex-1 flex-col">
             <span class="truncate text-sm font-medium">{{ server.name }}</span>
@@ -201,6 +202,8 @@
             <Button variant="destructive" size="sm" @click="removeServer(server.id)">Remove</Button>
           </template>
           <Button v-else variant="ghost" size="sm" class="text-muted-foreground" @click="confirming = server.id">Remove</Button>
+          </div>
+          <ServerUpdates :server="server" />
         </li>
       </ul>
 
@@ -345,6 +348,7 @@ import { isBridge, type ConnectionState } from '@/services/servers'
 
 import PageShell from '@/components/layout/PageShell.vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
+import ServerUpdates from '@/components/settings/ServerUpdates.vue'
 import CredentialsSection from '@/components/settings/CredentialsSection.vue'
 import LinksSection from '@/components/settings/LinksSection.vue'
 import NostrSection from '@/components/settings/NostrSection.vue'

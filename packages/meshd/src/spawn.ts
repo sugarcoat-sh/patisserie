@@ -36,6 +36,8 @@ export interface ContainerRuntime {
   suspend?(node: Pubkey): Promise<void>
   /** Start a suspended child again */
   resume?(node: Pubkey): Promise<void>
+  /** Have an image ready to run threads in (pulled, or built), ahead of an update that will use it */
+  prepareImage?(image: string): Promise<void>
 }
 
 export type SpawnerDeps = {

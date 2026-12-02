@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { fingerprint } from '@patisserie/core'
-import { configFromEnv, quietExperimentalWarnings, startMeshd } from '@patisserie/meshd'
+import { configFromEnv, quietExperimentalWarnings, startMeshd, VERSION, type ContainerRuntime } from '@patisserie/meshd'
 
-import { meshdCommand, runtimeFromEnv } from './runtimes'
+import { childImage, meshdCommand, runtimeFromEnv } from './runtimes'
+import { cli } from './runtimes/cli'
+import { RESTART_EXIT_CODE, updatesDir } from './updates/layout'
+import { SelfUpdater } from './updates/updater'
 
 /*
  * An orchestrator is a node that can also start a child node per thread: in a container (Docker,
@@ -32,7 +35,10 @@ const suspendChildren = process.env.MESHD_SUSPEND_CHILDREN === '1'
 const runtime = config.bridge ? undefined : await runtimeFromEnv(config, meshdCommand(import.meta.dirname)).catch(fail)
 const report = (message: Record<string, unknown>) => process.send?.(message)
 
-const meshd = await startMeshd(config, { runtime, onadopted: (adopted) => report({ type: 'adopted', adopted }) }).catch(fail)
+// Run by the image's launcher, it updates itself (see updates/): the launcher restarts it onto a new release
+const updater = process.env.MESHD_LAUNCHER === '1' && process.env.MESHD_UPDATE_FEED !== 'off' ? selfUpdater(runtime, () => void stop(RESTART_EXIT_CODE)) : undefined
+
+const meshd = await startMeshd(config, { runtime, updater, onadopted: (adopted) => report({ type: 'adopted', adopted }) }).catch(fail)
 report({ type: 'started', pubkey: meshd.pubkey, fingerprint: fingerprint(meshd.pubkey), adopted: meshd.adopted })
 
 if (suspendChildren) {
@@ -40,13 +46,34 @@ if (suspendChildren) {
 }
 
 let stopping = false
-const stop = async () => {
+async function stop(code = 0) {
   if (stopping) return
   stopping = true
   meshd.stop()
   if (suspendChildren) await runtime?.suspendAll?.().catch((error: Error) => console.warn(`Couldn’t stop the thread containers: ${error.message}`))
-  process.exit(0)
+  process.exit(code)
 }
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void stop())
 // The desktop app went away without saying so
 process.on('disconnect', () => void stop())
+
+/**
+ * Updates from the release feed (MESHD_UPDATE_FEED, else the one the desktop app installs from):
+ * unpacked with tar, installed with npm, and each release's thread image pulled before it runs
+ */
+function selfUpdater(runtime: ContainerRuntime | undefined, restart: () => void): SelfUpdater {
+  return new SelfUpdater({
+    current: VERSION,
+    feed: process.env.MESHD_UPDATE_FEED ?? 'https://patisserie.sugarcoat.sh/environment/',
+    dir: updatesDir(),
+    unpack: async (archive, into) => void await cli('tar', ['-xzf', archive, '-C', into]),
+    install: async (folder) => void await cli('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: folder }),
+    // Only an image named by release changes with it; one named outright stays as it is
+    prepare: (process.env.MESHD_CHILD_IMAGE ?? '').includes('{version}') && runtime?.prepareImage
+      ? (version) => runtime.prepareImage!(childImage(process.env, version))
+      : undefined,
+    restart,
+    log: (message) => console.log(message),
+  })
+}
+

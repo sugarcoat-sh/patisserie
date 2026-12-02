@@ -25,6 +25,8 @@ export async function bundle({ root, entries, external, outdir = 'dist' }) {
     external,
     sourcemap: 'linked',
     logLevel: 'warning',
+    // What it says it is: the release (PATISSERIE_ENVIRONMENT_VERSION), else meshd's own version
+    define: { __MESHD_VERSION__: JSON.stringify(releaseVersion()) },
     // Bundled CommonJS calls require(); ESM has none of its own
     banner: { js: "import { createRequire as __createRequire } from 'node:module';\nconst require = __createRequire(import.meta.url);" },
   })
@@ -32,6 +34,13 @@ export async function bundle({ root, entries, external, outdir = 'dist' }) {
   // The versions installed here, so the output gets what was tested
   const dependencies = Object.fromEntries(external.map((name) => [name, installedVersion(root, name)]))
   writeFileSync(join(out, 'package.json'), `${JSON.stringify({ name: 'meshd-bundle', private: true, type: 'module', dependencies }, null, 2)}\n`)
+}
+
+/** The version a build reports, and updates compare */
+export function releaseVersion() {
+  const release = process.env.PATISSERIE_ENVIRONMENT_VERSION?.trim()
+  if (release) return release
+  return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 }
 
 /** A package's version as installed for `root` (looking up the folders, as Node resolves it) */
