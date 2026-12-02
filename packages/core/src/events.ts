@@ -112,7 +112,26 @@ export type Item = ItemBase & (
   | { kind: 'plan'; steps: { text: string; status: 'pending' | 'in_progress' | 'done' }[] }
   | { kind: 'subagent'; description: string }
   | { kind: 'notice'; level: 'info' | 'warn' | 'error'; text: string }
+  | ({ kind: 'image' } & ImageItem)
 )
+
+/**
+ * An image the agent made (Codex's image generation), looked at (a file it opened), or got back from a
+ * tool (a screenshot). Stored as a file on the thread's node and read with `fs.read`, so the event log
+ * holds a path, not the picture. `data` only passes from a harness adapter to Threads, which saves it
+ */
+export type ImageItem = {
+  source: 'generated' | 'viewed' | 'tool'
+  /** The file on the thread's node */
+  path?: string
+  mimeType?: string
+  /** Base64, from an adapter only: never stored or sent */
+  data?: string
+  /** What it was made from (the revised prompt), or the tool it came from */
+  caption?: string
+  /** Why there's no image */
+  error?: string
+}
 
 export type ThreadEvent =
   | { type: 'thread.created'; thread: ThreadMeta }

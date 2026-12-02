@@ -16,6 +16,7 @@ import { AsyncQueue } from '../async-queue'
 import { sleep, which } from '../platform'
 import { startClaudeLogin } from './claude-login'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from './harness'
+import { imagesIn, isImagePath } from './images'
 
 type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
 
@@ -353,8 +354,24 @@ class Translator {
       const item = this.toolCalls.get(block.tool_use_id)
       if (!item) return []
       this.toolCalls.delete(block.tool_use_id)
-      return [{ type: 'item.completed', item: withResult(item, resultText(block.content), block.is_error ?? false) }]
+      const done: HarnessEvent = { type: 'item.completed', item: withResult(item, resultText(block.content), block.is_error ?? false) }
+      return [done, ...this.imagesFrom(item, block.content, block.is_error ?? false)]
     })
+  }
+
+  /**
+   * Images a tool gave the agent: an image file it read (shown from the file, not the copy in the
+   * result), or ones a tool sent back, such as a screenshot
+   */
+  private imagesFrom(item: Item, content: unknown, isError: boolean): HarnessEvent[] {
+    if (isError) return []
+    const raw = item.raw as ToolUseBlock | undefined
+    const path = raw?.name === 'Read' ? String((raw.input as { file_path?: string }).file_path ?? '') : ''
+    if (path && isImagePath(path)) {
+      return [{ type: 'item.completed', item: { id: `${item.id}:image`, status: 'completed', parentItemId: item.parentItemId, kind: 'image', source: 'viewed', path } }]
+    }
+    const caption = item.kind === 'tool_call' ? item.name : raw?.name ?? ''
+    return imagesIn(content, item.id, caption, item.parentItemId).map((image) => ({ type: 'item.completed', item: image }))
   }
 
   private awaiting(messageId: string, kind: TextKind): string[] {

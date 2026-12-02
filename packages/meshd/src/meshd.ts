@@ -137,6 +137,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     node: me.pubkey,
     context,
     onTurnEnded: (meta, status) => delegation?.turnEnded(meta, status),
+    imageDir: join(config.stateDir, 'images'),
   })
 
   const spawner = runtime && new Spawner({

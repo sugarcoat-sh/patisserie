@@ -8,6 +8,7 @@ import { AsyncQueue } from '../../async-queue'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from '../harness'
 import type { Installer } from '../installer'
 import { JsonlProcess } from '../jsonl-process'
+import { imagesIn, withoutImageData } from '../images'
 import { startCodexLogin } from './codex-login'
 import type { InitializeParams } from './protocol/InitializeParams'
 import type { InitializeResponse } from './protocol/InitializeResponse'
@@ -295,6 +296,9 @@ class CodexSession implements HarnessSession {
       case 'item/completed': {
         const item = toItem(notification.params.item)
         if (item) this.events.push({ type: 'item.completed', item })
+        // Images an MCP tool returned (a screenshot), shown beside the call
+        const done = notification.params.item
+        if (done.type === 'mcpToolCall') for (const image of imagesIn(done.result?.content, done.id, done.tool)) this.events.push({ type: 'item.completed', item: image })
         return
       }
       case 'item/agentMessage/delta':
@@ -341,7 +345,7 @@ class CodexSession implements HarnessSession {
 }
 
 /** Codex's items, mapped onto the normalized kinds. Its own user messages are skipped: meshd records the input itself */
-function toItem(item: ThreadItem): Item | null {
+export function toItem(item: ThreadItem): Item | null {
   const base = { id: item.id, raw: item }
   const done = (status: string) => status === 'inProgress' ? 'in_progress' as const : status === 'completed' ? 'completed' as const : 'failed' as const
   switch (item.type) {
@@ -368,7 +372,8 @@ function toItem(item: ThreadItem): Item | null {
     case 'mcpToolCall':
       return {
         ...base, status: done(item.status), kind: 'tool_call', name: item.tool, server: item.server, input: item.arguments,
-        output: item.error?.message ?? item.result?.content, isError: Boolean(item.error),
+        output: item.error?.message ?? withoutImageData(item.result?.content), isError: Boolean(item.error),
+        raw: { ...item, result: item.result && { ...item.result, content: withoutImageData(item.result.content) } },
       }
     case 'dynamicToolCall':
       return { ...base, status: done(item.status), kind: 'tool_call', name: item.tool, input: item.arguments, output: item.contentItems ?? undefined, isError: item.success === false }
@@ -376,12 +381,32 @@ function toItem(item: ThreadItem): Item | null {
       return { ...base, status: item.completedAtMs ? 'completed' : 'in_progress', kind: 'web_search', query: item.query, results: item.results ?? undefined }
     case 'collabAgentToolCall':
       return { ...base, status: 'completed', kind: 'subagent', description: item.prompt ?? item.tool }
+    case 'imageGeneration': {
+      // The picture itself comes as base64 in `result` (megabytes): kept out of the log, which gets the file Codex saved it to
+      const { result: data, ...rest } = item as typeof item & { result?: string }
+      const status = item.status === 'completed' ? 'completed' as const : item.failure || item.status === 'failed' ? 'failed' as const : 'in_progress' as const
+      return {
+        id: item.id, raw: rest, status, kind: 'image', source: 'generated', mimeType: 'image/png',
+        path: item.savedPath ?? undefined,
+        data: !item.savedPath && data ? data : undefined,
+        caption: item.revisedPrompt ?? undefined,
+        error: item.failure ? imageFailure(item.failure) : undefined,
+      }
+    }
+    case 'imageView':
+      return { ...base, status: 'completed', kind: 'image', source: 'viewed', path: item.path }
     case 'contextCompaction':
       return { ...base, status: 'completed', kind: 'notice', level: 'info', text: 'Compacted the conversation to free up context.' }
     default:
       // Unknown to us, but still shown, generically
       return { ...base, status: item.completedAtMs ? 'completed' : 'in_progress', kind: 'tool_call', name: item.type, input: item }
   }
+}
+
+function imageFailure(failure: { type: string; resetsAt?: number | null }): string {
+  if (failure.type !== 'usageLimitExceeded') return 'The image couldn’t be made.'
+  const resets = failure.resetsAt ? ` It resets ${new Date(failure.resetsAt * 1000).toLocaleString()}.` : ''
+  return `The image generation limit is used up.${resets}`
 }
 
 function toCodexInput(input: UserInput): CodexInput {

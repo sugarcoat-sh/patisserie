@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import {
   RpcError, summarize,
   type Channel, type Decision, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
@@ -20,6 +23,8 @@ export type ThreadsDeps = {
   context: () => string
   /** A turn ended (after it's recorded): for a thread another thread started, to report back */
   onTurnEnded?: (meta: ThreadMeta, status: TurnStatus) => void
+  /** Where images a harness passed inline are saved, one folder per thread, so the log holds their path */
+  imageDir?: string
 }
 
 type Turn = { turnId: string; input: UserInput[]; by: Pubkey }
@@ -280,7 +285,9 @@ export class Threads {
           await this.endTurn(thread, event)
           break
         default:
-          this.append(thread, { ...event, turnId: turn.id })
+          this.append(thread, event.type === 'approval.requested'
+            ? { ...event, turnId: turn.id }
+            : { ...event, turnId: turn.id, item: this.saveImage(thread.meta.id, event.item) })
       }
     }
     // The harness exited. A turn in flight failed; the next send starts a fresh session that resumes.
@@ -288,6 +295,22 @@ export class Threads {
     if (thread.session !== session) return
     thread.session = null
     if (thread.turn) await this.endTurn(thread, { type: 'turn.ended', status: 'failed', error: 'The harness stopped unexpectedly' })
+  }
+
+  /** An image item's inline data, written to a file it then points to; without somewhere to save it, dropped */
+  private saveImage(threadId: string, item: Item): Item {
+    if (item.kind !== 'image' || !item.data) return item
+    const { data, ...rest } = item
+    if (!this.deps.imageDir) return { ...rest, error: rest.error ?? 'The image wasn’t kept.' }
+    const folder = join(this.deps.imageDir, threadId)
+    const path = join(folder, `${item.id.replace(/[^\w.-]/g, '_')}.${extensionOf(item.mimeType)}`)
+    try {
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(path, Buffer.from(data, 'base64'))
+      return { ...rest, path }
+    } catch (error) {
+      return { ...rest, error: `The image couldn’t be saved: ${(error as Error).message}` }
+    }
   }
 
   /** The harness's name for the thread replaces the first prompt, but never a title the user gave it */
@@ -362,6 +385,9 @@ function applyDelta(item: Item | undefined, { field, chunk }: Extract<LiveEvent,
   if (field === 'text' && (item?.kind === 'assistant_message' || item?.kind === 'reasoning')) item.text = (item.text ?? '') + chunk
   if (field === 'output' && item?.kind === 'command') item.output = (item.output ?? '') + chunk
 }
+
+const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg' }
+const extensionOf = (mimeType?: string) => EXTENSIONS[mimeType ?? ''] ?? 'png'
 
 const userMessage = (turnId: string, content: UserInput[]): ThreadEvent =>
   ({ type: 'item.completed', turnId, item: { id: crypto.randomUUID(), kind: 'user_message', status: 'completed', content } })

@@ -8,6 +8,7 @@ import type { Decision, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@
 import { AsyncQueue } from '../async-queue'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, StartOptions } from './harness'
 import type { Installer } from './installer'
+import { imagesIn, isImagePath } from './images'
 import { JsonlProcess } from './jsonl-process'
 
 /*
@@ -166,7 +167,16 @@ class PiSession implements HarnessSession {
       case 'tool_execution_end': {
         const item = this.tools.get(event.toolCallId)?.item ?? toolItem(event.toolCallId, event.toolName, undefined)
         this.tools.delete(event.toolCallId)
-        return this.events.push({ type: 'item.completed', item: withResult(item, resultText(event.result), event.isError) })
+        this.events.push({ type: 'item.completed', item: withResult(item, resultText(event.result), event.isError) })
+        if (event.isError) return
+        // An image file it read is shown from the file; images a tool sent back come with the result
+        const { name, args } = item.raw as { name: string; args?: Record<string, unknown> }
+        const path = name === 'read' ? String(args?.path ?? '') : ''
+        const images: Item[] = path && isImagePath(path)
+          ? [{ id: `${item.id}:image`, status: 'completed', kind: 'image', source: 'viewed', path }]
+          : imagesIn((event.result as { content?: unknown } | undefined)?.content, item.id, name)
+        for (const image of images) this.events.push({ type: 'item.completed', item: image })
+        return
       }
     }
   }
