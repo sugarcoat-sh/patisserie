@@ -239,6 +239,19 @@
   .markdown a.file-link > code {
     @apply text-brand;
   }
+  .markdown img {
+    @apply my-2 max-h-[28rem] max-w-full rounded-xl border;
+  }
+  /* Images of files on the thread's node, read in once rendered: a placeholder until then */
+  .markdown img.file-image {
+    @apply cursor-pointer bg-muted;
+  }
+  .markdown img.file-image:not([src]) {
+    @apply inline-block h-48 w-72 motion-safe:animate-pulse;
+  }
+  .markdown img.file-image[data-state='error'] {
+    @apply h-auto w-auto animate-none border-dashed px-3 py-2 text-sm text-muted-foreground;
+  }
   .markdown strong { @apply font-semibold; }
   .markdown blockquote {
     @apply border-l-2 border-border pl-4 text-muted-foreground;

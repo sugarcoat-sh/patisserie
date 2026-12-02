@@ -37,7 +37,20 @@ export type MessagePart =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string; durationMs?: number }
   | ToolPart
-  | { type: 'media'; url: string; mimeType: string; alt?: string };
+  | { type: 'media'; url: string; mimeType: string; alt?: string }
+  | ImagePart;
+
+/** An image from the agent's side: one it made, looked at, or a tool gave it. A file on the thread's node */
+export type ImagePart = {
+  type: 'image';
+  id: string;
+  source: 'generated' | 'viewed' | 'tool';
+  /** On the thread's node, read with fs.read */
+  path?: string;
+  caption?: string;
+  state: 'working' | 'done' | 'error';
+  error?: string;
+};
 
 /**
  * A message in the conversation. Messages chain by parentId; a node's threads are linear today,

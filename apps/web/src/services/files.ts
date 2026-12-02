@@ -23,6 +23,14 @@ export type Viewing = { threadId: string; path: string; kind: 'file' | 'folder';
 /** What changed in one turn, per file, as lines added and removed */
 export type TurnChanges = { files: (FileChange & { added: number; removed: number })[]; added: number; removed: number };
 
+/** The biggest image read to show: what fs.read allows */
+const IMAGE_LIMIT = 8 * 1024 * 1024;
+
+const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif' };
+
+/** An image file's type, from its extension; undefined for anything else */
+export const imageType = (path: string): string | undefined => IMAGE_TYPES[path.split('.').at(-1)?.toLowerCase() ?? ''];
+
 /** How long a server's list of containers is trusted, for working out host paths */
 const CHILDREN_TTL_MS = 60_000;
 
@@ -43,6 +51,7 @@ export class Files {
 
   private readonly children = new Map<string, { at: number; list: Promise<SpawnedChild[]> }>();
   private readonly changes = new Map<string, Promise<TurnChanges>>();
+  private readonly images = new Map<string, Promise<string>>();
 
   public constructor(deps: FilesDeps) {
     this.storage = deps.storage;
@@ -79,6 +88,27 @@ export class Files {
 
   public async read(threadId: string, path: string, limit?: number): Promise<FileContent> {
     return (await this.rpc(threadId)).call('fs.read', { path, ...(limit ? { limit } : {}) });
+  }
+
+  /**
+   * An image file on a thread's node, as a URL an <img> can show. Read with `fs.read` (so it works
+   * wherever the thread runs) and kept for as long as the page is open
+   */
+  public image(threadId: string, written: string): Promise<string> {
+    const { path } = this.locate(threadId, written);
+    const key = `${threadId}:${path}`;
+    let url = this.images.get(key);
+    if (!url) {
+      url = this.read(threadId, path, IMAGE_LIMIT).then((file) => {
+        if (file.truncated) throw new Error(`Too big to show (${Math.round(file.size / 1_048_576)} MB)`);
+        const bytes = file.base64 !== undefined ? Uint8Array.from(atob(file.base64), (char) => char.charCodeAt(0)) : new TextEncoder().encode(file.text ?? '');
+        return URL.createObjectURL(new Blob([bytes], { type: imageType(path) }));
+      });
+      // A failure isn't kept: the node may be back next time
+      url.catch(() => this.images.delete(key));
+      this.images.set(key, url);
+    }
+    return url;
   }
 
   public async list(threadId: string, path: string): Promise<{ path: string; entries: FsEntry[] }> {

@@ -3,11 +3,12 @@
  the user's own messages show exactly as typed.
  File paths in a reply are links: click to view the file (on the thread's node, wherever that is);
  right-click for more: show it in the file manager or open it in its app (when it's on this
- computer, in the desktop app), or copy its path.
+ computer, in the desktop app), or copy its path. Images of files (`![](out.png)`) are read from
+ there too, and open the same way.
 -->
 <template>
   <!-- eslint-disable-next-line vue/no-v-html -- markdown-it escapes HTML (html: false) -->
-  <div v-if="markdown" class="markdown" @click="onClick" @contextmenu="onContextMenu" v-html="html" />
+  <div v-if="markdown" ref="root" class="markdown" @click="onClick" @contextmenu="onContextMenu" v-html="html" />
   <p v-else class="text-[15px] leading-relaxed whitespace-pre-wrap">{{ text }}</p>
 
   <Teleport v-if="menu" to="body">
@@ -30,7 +31,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { RiExternalLinkLine, RiEyeLine, RiFileCopyLine, RiFolderOpenLine } from '@remixicon/vue'
 
 import { useThreadId } from '@/lib/chat-context'
@@ -49,7 +50,26 @@ const threadId = useThreadId()
 
 const html = computed(() => (props.markdown ? renderMarkdown(props.text) : ''))
 
-const fileLinkOf = (event: Event) => (event.target as HTMLElement | null)?.closest<HTMLElement>('a.file-link')
+const fileLinkOf = (event: Event) => (event.target as HTMLElement | null)?.closest<HTMLElement>('a.file-link, img.file-image')
+
+/** Images of files, filled in from the thread's node once rendered (and again as a streaming reply re-renders) */
+const root = ref<HTMLElement | null>(null)
+watch([html, root], async () => {
+  const id = threadId?.value
+  if (!id || !root.value) return
+  for (const image of root.value.querySelectorAll<HTMLImageElement>('img.file-image:not([src])')) {
+    const path = image.dataset.filePath
+    if (!path) continue
+    image.dataset.state = 'loading'
+    app.files.image(id, path).then((url) => {
+      image.src = url
+      image.dataset.state = 'done'
+    }, (error: unknown) => {
+      image.dataset.state = 'error'
+      image.title = `Couldn’t load ${path}: ${error instanceof Error ? error.message : String(error)}`
+    })
+  }
+}, { flush: 'post' })
 
 const onClick = (event: MouseEvent) => {
   const link = fileLinkOf(event)

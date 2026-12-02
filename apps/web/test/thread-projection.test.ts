@@ -72,3 +72,22 @@ test('a command still running when its turn failed shows as failed, not running'
   const parts = projectMessages('t', events, new Map([['c', command]]), new Map()).at(-1)?.parts
   expect(parts?.[0]).toMatchObject({ type: 'tool', state: 'error' })
 })
+
+test('images from the agent: being made, made, looked at, and one that failed', () => {
+  const made: Item = { id: 'g', kind: 'image', status: 'completed', source: 'generated', path: '/c/g.png', caption: 'A pear' }
+  const events = [
+    at(1_000, { type: 'turn.started', turnId: 'x', input: [], basedOn: 0, by: 'me' }),
+    at(1_000, { type: 'item.started', turnId: 'x', item: { ...made, status: 'in_progress', path: undefined } }),
+    at(2_000, { type: 'item.completed', turnId: 'x', item: made }),
+    at(2_000, { type: 'item.completed', turnId: 'x', item: { id: 'v', kind: 'image', status: 'completed', source: 'viewed', path: '/w/a.png' } }),
+    at(2_000, { type: 'item.completed', turnId: 'x', item: { id: 'f', kind: 'image', status: 'failed', source: 'generated', error: 'Limit reached' } }),
+  ]
+  const [reply] = projectMessages('t', events, new Map(), new Map())
+  expect(reply?.parts).toEqual([
+    { type: 'image', id: 'g', source: 'generated', path: '/c/g.png', caption: 'A pear', state: 'done' },
+    { type: 'image', id: 'v', source: 'viewed', path: '/w/a.png', caption: undefined, state: 'done' },
+    { type: 'image', id: 'f', source: 'generated', path: undefined, caption: undefined, state: 'error', error: 'Limit reached' },
+  ])
+  const working = projectMessages('t', events.slice(0, 2), new Map(), new Map())[0]
+  expect(working?.parts[0]).toMatchObject({ type: 'image', state: 'working' })
+})

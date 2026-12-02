@@ -166,6 +166,11 @@ function itemPart(item: Item, approvalId: string | undefined, durationMs: number
     case 'web_search': return tool('web', 'WebSearch', { query: item.query }, item.results)
     case 'plan': return tool('plan', 'Plan', { steps: item.steps.map((step) => `${step.status === 'done' ? '✓' : '·'} ${step.text}`).join('\n') }, undefined, { steps: item.steps })
     case 'subagent': return tool('subagent', 'Task', { description: item.description, ...rawInput })
+    case 'image': return {
+      type: 'image', id: item.id, source: item.source, path: item.path, caption: item.caption,
+      state: item.status === 'in_progress' ? 'working' : item.status === 'failed' || item.error || !item.path ? 'error' : 'done',
+      ...(item.error ? { error: item.error } : !item.path && item.status !== 'in_progress' ? { error: 'The image didn’t come through.' } : {}),
+    }
   }
 }
 

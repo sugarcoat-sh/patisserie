@@ -78,9 +78,9 @@
           </ul>
 
           <!-- File -->
+          <img v-else-if="viewing?.kind === 'file' && image" :src="image" :alt="viewing.path" class="mx-auto max-h-full max-w-full object-contain p-4" />
           <template v-else-if="viewing?.kind === 'file' && file">
-            <img v-if="image" :src="image" :alt="viewing.path" class="mx-auto max-h-full max-w-full object-contain p-4" />
-            <div v-else-if="file.binary" class="px-4 py-8 text-center text-sm text-muted-foreground">
+            <div v-if="file.binary" class="px-4 py-8 text-center text-sm text-muted-foreground">
               A binary file ({{ formatBytes(file.size) }}), which can’t be shown here.
             </div>
             <table v-else class="w-full border-collapse font-mono text-xs leading-relaxed">
@@ -118,6 +118,7 @@ import type { FileContent, FsEntry } from '@patisserie/core'
 import { parentOf } from '@/lib/folder-path'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
+import { imageType } from '@/services/files'
 
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -152,14 +153,8 @@ const crumbs = computed(() => {
 
 const lines = computed(() => (file.value?.text ?? '').split('\n'))
 
-const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon' }
-const image = computed(() => {
-  const current = file.value
-  const type = IMAGE_TYPES[current?.path.split('.').pop()?.toLowerCase() ?? '']
-  if (!current || !type || current.truncated) return null
-  const data = current.base64 ?? (current.text !== undefined ? btoa(unescape(encodeURIComponent(current.text))) : null)
-  return data ? `data:${type};base64,${data}` : null
-})
+/** An image, read whole (see Files.image) rather than as much as text would be */
+const image = ref<string | null>(null)
 
 const formatBytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
 
@@ -167,6 +162,7 @@ const formatBytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 10
 watch(viewing, async (current) => {
   listing.value = null
   file.value = null
+  image.value = null
   error.value = ''
   actionError.value = ''
   shownBytes.value = DEFAULT_LIMIT
@@ -174,6 +170,7 @@ watch(viewing, async (current) => {
   loading.value = true
   try {
     if (current.kind === 'folder') listing.value = await app.files.list(current.threadId, current.path)
+    else if (imageType(current.path)) image.value = await app.files.image(current.threadId, current.path)
     else {
       file.value = await app.files.read(current.threadId, current.path, shownBytes.value)
     }

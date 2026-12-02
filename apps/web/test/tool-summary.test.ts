@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { describeTool, replyStart, segment, summarizeTools, summarizeWork } from '@/lib/tool-summary'
+import { describeTool, isShownImage, replyStart, segment, summarizeTools, summarizeWork } from '@/lib/tool-summary'
 import type { MessagePart, ToolPart } from '@/services/messages'
 
 const tool = (name: string, input: Record<string, unknown>, extra: Partial<ToolPart> = {}): ToolPart => ({ type: 'tool', name, input, state: 'done', ...extra })
@@ -37,4 +37,15 @@ test('calls and the thinking between them go together; text breaks the run', () 
   expect(segments[0]).toMatchObject({ type: 'tools', tools: [{ input: { file_path: 'a' } }, { input: { file_path: 'b' } }] })
   expect(replyStart(parts)).toBe(6)
   expect(summarizeWork(parts.slice(0, 6))).toBe('Read 2 files, 1 message')
+})
+
+test('a reply ending in an image starts before it; made images stay in sight', () => {
+  const parts: MessagePart[] = [
+    { type: 'tool', name: 'Bash', input: {}, state: 'done' },
+    { type: 'image', id: 'g', source: 'generated', path: '/a.png', state: 'done' },
+    { type: 'text', text: 'Here it is' },
+  ]
+  expect(replyStart(parts)).toBe(1)
+  expect(isShownImage(parts[1]!)).toBe(true)
+  expect(isShownImage({ type: 'image', id: 'v', source: 'viewed', state: 'done' })).toBe(false)
 })

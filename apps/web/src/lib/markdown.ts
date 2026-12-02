@@ -9,6 +9,7 @@ import { ABSOLUTE_PATH, fileHref, looksLikeFile } from './file-links'
  * Links open in a new tab without access to this window.
  * File paths (in code spans, links, or plain absolute paths) become file links: `a.file-link` with
  * the path in `data-file-path`, which the message opens in the file viewer (see TextMessagePart).
+ * Images of files likewise: `img.file-image`, filled in from the thread's node.
  */
 const md = new MarkdownIt({
   html: false,
@@ -16,6 +17,10 @@ const md = new MarkdownIt({
   breaks: true,
   typographer: true,
 })
+
+// file: URLs are files on the thread's node: never followed (links get href="#", images no src), so allowed
+const defaultValidateLink = md.validateLink.bind(md)
+md.validateLink = (url) => /^file:\/\//i.test(url.trim()) || defaultValidateLink(url)
 
 const defaultLinkOpen = md.renderer.rules.link_open
   ?? ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options))
@@ -33,6 +38,31 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
     token.attrSet('rel', 'noopener noreferrer')
   }
   return defaultLinkOpen(tokens, idx, options, env, self)
+}
+
+/*
+ * An image whose source is a file (`![chart](out/chart.png)`) can't be fetched by the browser: it's on
+ * the thread's node. It renders with no src, its path in `data-file-path`; the message reads it with
+ * fs.read and fills it in (see TextMessagePart). Images on the web load as usual
+ */
+const defaultImage = md.renderer.rules.image!
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]!
+  const path = imageFile(token.attrGet('src') ?? '')
+  if (!path) return defaultImage(tokens, idx, options, env, self)
+  const alt = md.utils.escapeHtml(self.renderInlineAsText(token.children ?? [], options, env))
+  return `<img class="file-image" data-file-path="${md.utils.escapeHtml(path)}" alt="${alt}" title="${md.utils.escapeHtml(path)}">`
+}
+
+/** An image's source as a file path: anything that isn't a URL (an image's source is a file, spaces and all) */
+function imageFile(src: string): string | null {
+  if (/^file:\/\//i.test(src)) return fileHref(src)
+  if (!src || /^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith('//') || src.startsWith('#')) return null
+  try {
+    return decodeURIComponent(src)
+  } catch {
+    return src
+  }
 }
 
 /** A link to a file, around whatever tokens it holds */

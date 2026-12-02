@@ -132,9 +132,12 @@ export function segment(parts: MessagePart[], offset = 0): Segment[] {
   return segments
 }
 
-/** Where a finished message's reply starts: the text after its last step */
+/** Where a finished message's reply starts: the text (and pictures) after its last step */
 export function replyStart(parts: MessagePart[]): number {
   let start = parts.length
-  while (start > 0 && (parts[start - 1]!.type === 'text' || parts[start - 1]!.type === 'media')) start--
+  while (start > 0 && ['text', 'media', 'image'].includes(parts[start - 1]!.type)) start--
   return start
 }
+
+/** An image the agent made or a tool gave it, which stays in sight when the work around it folds */
+export const isShownImage = (part: MessagePart) => part.type === 'image' && part.source !== 'viewed'

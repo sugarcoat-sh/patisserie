@@ -48,7 +48,7 @@ import { computed, ref } from 'vue'
 import { RiArrowRightSLine, RiCheckboxCircleLine, RiCloseCircleLine, RiStopCircleLine } from '@remixicon/vue'
 
 import { formatDuration } from '@/lib/format'
-import { replyStart, segment, summarizeWork } from '@/lib/tool-summary'
+import { isShownImage, replyStart, segment, summarizeWork, type Segment } from '@/lib/tool-summary'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
 import type { Message } from '@/services/messages'
@@ -70,8 +70,13 @@ const start = computed(() => replyStart(props.message.parts))
 const folded = computed(() => Boolean(props.message.turnDone && app.settings.collapseFinishedWork.value && start.value > 0))
 const workOpen = ref(false)
 
-const workSegments = computed(() => segment(props.message.parts.slice(0, start.value)))
-const shownSegments = computed(() => (folded.value ? segment(props.message.parts.slice(start.value), start.value) : segment(props.message.parts)))
+/** Folded, the work hides; but not the images made during it, which show above the reply */
+const workSegments = computed(() => segment(props.message.parts.slice(0, start.value)).filter((entry) => !(entry.type === 'part' && isShownImage(entry.part))))
+const shownSegments = computed((): Segment[] => {
+  if (!folded.value) return segment(props.message.parts)
+  const images = props.message.parts.slice(0, start.value).flatMap((part, index): Segment[] => (isShownImage(part) ? [{ type: 'part', part, index }] : []))
+  return [...images, ...segment(props.message.parts.slice(start.value), start.value)]
+})
 
 const workSummary = computed(() => summarizeWork(props.message.parts.slice(0, start.value)))
 const workLabel = computed(() => {

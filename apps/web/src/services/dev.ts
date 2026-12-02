@@ -117,6 +117,7 @@ function summarise(message: Message) {
         case 'text': case 'reasoning': return { type: part.type, chars: part.text.length };
         case 'tool': return { type: 'tool', name: part.name, state: part.state };
         case 'media': return { type: 'media', mimeType: part.mimeType };
+        case 'image': return { type: 'image', source: part.source, state: part.state, path: part.path };
       }
     }),
   };

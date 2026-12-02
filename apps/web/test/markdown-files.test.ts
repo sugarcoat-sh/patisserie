@@ -31,3 +31,17 @@ test('code spans, links and absolute paths become file links; web links stay web
 test('code spans that are not paths stay plain code', () => {
   expect(renderMarkdown('Run `npm test` now')).not.toContain('file-link')
 })
+
+test('an image of a file renders without a src, to be read from the thread’s node; web images load as usual', () => {
+  const html = renderMarkdown('![A pear](/work/green%20pear.png) ![logo](https://x.dev/l.png)')
+  expect(html).toContain('<img class="file-image" data-file-path="/work/green pear.png" alt="A pear"')
+  expect(html).not.toMatch(/file-image[^>]*src=/)
+  expect(html).toContain('src="https://x.dev/l.png"')
+})
+
+test('file: URLs are files too, and never followed', () => {
+  expect(renderMarkdown('![shot](file:///w/shot.png)')).toContain('data-file-path="/w/shot.png"')
+  const link = renderMarkdown('[notes](file:///w/notes.md)')
+  expect(link).toContain('data-file-path="/w/notes.md"')
+  expect(link).not.toContain('file://')
+})
