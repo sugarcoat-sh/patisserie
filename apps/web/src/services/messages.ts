@@ -80,6 +80,8 @@ type Stream = {
   live: Map<string, Item>;
   approvals: PendingApprovals;
   channel: Channel | null;
+  /** The node the channel is open to: when the thread turns out to run elsewhere, it's opened again there */
+  node: string | null;
   connecting: boolean;
 }
 
@@ -452,13 +454,21 @@ export class Messages {
   /** Open the thread's events channel, picking up after the last event we hold */
   private async subscribe(thread: Thread): Promise<void> {
     const stream = this.stream(thread.id);
-    if (stream.channel || stream.connecting) return;
+    if (stream.connecting) return;
+    if (stream.channel) {
+      if (stream.node === thread.nodeId) return;
+      // Subscribed where the thread was thought to be (its server, while its container was set up)
+      stream.channel.close();
+      stream.channel = null;
+    }
     stream.connecting = true;
     try {
       const channel = await this.connections.channel(thread.nodeId, eventsChannel(thread.id), routeOf(thread));
       stream.channel = channel;
+      stream.node = thread.nodeId;
       channel.onmessage = (data) => this.receive(thread.id, stream, JSON.parse(String(data)));
       void channel.closed.then(() => {
+        if (stream.channel !== channel) return;
         stream.channel = null;
         this.revision.value++;
       });
@@ -570,7 +580,7 @@ export class Messages {
   private stream(threadId: string): Stream {
     let stream = this.streams.get(threadId);
     if (!stream) {
-      stream = { events: [], live: new Map(), approvals: new Map(), channel: null, connecting: false };
+      stream = { events: [], live: new Map(), approvals: new Map(), channel: null, node: null, connecting: false };
       this.streams.set(threadId, stream);
     }
     return stream;

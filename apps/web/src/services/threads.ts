@@ -236,7 +236,7 @@ export class Threads {
       channel.onmessage = (data) => {
         heard = true;
         const message = JSON.parse(String(data)) as ThreadsMessage;
-        this.merge(server.id, message.node, message.type === 'threads' ? message.threads : [message.meta]);
+        this.merge(server.id, message.node, message.type === 'threads' ? message.threads : [message.meta], message.folder);
       };
       await channel.closed;
       // Closed without a word: a server from before the channel existed, so ask instead
@@ -261,20 +261,26 @@ export class Threads {
       if (child.state === 'exited') continue;
       void this.connections.rpc(child.node, server.id)
         .then((childRpc) => childRpc.call('thread.list', {}))
-        .then((metas) => this.merge(server.id, child.node, metas))
+        .then((metas) => this.merge(server.id, child.node, metas, child.folder))
         .catch(() => {});
     }
   }
 
-  private merge(serverId: string, nodeId: string, metas: ThreadMeta[]): void {
+  /** `folder`: for a server's container, the server's folder it works in (its threads' cwd is /workspace) */
+  private merge(serverId: string, nodeId: string, metas: ThreadMeta[], folder?: string): void {
     for (const meta of metas) {
       const thread = this.get(meta.id);
       if (thread) {
+        // Where the node says it runs wins: a draft sent to a server that starts containers is put in
+        // one, which the app only learns from the reply. Reloaded before that, it still points at the server
+        thread.serverId = serverId;
+        thread.nodeId = nodeId;
+        if (folder) thread.folder = folder;
         this.apply(thread, meta);
         continue;
       }
       this.threads.value.push(this.apply({
-        id: meta.id, serverId, nodeId, folder: meta.cwd, seenAt: null, archivedAt: null,
+        id: meta.id, serverId, nodeId, folder: folder ?? '', seenAt: null, archivedAt: null,
         name: '', description: '', status: 'idle', updatedAt: 0, meta: null,
       }, meta));
     }
@@ -287,7 +293,9 @@ export class Threads {
       name: meta.title,
       description: meta.preview || describe(meta.activity),
       status: threadStatus(meta),
-      folder: meta.cwd,
+      // On the server itself, where it works is the folder. In a container it works in /workspace, so
+      // the folder is the server's, as the server said or as the thread was started with
+      folder: thread.nodeId === thread.serverId ? meta.cwd : thread.folder || meta.cwd,
       updatedAt: meta.updatedAt,
       archivedAt: meta.archived ? (thread.archivedAt ?? meta.updatedAt) : null,
     });

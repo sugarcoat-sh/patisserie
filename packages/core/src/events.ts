@@ -170,9 +170,14 @@ export const eventsChannel = (threadId: string) => `events:${threadId}`
 export const THREADS_CHANNEL = 'threads'
 /** The same messages, sent by a spawned child up to its parent, which passes them on in its own stream */
 export const CHILD_THREADS_CHANNEL = 'child-threads'
+/**
+ * `folder`, for a node that is a server's container: the server's folder it works in. Its threads'
+ * `cwd` is the path inside the container (/workspace); this is where that is on the server, for
+ * grouping threads by folder and starting new ones there. Absent from servers before it was sent
+ */
 export type ThreadsMessage =
-  | { type: 'threads'; node: Pubkey; threads: ThreadMeta[] }
-  | { type: 'thread'; node: Pubkey; meta: ThreadMeta }
+  | { type: 'threads'; node: Pubkey; threads: ThreadMeta[]; folder?: string }
+  | { type: 'thread'; node: Pubkey; meta: ThreadMeta; folder?: string }
 
 /** How each durable event changes a thread's summary. The node keeps its ThreadMeta this way; clients follow along */
 export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {

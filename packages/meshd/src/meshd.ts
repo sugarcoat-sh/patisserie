@@ -165,7 +165,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   })
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
 
-  const feed = new ThreadFeed(me.pubkey, threads)
+  const feed: ThreadFeed = new ThreadFeed(me.pubkey, threads, async (child): Promise<string | undefined> => spawner?.folderOf(child))
   const handlers = createHandlers({ hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, delegation, parent: config.parent, bridge: config.bridge })
   const route = createChannelRouter({
     me,

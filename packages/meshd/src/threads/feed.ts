@@ -39,12 +39,17 @@ export class ThreadFeed {
   private readonly subscribers = new Set<Channel>()
   /** Each child's threads, as it last reported them; kept when it stops, as its threads still exist */
   private readonly children = new Map<Pubkey, Map<string, ThreadMeta>>()
+  /** The folder on this server each child works in, once known */
+  private readonly folders = new Map<Pubkey, string>()
+  private readonly folderOf: (child: Pubkey) => Promise<string | undefined>
   private readonly outgoing = coalescing((message) => this.broadcast(message))
   private readonly unwatch: () => void
 
-  public constructor(me: Pubkey, threads: Threads) {
+  /** `folderOf`: the folder on this server a child of ours works in (its threads see it as /workspace) */
+  public constructor(me: Pubkey, threads: Threads, folderOf: (child: Pubkey) => Promise<string | undefined> = async () => undefined) {
     this.me = me
     this.threads = threads
+    this.folderOf = folderOf
     this.unwatch = threads.watch((meta) => this.outgoing.push(me, meta))
   }
 
@@ -52,7 +57,7 @@ export class ThreadFeed {
   public serve(channel: Channel): void {
     void channel.send(JSON.stringify({ type: 'threads', node: this.me, threads: this.threads.list() } satisfies ThreadsMessage))
     for (const [node, threads] of this.children) {
-      void channel.send(JSON.stringify({ type: 'threads', node, threads: [...threads.values()] } satisfies ThreadsMessage))
+      void channel.send(JSON.stringify({ type: 'threads', node, threads: [...threads.values()], ...this.folderFor(node) } satisfies ThreadsMessage))
     }
     this.subscribers.add(channel)
     void channel.closed.then(() => this.subscribers.delete(channel))
@@ -60,18 +65,27 @@ export class ThreadFeed {
 
   /** A child's `child-threads` channel: what it reports is about its own threads, whatever it claims */
   public attachChild(channel: Channel, child: Pubkey): void {
-    channel.onmessage = (data) => {
+    // Its folder first (asked once), so everything passed on says where it is; in the order it came
+    const known = this.folders.has(child)
+      ? Promise.resolve()
+      : this.folderOf(child).then((folder) => void (folder && this.folders.set(child, folder)), () => {})
+    channel.onmessage = (data) => void known.then(() => {
       const message = JSON.parse(String(data)) as ThreadsMessage
       if (message.type === 'threads') {
         this.children.set(child, new Map(message.threads.map((meta) => [meta.id, meta])))
-        this.broadcast({ type: 'threads', node: child, threads: message.threads })
+        this.broadcast({ type: 'threads', node: child, threads: message.threads, ...this.folderFor(child) })
       } else if (message.type === 'thread') {
         let threads = this.children.get(child)
         if (!threads) this.children.set(child, (threads = new Map()))
         threads.set(message.meta.id, message.meta)
-        this.broadcast({ type: 'thread', node: child, meta: message.meta })
+        this.broadcast({ type: 'thread', node: child, meta: message.meta, ...this.folderFor(child) })
       }
-    }
+    })
+  }
+
+  private folderFor(child: Pubkey): { folder?: string } {
+    const folder = this.folders.get(child)
+    return folder ? { folder } : {}
   }
 
   /** What a child last reported of its threads */

@@ -51,4 +51,34 @@ describe('Threads following a server', () => {
     const inContainer = threads.get('in-container')!
     expect([inContainer.serverId, inContainer.nodeId]).toEqual(['server', 'child'])
   })
+
+  test('a draft reloaded while its container started is found in the container, where the server says it is', async () => {
+    const { deps, push } = setUp()
+    const threads = await Threads.from(deps)
+    await tick()
+    // Sent to the server, which put it in a container; the app reloaded before hearing which
+    const draft = threads.newDraft({ serverId: 'server' })
+    expect(draft.nodeId).toBe('server')
+
+    push({ type: 'thread', node: 'child', meta: meta(draft.id, 300) })
+    const found = threads.get(draft.id)!
+    expect([found.serverId, found.nodeId]).toEqual(['server', 'child'])
+    expect(found.meta).not.toBeNull()
+  })
+
+  test('a thread in a container is in the server’s folder, not the /workspace it sees, so new threads start there', async () => {
+    const { deps, push } = setUp()
+    const threads = await Threads.from(deps)
+    await tick()
+    const inContainer = { ...meta('boxed', 100), cwd: '/workspace' }
+    push({ type: 'threads', node: 'child', threads: [inContainer], folder: '/code/app' })
+    expect(threads.get('boxed')!.folder).toBe('/code/app')
+    // Later news of it, which says nothing of the folder, keeps it
+    push({ type: 'thread', node: 'child', meta: { ...inContainer, updatedAt: 200 } })
+    expect(threads.get('boxed')!.folder).toBe('/code/app')
+    // A thread on the server itself is where it works
+    push({ type: 'thread', node: 'server', meta: { ...meta('plain', 300), cwd: '/code/other' } })
+    expect(threads.get('plain')!.folder).toBe('/code/other')
+  })
 })
+
