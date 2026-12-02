@@ -30,6 +30,8 @@ export class SshBridge {
   private readonly deps: SshBridgeDeps
   private readonly sockets = new Map<Pubkey, Server>()
   private targets: { node: NodeRecord; alias: string }[] = []
+  /** The sync under way: mesh changes come in bursts, and each sync waits for the one before */
+  private syncing: Promise<void> = Promise.resolve()
 
   public constructor(deps: SshBridgeDeps) {
     this.deps = deps
@@ -56,8 +58,17 @@ export class SshBridge {
     await includeInUserSshConfig(this.path('ssh_config'))
   }
 
-  /** Bring the SSH files and sockets in line with the mesh */
-  public async sync(view: MeshView): Promise<void> {
+  /**
+   * Bring the SSH files and sockets in line with the mesh. One at a time: two at once would both
+   * see a target's socket missing and both listen on it, and the second would fail
+   */
+  public sync(view: MeshView): Promise<void> {
+    const next = this.syncing.then(() => this.apply(view))
+    this.syncing = next.catch(() => {})
+    return next
+  }
+
+  private async apply(view: MeshView): Promise<void> {
     this.targets = withAliases(view.targetsOf(this.deps.me).filter((node) => node.sshKey))
     const sources = view.sourcesOf(this.deps.me).filter((node) => node.sshKey)
 
@@ -73,7 +84,13 @@ export class SshBridge {
       }
     }
     for (const { node, alias } of this.targets) {
-      if (!this.sockets.has(node.subject)) this.sockets.set(node.subject, await this.listen(node.subject, alias))
+      if (this.sockets.has(node.subject)) continue
+      try {
+        this.sockets.set(node.subject, await this.listen(node.subject, alias))
+      } catch (error) {
+        // That one node can't be reached over ssh until the next sync; the rest still can
+        console.warn(`Couldn’t open the ssh socket for ${alias}.mesh: ${error instanceof Error ? error.message : error}`)
+      }
     }
   }
 
@@ -123,7 +140,14 @@ export class SshBridge {
         pipeStreams(channel, socket, socket, () => socket.destroy(), early)
       }, () => socket.destroy())
     })
-    return new Promise((resolve) => server.listen(socketPath, () => resolve(server)))
+    // Without a listener, a server's 'error' is thrown, and takes all of meshd down with it
+    return new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(socketPath, () => {
+        server.off('error', reject).on('error', (error) => console.warn(`ssh socket for ${alias}.mesh: ${error.message}`))
+        resolve(server)
+      })
+    })
   }
 }
 
