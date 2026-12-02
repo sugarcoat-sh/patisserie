@@ -204,6 +204,18 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   await waitFor(() => listed.get(threadId)?.meta.activity === 'idle' && listed.get(threadId)!.meta.headSeq > 1)
   expect(listed.get(threadId)?.node).toBe(advert.pubkey)
 
+  // Archived, it says so, now and to whoever follows the list later
+  await rpc.call('thread.update', { threadId, archived: true })
+  await waitFor(() => listed.get(threadId)?.meta.archived)
+  const later = new Map<string, ThreadMeta>()
+  const again = await peers.open(advert.pubkey, THREADS_CHANNEL)
+  again.onmessage = (data) => {
+    const message = JSON.parse(String(data)) as ThreadsMessage
+    for (const meta of message.type === 'threads' ? message.threads : [message.meta]) later.set(meta.id, meta)
+  }
+  await waitFor(() => later.get(threadId)?.archived)
+  again.close()
+
   // A thread in its own container, reached through the parent
   const childThread = crypto.randomUUID()
   const child = await rpc.call('spawn.thread', { threadId: childThread, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'from a child' }] })

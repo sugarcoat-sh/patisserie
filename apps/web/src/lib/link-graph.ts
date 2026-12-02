@@ -1,5 +1,5 @@
 /*
- * Geometry for the links graph: where servers sit, how big each one is, and the arrows between them.
+ * Geometry for the connections graph: where servers sit, how big each one is, and the arrows between them.
  * Everything is in the graph's own units (its SVG viewBox), not pixels.
  */
 
@@ -34,14 +34,6 @@ export function circleLayout(ids: string[]): Record<string, Point> {
   }))
 }
 
-/** Keep a dragged server's pill inside the graph */
-export function clampToGraph(point: Point, box: { width: number; height: number }): Point {
-  return {
-    x: Math.min(Math.max(point.x, box.width / 2 + 2), GRAPH_WIDTH - box.width / 2 - 2),
-    y: Math.min(Math.max(point.y, box.height / 2 + 2), GRAPH_HEIGHT - box.height / 2 - 2),
-  }
-}
-
 /** Where the line from a box's centre towards `toward` leaves the box */
 function exitPoint(box: Box, toward: Point, gap = 0): Point {
   const [dx, dy] = [toward.x - box.x, toward.y - box.y]
@@ -64,12 +56,4 @@ export function arrowPath(from: Box, to: Box, bowed: boolean): { d: string; mid:
   const end = exitPoint(to, control, ARROW_GAP)
   const mid = { x: 0.25 * start.x + 0.5 * control.x + 0.25 * end.x, y: 0.25 * start.y + 0.5 * control.y + 0.25 * end.y }
   return { d: `M ${start.x} ${start.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`, mid }
-}
-
-/** The server whose pill contains a point, if any */
-export function hit(boxes: Map<string, Box>, point: Point): string | undefined {
-  for (const [id, box] of boxes) {
-    if (Math.abs(point.x - box.x) <= box.width / 2 && Math.abs(point.y - box.y) <= box.height / 2) return id
-  }
-  return undefined
 }

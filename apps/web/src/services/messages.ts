@@ -113,7 +113,8 @@ export type UsageRecord = {
 }
 
 /** A message on its way: shown straight away, until the node echoes it back as part of the thread */
-type Pending = { parts: MessagePart[]; sentAt: number; afterSeq: number };
+/** `first`: the message that starts the thread. Kept on this device until the thread shows it, so a reload while its environment is set up still shows what was asked */
+type Pending = { parts: MessagePart[]; sentAt: number; afterSeq: number; first?: boolean };
 
 /**
  * A message written while its server couldn't be reached (offline, or the server is): kept, on this
@@ -148,6 +149,7 @@ const SAVE_DELAY_MS = 1_000;
 const REACH_TIMEOUT_MS = 20_000;
 /** Where the outbox is kept, beside the threads' events */
 const OUTBOX_KEY = 'outbox';
+const FIRST_MESSAGES_KEY = 'first-messages';
 
 /**
  * Every live thread's event stream, and the conversation it adds up to. Subscribing to all of them
@@ -197,6 +199,17 @@ export class Messages {
       if (events?.length) this.stream(thread.id).events = events;
     }
     this.queued.value = (await this.storage.get(OUTBOX_KEY)) ?? {};
+    // A thread's first message, sent before a reload and not yet back from its node: still shown
+    const firsts: Record<string, Pending> = (await this.storage.get(FIRST_MESSAGES_KEY)) ?? {};
+    for (const [threadId, pending] of Object.entries(firsts)) {
+      const echoed = this.streams.get(threadId)?.events.some((event) => 'item' in event && event.item.kind === 'user_message');
+      if (this.threads.get(threadId) && !echoed) this.pending.value[threadId] = pending;
+    }
+    watch(
+      () => Object.fromEntries(Object.entries(this.pending.value).filter(([, pending]) => pending.first)),
+      (next) => void this.storage.set(FIRST_MESSAGES_KEY, JSON.parse(JSON.stringify(next))),
+      { deep: true },
+    );
     this.revision.value++;
 
     watch(() => this.liveThreads().map((thread) => thread.id + thread.nodeId).join(), () => this.subscribeAll(), { immediate: true });
@@ -291,7 +304,14 @@ export class Messages {
   private async deliver(threadId: string, parts: MessagePart[], input: UserInput[], options: ComposerOptions, unreachable: () => void): Promise<void> {
     const thread = this.threads.get(threadId);
     if (!thread) return;
-    this.pending.value[threadId] = { parts, sentAt: Date.now(), afterSeq: this.streams.get(threadId)?.events.at(-1)?.seq ?? 0 };
+    const first = isDraft(thread);
+    this.pending.value[threadId] = {
+      // The first is kept, so its images go inline (a blob: URL doesn't outlast a reload)
+      parts: first ? inlineImages(parts, input) : parts,
+      sentAt: Date.now(),
+      afterSeq: this.streams.get(threadId)?.events.at(-1)?.seq ?? 0,
+      ...(first ? { first } : {}),
+    };
     try {
       if (isDraft(thread)) await this.create(thread, input, options);
       else await this.continue(thread, input, parts);
@@ -305,14 +325,7 @@ export class Messages {
 
   private enqueue(threadId: string, parts: MessagePart[], input: UserInput[], options: ComposerOptions): void {
     // Images inline, so they're still there after a reload (a blob: URL isn't)
-    let image = 0;
-    const images = input.filter((entry) => entry.type === 'image');
-    const kept = parts.map((part): MessagePart => {
-      if (part.type !== 'media' || !part.mimeType.startsWith('image/')) return part;
-      const data = images[image++];
-      return data ? { ...part, url: `data:${data.mimeType};base64,${data.data}` } : part;
-    });
-    const queued: Queued = { id: crypto.randomUUID(), parts: kept, input, options: { ...options }, queuedAt: Date.now() };
+    const queued: Queued = { id: crypto.randomUUID(), parts: inlineImages(parts, input), input, options: { ...options }, queuedAt: Date.now() };
     this.setQueue(threadId, [...this.queued.value[threadId] ?? [], queued]);
   }
 
@@ -606,6 +619,17 @@ async function toInput(part: MessagePart): Promise<UserInput> {
     return { type: 'image', mimeType: part.mimeType, data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
   }
   throw new Error(`Attaching ${part.type === 'media' ? part.alt ?? 'files' : 'this'} isn’t supported yet; images are.`);
+}
+
+/** A message's images as data: URLs, from the input they became, so they outlast a reload */
+function inlineImages(parts: MessagePart[], input: UserInput[]): MessagePart[] {
+  let image = 0;
+  const images = input.filter((entry) => entry.type === 'image');
+  return parts.map((part): MessagePart => {
+    if (part.type !== 'media' || !part.mimeType.startsWith('image/')) return part;
+    const data = images[image++];
+    return data ? { ...part, url: `data:${data.mimeType};base64,${data.data}` } : part;
+  });
 }
 
 /** What a freshly spawned thread looks like until its container reports in */

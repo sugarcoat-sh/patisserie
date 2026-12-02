@@ -584,6 +584,9 @@ fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .min_inner_size(380.0, 500.0)
         .background_color(tauri::window::Color(10, 10, 10, 255))
         .initialization_script(include_str!("bridge.js"))
+        // Files dropped on the window go to the page (the composer takes them as attachments):
+        // Tauri's own drop handling would take them first, and the page would never see them
+        .disable_drag_drop_handler()
         // Links to elsewhere open in the browser
         .on_navigation(move |url| {
             if is_app(url, &web) {

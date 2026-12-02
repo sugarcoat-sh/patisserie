@@ -41,8 +41,6 @@ export class Settings {
   public archiveHeightMode: Ref<'auto' | 'custom'> = ref('auto');
   /** Custom archive height as a fraction of the thread list (0-0.5), so it adapts to window size */
   public archiveHeight: Ref<number> = ref(0.35);
-  /** Where the user placed each server in the links graph, in the graph's own units */
-  public linkGraphLayout: Ref<Record<string, { x: number; y: number }>> = ref({});
   /** Developer mode: transcripts to copy or download. Turned on by tapping the logo 7 times */
   public devMode: Ref<boolean> = ref(false);
   /** Under a finished turn: the files it changed, with lines added and removed */
@@ -91,10 +89,6 @@ export class Settings {
       await this.storage.set('archiveHeight', value);
     });
 
-    watch(this.linkGraphLayout, async (value) => {
-      await this.storage.set('linkGraphLayout', value);
-    }, { deep: true });
-
     watch(this.devMode, async (value) => {
       await this.storage.set('devMode', value);
     });
@@ -124,7 +118,6 @@ export class Settings {
     const archiveHeightMode = await this.storage.get('archiveHeightMode');
     const archiveHeight = await this.storage.get('archiveHeight');
     const devMode = await this.storage.get('devMode');
-    const linkGraphLayout = await this.storage.get('linkGraphLayout');
     const showTurnChanges = await this.storage.get('showTurnChanges');
     const collapseFinishedWork = await this.storage.get('collapseFinishedWork');
     const settingsTab = await this.storage.get('settingsTab');
@@ -142,7 +135,6 @@ export class Settings {
     this.showTurnChanges.value = showTurnChanges !== false;
     this.collapseFinishedWork.value = collapseFinishedWork !== false;
     this.settingsTab.value = typeof settingsTab === 'string' ? settingsTab : 'general';
-    this.linkGraphLayout.value = linkGraphLayout && typeof linkGraphLayout === 'object' ? linkGraphLayout : {};
     this.archiveHeight.value = typeof archiveHeight === 'number' ? Math.min(Math.max(archiveHeight, 0), 0.5) : 0.35;
 
     // Apply the theme to the document, following the OS setting when set to 'system'.

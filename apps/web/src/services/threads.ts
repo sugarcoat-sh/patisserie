@@ -1,6 +1,6 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
-import { summarize, THREADS_CHANNEL, type Activity, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@patisserie/core";
+import { RpcError, summarize, THREADS_CHANNEL, type Activity, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@patisserie/core";
 
 import { threadStatus } from "@/lib/thread-projection";
 import type { Connections } from "./connections";
@@ -34,6 +34,11 @@ export type Thread = {
   seenAt: number | null;
   /** Epoch ms the thread was archived, null if it's live */
   archivedAt: number | null;
+  /**
+   * Archived (true) or unarchived (false) here, and not yet taken by its node: until it is, what the
+   * node reports doesn't undo it, and it's asked again (after a reload, too)
+   */
+  archiving?: boolean;
   /** What the node last told us. Null while the thread is a draft that no node has yet */
   meta: ThreadMeta | null;
 }
@@ -60,6 +65,9 @@ export type ThreadsDeps = {
  */
 /** A server's `threads` channel closed while the server stayed connected: open it again after this */
 const REFOLLOW_DELAY_MS = 2_000;
+/** An archive (or unarchive) the node hasn't taken is asked again after this, doubling to the most */
+const ARCHIVE_RETRY_FIRST_MS = 2_000;
+const ARCHIVE_RETRY_MAX_MS = 60_000;
 
 export class Threads {
   public readonly storage: BaseStorage;
@@ -71,6 +79,8 @@ export class Threads {
 
   /** Servers whose `threads` channel is open (or opening) */
   private readonly following = new Set<string>();
+  /** Threads whose archive (or unarchive) is on its way to their node */
+  private readonly archiveSending = new Set<string>();
 
   /** Live (not archived) threads, most recently active first */
   public sortedThreads: ComputedRef<Thread[]> = computed(() =>
@@ -114,6 +124,9 @@ export class Threads {
 
     watch(this.activeThreadId, (value) => this.storage.set('activeThreadId', value));
     watch(this.threads, (value) => this.storage.set('threads', value), { deep: true });
+
+    // Archived or unarchived before a reload, and not yet taken by the node: ask again
+    for (const thread of this.threads.value) if (thread.archiving !== undefined) void this.sendArchive(thread.id);
 
     // Follow each server's thread list while connected: it sends them all, then each change
     watch(
@@ -201,7 +214,10 @@ export class Threads {
 
     thread.archivedAt = Date.now();
     this.moveOffIfActive(threadId);
-    if (!isDraft(thread)) void this.call(thread, (rpc) => rpc.call('thread.update', { threadId, archived: true }));
+    if (!isDraft(thread)) {
+      thread.archiving = true;
+      void this.sendArchive(threadId);
+    }
   }
 
   public unarchive(threadId: string): void {
@@ -209,7 +225,47 @@ export class Threads {
     if (!thread) return;
 
     thread.archivedAt = null;
-    if (!isDraft(thread)) void this.call(thread, (rpc) => rpc.call('thread.update', { threadId, archived: false }));
+    if (!isDraft(thread)) {
+      thread.archiving = false;
+      void this.sendArchive(threadId);
+    }
+  }
+
+  /**
+   * Tell the thread's node it's archived (or not), until it has taken it: a node out of reach now is
+   * asked again, with longer waits between. One that says it can't (it doesn't know the thread, say)
+   * isn't asked again, and the thread stays as the user left it here
+   */
+  private async sendArchive(threadId: string): Promise<void> {
+    if (this.archiveSending.has(threadId)) return;
+    this.archiveSending.add(threadId);
+    try {
+      let wait = ARCHIVE_RETRY_FIRST_MS;
+      for (;;) {
+        const thread = this.get(threadId);
+        const archived = thread?.archiving;
+        if (!thread || archived === undefined) return;
+        try {
+          const rpc = await this.connections.rpc(thread.nodeId, routeOf(thread));
+          const meta = await rpc.call('thread.update', { threadId, archived });
+          // Changed again meanwhile: that goes next
+          if (thread.archiving !== archived) continue;
+          thread.archiving = undefined;
+          this.apply(thread, meta);
+          return;
+        } catch (error) {
+          if (error instanceof RpcError) {
+            console.warn(`Couldn’t ${archived ? 'archive' : 'unarchive'} thread ${threadId} on its node: ${error.message}`);
+            if (thread.archiving === archived) thread.archiving = undefined;
+            return;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        wait = Math.min(wait * 2, ARCHIVE_RETRY_MAX_MS);
+      }
+    } finally {
+      this.archiveSending.delete(threadId);
+    }
   }
 
   /** Forget a thread on this device. A thread in its own container also has that container stopped */
@@ -288,6 +344,10 @@ export class Threads {
 
   /** Take what a node reports. If the user is looking at the thread, new activity counts as seen */
   private apply(thread: Thread, meta: ThreadMeta): Thread {
+    // Older than what we have (news that was overtaken on its way): it changes nothing
+    if (thread.meta && meta.headSeq < thread.meta.headSeq) return thread;
+    // Archived or unarchived here: that stands until the node has taken it
+    const archived = thread.archiving ?? meta.archived;
     Object.assign(thread, {
       meta,
       name: meta.title,
@@ -297,18 +357,10 @@ export class Threads {
       // the folder is the server's, as the server said or as the thread was started with
       folder: thread.nodeId === thread.serverId ? meta.cwd : thread.folder || meta.cwd,
       updatedAt: meta.updatedAt,
-      archivedAt: meta.archived ? (thread.archivedAt ?? meta.updatedAt) : null,
+      archivedAt: archived ? (thread.archivedAt ?? meta.updatedAt) : null,
     });
     if (this.activeThreadId.value === thread.id) thread.seenAt = Date.now();
     return thread;
-  }
-
-  private async call(thread: Thread, action: (rpc: Awaited<ReturnType<Connections['rpc']>>) => Promise<unknown>): Promise<void> {
-    try {
-      await action(await this.connections.rpc(thread.nodeId, routeOf(thread)));
-    } catch {
-      // The node is unreachable; it keeps its own state and we'll catch up on reconnect
-    }
   }
 
   /** Keep a live thread open if the active one was archived or removed */

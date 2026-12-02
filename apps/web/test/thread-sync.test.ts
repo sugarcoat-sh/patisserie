@@ -1,6 +1,6 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { computed, ref } from 'vue'
-import type { ThreadMeta, ThreadsMessage } from '@patisserie/core'
+import { RpcError, type ThreadMeta, type ThreadsMessage } from '@patisserie/core'
 
 import { Threads, type ThreadsDeps } from '../src/services/threads'
 
@@ -11,7 +11,7 @@ const meta = (id: string, updatedAt: number): ThreadMeta => ({
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 /** A connected server whose `threads` channel the test pushes messages down */
-function setUp() {
+function setUp(rpc: (method: string, params: unknown) => Promise<unknown> = async () => { throw new Error('no RPC expected') }) {
   let close!: () => void
   const channel = {
     onmessage: null as ((data: string) => void) | null,
@@ -28,7 +28,7 @@ function setUp() {
         opened.push(`${node}/${label}`)
         return channel
       },
-      rpc: async () => { throw new Error('no RPC expected') },
+      rpc: async () => ({ call: rpc }),
     },
   } as unknown as ThreadsDeps
   const push = (message: ThreadsMessage) => channel.onmessage!(JSON.stringify(message))
@@ -82,3 +82,69 @@ describe('Threads following a server', () => {
   })
 })
 
+describe('archiving', () => {
+  test('stays archived while the node hasn’t taken it yet, whatever older news of the thread says', async () => {
+    let answer!: (meta: ThreadMeta) => void
+    const calls: unknown[] = []
+    const { deps, push } = setUp((method, params) => {
+      calls.push([method, params])
+      return new Promise((resolve) => (answer = resolve))
+    })
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'thread', node: 'server', meta: meta('t', 100) })
+
+    threads.archive('t')
+    await tick()
+    expect(calls).toEqual([['thread.update', { threadId: 't', archived: true }]])
+    // News from before the node took it (activity on the thread, a list sent a moment ago) says it's live
+    push({ type: 'thread', node: 'server', meta: { ...meta('t', 110), activity: 'idle' } })
+    expect(threads.get('t')!.archivedAt).not.toBeNull()
+    expect(threads.archivedThreads.value.map((thread) => thread.id)).toEqual(['t'])
+
+    // The node took it
+    answer({ ...meta('t', 120), headSeq: 2, archived: true } as ThreadMeta)
+    await tick()
+    expect(threads.get('t')!.archiving).toBeUndefined()
+    // And news older than that changes nothing
+    push({ type: 'thread', node: 'server', meta: meta('t', 115) })
+    expect(threads.get('t')!.archivedAt).not.toBeNull()
+  })
+
+  test('a node out of reach is asked again until it takes it', async () => {
+    vi.useFakeTimers()
+    try {
+      let attempts = 0
+      const { deps, push } = setUp(async () => {
+        if (++attempts < 3) throw new Error('Connection closed')
+        return { ...meta('t', 200), headSeq: 2, archived: true }
+      })
+      const threads = await Threads.from(deps)
+      await vi.advanceTimersByTimeAsync(0)
+      push({ type: 'thread', node: 'server', meta: meta('t', 100) })
+      threads.archive('t')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(attempts).toBe(3)
+      expect(threads.get('t')!.archiving).toBeUndefined()
+      expect(threads.get('t')!.archivedAt).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a node that can’t (it doesn’t know the thread) isn’t asked again, and the thread stays archived here', async () => {
+    let attempts = 0
+    const { deps, push } = setUp(async () => {
+      attempts++
+      throw new RpcError(-32004, 'No such thread')
+    })
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'thread', node: 'server', meta: meta('t', 100) })
+    threads.archive('t')
+    await tick()
+    await tick()
+    expect(attempts).toBe(1)
+    expect(threads.get('t')!.archivedAt).not.toBeNull()
+  })
+})

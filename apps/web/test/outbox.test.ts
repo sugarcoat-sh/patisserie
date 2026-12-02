@@ -108,3 +108,43 @@ describe('the outbox', () => {
     expect(messages.queued.value.t1).toBeUndefined()
   })
 })
+
+describe('a new thread’s first message', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { onLine: true })
+    vi.stubGlobal('window', new EventTarget())
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('still shows after a reload while its environment is set up, until the thread has it', async () => {
+    const storage = new MemoryStorage()
+    const thread: Thread = {
+      id: 'new', name: 'New thread', description: '', status: 'idle' as never, serverId: 's1', nodeId: 's1', folder: '/code',
+      updatedAt: 0, seenAt: null, archivedAt: null, meta: null,
+    }
+    const threads = {
+      threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(),
+      // The container is starting: the thread is on its way to existing
+      created: vi.fn(() => (thread.meta = { headSeq: 0, activity: 'starting' } as never)),
+    }
+    const connections = {
+      rpc: vi.fn(async () => ({ call: async () => ({ node: 'child', threadId: 'new', state: 'starting' }) })),
+      // Its container never answers
+      channel: vi.fn(async () => { throw new Error('No route') }),
+      drop: vi.fn(),
+    }
+    const servers = { get: () => ({ id: 's1', capabilities: ['spawn'] }) }
+    const deps = { storage, threads: threads as never, servers: servers as never, connections: connections as never }
+
+    const before = new Messages(deps)
+    await before.start()
+    await before.send('new', text('build me a thing'), options)
+    await Promise.resolve()
+
+    // Reloaded
+    const after = new Messages(deps)
+    await after.start()
+    expect(after.activePath('new').map((message) => message.parts)).toEqual([text('build me a thing')])
+    expect(after.progress('new')?.stage).toBe('setup')
+  })
+})
