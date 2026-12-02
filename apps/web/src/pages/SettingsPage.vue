@@ -1,6 +1,11 @@
 <!--
- Settings, pushed over the chat.
+ Settings, pushed over the chat, in tabs (the last one open is remembered):
+  - General: appearance, the thread list, the chat
+  - Servers: this computer's, adopted ones, connections, running one elsewhere
+  - Devices · Credentials · Links · Account; Developer in developer mode
+ What's in them:
   - Appearance: theme
+  - Chat: fold finished work, the files each turn changed
   - Thread list: composable grouping, archive panel height
   - Devices: this account's admin devices; add one (pairing) or remove one (both need the account key)
   - Desktop app: its downloads (in a browser; inside the app, This computer has its updates)
@@ -19,10 +24,31 @@
       </p>
       <p class="text-muted-foreground">
         Your other relays carry on without it, but if none take what this device sends, it can’t reach your servers.
-        Change your relays under Account, below.
+        Change your relays under Account.
       </p>
     </div>
 
+    <!-- Tabs: one group of settings at a time. Each keeps its state while another is shown -->
+    <nav class="sticky top-0 z-10 -mx-4 -mt-4 flex gap-1 overflow-x-auto bg-background/90 px-4 pt-4 pb-2 backdrop-blur md:-mx-8 md:-mt-6 md:px-8 md:pt-6" role="tablist" aria-label="Settings">
+      <button
+        v-for="option in tabs"
+        :key="option.id"
+        type="button"
+        role="tab"
+        :aria-selected="tab === option.id"
+        :class="cn(
+          'flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-sm transition-colors',
+          tab === option.id ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+        )"
+        @click="tab = option.id"
+      >
+        <component :is="option.icon" size="15" />
+        {{ option.label }}
+        <span v-if="option.badge" class="grid size-4 place-items-center rounded-full bg-status-attention text-[10px] font-semibold text-background">{{ option.badge }}</span>
+      </button>
+    </nav>
+
+    <div v-show="tab === 'general'" class="flex flex-col gap-8" role="tabpanel">
     <SettingsSection title="Appearance" :icon="RiPaletteLine">
       <div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -78,6 +104,25 @@
       </div>
     </SettingsSection>
 
+    <SettingsSection title="Chat" :icon="RiChat3Line">
+      <label class="flex items-center gap-3 px-4 py-3">
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-medium">Fold finished work</span>
+          <span class="block text-sm text-muted-foreground">Once a turn is done, its thinking and tool calls fold behind one line, leaving the reply.</span>
+        </span>
+        <input v-model="settings.collapseFinishedWork.value" type="checkbox" class="size-4 shrink-0 accent-brand">
+      </label>
+      <label class="flex items-center gap-3 px-4 py-3">
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-medium">Files changed</span>
+          <span class="block text-sm text-muted-foreground">Under a finished turn: the files it changed, with lines added and removed. Needs the thread’s folder to be a git repository.</span>
+        </span>
+        <input v-model="settings.showTurnChanges.value" type="checkbox" class="size-4 shrink-0 accent-brand">
+      </label>
+    </SettingsSection>
+    </div>
+
+    <div v-show="tab === 'devices'" class="flex flex-col gap-8" role="tabpanel">
     <SettingsSection title="Devices" :icon="RiDeviceLine">
       <div v-if="app.mesh.lostThisDevice.value" class="flex flex-col gap-3 border-b px-4 py-3">
         <p class="text-sm">
@@ -121,6 +166,9 @@
       </button>
     </SettingsSection>
 
+    </div>
+
+    <div v-show="tab === 'servers'" class="flex flex-col gap-8" role="tabpanel">
     <ThisComputerSection />
 
     <DownloadSection />
@@ -188,10 +236,19 @@
 
     <RemoteServerSection />
 
+    </div>
+
+    <div v-show="tab === 'credentials'" class="flex flex-col gap-8" role="tabpanel">
     <CredentialsSection />
 
+    </div>
+
+    <div v-show="tab === 'links'" class="flex flex-col gap-8" role="tabpanel">
     <LinksSection />
 
+    </div>
+
+    <div v-show="tab === 'developer'" class="flex flex-col gap-8" role="tabpanel">
     <!-- Only once turned on (tap the logo 7 times); turning it off hides this again -->
     <SettingsSection v-if="app.settings.devMode.value" title="Developer" :icon="RiBugLine">
       <div class="flex items-center gap-3 px-4 py-3">
@@ -205,6 +262,9 @@
 
     <NostrSection v-if="app.settings.devMode.value" />
 
+    </div>
+
+    <div v-show="tab === 'account'" class="flex flex-col gap-8" role="tabpanel">
     <SettingsSection title="Account" :icon="RiUserLine">
       <div class="flex items-center gap-3 px-4 py-3">
         <span class="flex min-w-0 flex-1 flex-col">
@@ -249,6 +309,7 @@
         </div>
       </div>
     </SettingsSection>
+    </div>
 
     <p class="px-1 pb-2 text-center text-xs text-muted-foreground">Patisserie · version <span class="font-mono">{{ BUILD_ID }}</span></p>
   </PageShell>
@@ -260,6 +321,10 @@ import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui'
 import {
   RiAddLine,
   RiBugLine,
+  RiChat3Line,
+  RiKey2Line,
+  RiLinksLine,
+  RiSettings3Line,
   RiArrowRightSLine,
   RiComputerLine,
   RiDeviceLine,
@@ -299,6 +364,22 @@ import type { SeenAdvert } from '@patisserie/core'
 const app = useAppService()
 const settings = app.settings
 const identity = app.identity
+
+/** The groups of settings, one tab each. Developer only shows in developer mode */
+const tabs = computed(() => [
+  { id: 'general', label: 'General', icon: RiSettings3Line },
+  { id: 'servers', label: 'Servers', icon: RiServerLine, badge: waiting.value.length || undefined },
+  { id: 'devices', label: 'Devices', icon: RiDeviceLine },
+  { id: 'credentials', label: 'Credentials', icon: RiKey2Line },
+  { id: 'links', label: 'Links', icon: RiLinksLine, badge: app.mesh.view.value?.linkRequests?.length || undefined },
+  { id: 'account', label: 'Account', icon: RiUserLine },
+  ...(settings.devMode.value ? [{ id: 'developer', label: 'Developer', icon: RiBugLine }] : []),
+])
+/** The tab open, remembered; one that's gone (developer mode turned off) falls back to General */
+const tab = computed({
+  get: () => (tabs.value.some((option) => option.id === settings.settingsTab.value) ? settings.settingsTab.value : 'general'),
+  set: (value: string) => (settings.settingsTab.value = value),
+})
 
 /** Server or device id (or 'sign-out') waiting for a second tap to confirm */
 const confirming = ref<string | null>(null)
