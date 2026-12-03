@@ -1,0 +1,84 @@
+# AGENTS.md
+
+A guide for coding agents. It covers what isn't obvious from a quick look. The per-package READMEs go into more detail, so read the one for the package you're changing.
+
+## What this is
+
+Patisserie runs coding agents (Claude Code, Codex, pi) on your own machines, and you drive them from a web app on any of your devices. There is **no central server**:
+
+- **Nostr relays** handle discovery, signalling, and storing the account's signed and encrypted "mesh" records. They're interchangeable, so you use whichever ones you pick.
+- **WebRTC data channels** connect devices and nodes directly. When a direct connection fails, the channel is routed through other nodes, sealed end to end.
+- A **node** (`meshd`) hosts **threads**. Each thread is a conversation with one harness, and its node is the thread's only writer.
+- An **orchestrator** is a meshd that starts a child node per thread, in Docker, an Apple container, or a plain host process. It *answers for* its children's threads, so devices only ever talk to the orchestrator.
+
+## Repository map
+
+An npm workspace with one lockfile at the root. Everything is TypeScript run as source with `tsx`, Vite or esbuild. There is no `tsc` emit.
+
+| Path | Role |
+| --- | --- |
+| `packages/core` | Shared protocol. Keys, Nostr (`nostr.ts`), mesh records and `foldMesh` (`mesh.ts`), `MeshSync`, the vault, the WebRTC transport and channels (`transport.ts`), mesh routing (`relay.ts`), the Noise-KK sealed channel (`secure-channel.ts`), JSON-RPC (`rpc.ts`), the thread event model (`events.ts`), the RPC `Api` type (`api.ts`). It must run in browsers and Node, so it uses no Node or DOM globals beyond `WebSocket` and `crypto`. |
+| `packages/meshd` | The node runtime. `meshd.ts` composes everything; `handlers.ts` holds the RPC handlers and who may call what; `threads/` holds the thread engine (`threads.ts`), the SQLite event log (`event-log.ts`, using `node:sqlite`), git checkpoints for diffs, and the child-thread sync (`children.ts`, `feed.ts`); `harness/` holds the adapters (`claude.ts` uses the Agent SDK, `codex/` uses `codex app-server`, `pi.ts` uses `pi --mode rpc`); `spawn.ts` holds `Spawner` and the `ContainerRuntime` interface; `ssh.ts` holds the SSH bridge along links; `delegation.ts` implements `meshd spawn-thread`; `config.ts` lists every `MESHD_*` env var. |
+| `apps/orchestrator` | meshd plus a `ContainerRuntime` (`src/runtimes/`: docker, apple, host), a self-updater and launcher (`src/updates/`), the Dockerfile and compose stack, and smoke tests. |
+| `apps/node` | A Dockerfile only. It builds the thread image `patisserie/node` from meshd's bundle. |
+| `apps/web` | The Vue 3 + Vite + Tailwind 4 app (shadcn-style `components/ui` on reka-ui). It's a static build hosted on GitHub Pages. |
+| `apps/desktop` | Tauri (Rust) shell. It loads the **hosted** web app (it doesn't bundle it) and manages "local environments": it downloads Node and a package containing the `supervisor/`, orchestrator and meshd, then runs servers on this machine. |
+| `test/` | Scratch fixtures, not a test suite. |
+| `diagram.mmd`, README "Earlier protocol notes" | The original design. Superseded where they differ from the code. |
+
+## How the pieces fit
+
+**Identity and authority.** The account key is a 32-byte seed shown as 24 BIP-39 words, and the account's root Nostr key is derived from it. Every device and node has its own key. Authority comes only from **signed mesh records** (`Delegation` with role `admin` or `spawner`, `NodeRecord`, `Revocation`, `Link`, `MeshSettings`, `NeighborsRecord`, …), stored as parameterized-replaceable Nostr events, one record per d-tag. Each record is sealed with the **mesh key**. Every peer folds the same records into the same `MeshView` (`foldMesh`). A capability a peer *advertises* grants nothing. Removing a member rotates the mesh key and the vault key. The keys are kept as a ring, so old records still open.
+
+**Vault.** Credentials such as `CLAUDE_CODE_OAUTH_TOKEN` and `OPENAI_API_KEY` are one record sealed with the vault key, which is wrapped for each admin device. **Nodes never read the vault.** An admin pushes the env to them with `creds.push`, and a node passes it on to its children. Vault `env` goes into the harness's environment, so agents can see it.
+
+**Secrets** (`Secret` in `core/src/vault.ts`, `meshd/src/secrets.ts`). Vault secrets, optionally limited to folders, reach a thread as files in `$MESHD_SECRETS`, never in its environment. SSH keys among them are handed to git through `GIT_SSH_COMMAND`. Containers get theirs from their server with `creds.pull`, never in their container environment. An agent asks for a missing secret with `meshd request-secret`, which records `secret.requested` and waits. The app answers with `secret.provide`, and only `secret.resolved` (given or declined) is recorded, never the value. This hides secrets from transcripts and the model; it isn't a boundary against the agent.
+
+**Connections.** `Peers` keeps one long-lived WebRTC connection per pair of peers, with labelled channels on top:
+- `control`: JSON-RPC typed by `Api` in `core/src/api.ts`
+- `events:<threadId>`: a thread's stream. The subscriber sends `{ sinceSeq }`, then gets a replay of durable events, then a `snapshot` of in-progress items, then live events.
+- `threads`: the live thread list for a node and its children
+- `child-threads`: child → parent sync. The parent sends `sync` with the heads it holds, and the child sends the missing events and then streams.
+- `ssh:<id>`: the SSH bridge
+- `relay:<hop>:…`: a channel routed through other nodes, sealed between the two ends
+
+Large messages are chunked transparently (see `transport.ts`).
+
+**Thread model** (`core/src/events.ts`). A thread is made of turns, and each turn of items. An item goes started → deltas → completed. **Durable** events (`Envelope`, numbered per thread by `seq`) are stored in the node's SQLite log. **Live** events (`item.delta`, `thread.activity`) are only streamed. `summarize()` turns events into `ThreadMeta`, and nodes and clients both use it. Harness adapters only *translate* into `HarnessEvent` (`harness/harness.ts`). `Threads` stamps turn ids, stores and broadcasts.
+
+**Orchestrator ownership** (the newest architecture, see the recent commits). Children report every thread event up over `child-threads`, and the orchestrator stores them in its own `meshd.db`. List, history, live stream, archive and delete are all served by the orchestrator, even while the child's container is suspended. Messages, stops, approvals, diffs and `fs.*` with a `threadId` are proxied to the child (`callChild`), which wakes it. When the child can't be reached, the call fails with `RpcError.UNREACHABLE` and the app keeps the message in its outbox.
+
+**Web app.** State lives in **class services** (`src/services/*`, composed in `services/app.ts`, reached through `useAppService()`), not in composables. There is no route table. `scene.ts` uses `@native-vue-router/core` origin views, with ChatPage as the root. `services/messages.ts` builds conversations from event streams, and also holds the outbox. `services/connections.ts` dials only servers, never their children.
+
+**Desktop.** The Rust side (`src-tauri/src`) handles the window, tray, environment install and updates. The supervisor (`apps/desktop/supervisor`, in TypeScript) runs on the environment's Node and owns the server processes. It talks JSON lines over stdin/stdout. The web app reaches the desktop app through `window.patisserieDesktop` (`bridge.js`).
+
+## Commands
+
+Need Node ≥ 22.13. Run them from the repository root.
+
+```sh
+npm install
+npm run check                       # typecheck all + vitest in core, meshd, orchestrator, web (~1 min, all should pass)
+npm test -w @patisserie/meshd       # one package; or `npx vitest run test/foo.test.ts` inside it
+npm run build                       # esbuild bundles of meshd and orchestrator, plus the web build
+npm run relay                       # in-memory dev Nostr relay on ws://localhost:7777
+npm run web                         # Vite dev server
+MESHD_ACCOUNT=npub1… MESHD_RELAYS=ws://localhost:7777 npm run meshd
+npm run smoke -w @patisserie/orchestrator          # Docker end to end (needs `npm run images`)
+npm run smoke:local -w @patisserie/orchestrator -- host|docker|apple
+```
+
+meshd's tests (`mesh.integration.test.ts`, `children.test.ts`, …) spin up a whole in-process mesh against the dev relay (`startRelay(0)` from `@patisserie/core/dev-relay`). Prefer writing tests that way over mocking transport. In async tests, wait for a condition rather than sleeping for a fixed time, because CI is slow.
+
+## Conventions and gotchas
+
+- **Stay compatible with older peers.** Nodes, images, desktop apps and the hosted web app all update independently. New behaviour is gated on a `Capability` (e.g. `children`, `update`) or on a field being present. Older peers get the old path ("passed through as before"). Never assume both ends run the same version, and don't break the wire format of `Api`, `ThreadEvent`, `ChildMessage` or mesh records.
+- **Authorization lives in `meshd/src/handlers.ts`.** Check `caller.admin`, parent and child relationships, and grant scopes when adding an RPC method. Add its type to `core/src/api.ts` too. A bridge node (`MESHD_BRIDGE=1`) refuses anything not in `BRIDGE_ANSWERS`.
+- **Duplicated type:** `apps/web/src/services/desktop.ts` copies `apps/desktop/src/shared/api.ts`. Change both together.
+- **Generated code:** `packages/meshd/src/harness/codex/protocol/**` comes from `npm run codex-types -w @patisserie/meshd`. Don't edit it by hand.
+- One meshd per machine (it's guarded by `meshd.sock`). State goes in `$XDG_DATA_HOME/meshd` and runtime files in `$XDG_RUNTIME_DIR/meshd`.
+- Containers run as root over host-owned folders. Git needs `safe.directory`, which is already set in the container env.
+- **Code style:** strict TS (`noUncheckedIndexedAccess`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, so no enums or parameter properties). There's no linter or formatter config, so match the surrounding file: core, meshd and orchestrator use single quotes and no semicolons; web services mostly use double quotes and semicolons. Dependencies are injected through `*Deps` constructor objects.
+- **Comments** are plain-English prose explaining *why*, in the existing voice. Doc-comment exported types and fields. Keep the READMEs accurate when behaviour they describe changes.
+- **Commit messages** are one or two sentences describing the user-visible behaviour change and why (see `git log`), with no `feat:` prefixes.
+- **Releases** are tag-driven: `environment-v*` (meshd, orchestrator, supervisor, images) and `desktop-v*` (the app, whose version must match `apps/desktop/package.json`). The web app deploys from `main` through `pages.yml`.
