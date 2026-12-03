@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import {
   RpcError, SECRET_NAME, summarize,
-  type Channel, type ChildMessage, type Decision, type DeletedThread, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
+  type BackgroundTask, type Channel, type ChildMessage, type Decision, type DeletedThread, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
   type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
@@ -69,7 +69,10 @@ export class Threads {
     this.deps = deps
   }
 
-  /** Load threads from the log. A turn cut short by a restart is recorded as failed */
+  /**
+   * Load threads from the log. A turn cut short by a restart is recorded as failed, and whatever
+   * ran in the background went with the harness
+   */
   static open(deps: ThreadsDeps): Threads {
     const threads = new Threads(deps)
     for (const deleted of deps.log.deleted()) threads.deletedThreads.set(deleted.id, deleted)
@@ -77,6 +80,7 @@ export class Threads {
       const thread = threads.hold({ ...meta, activity: 'idle' })
       const unfinished = deps.log.unfinishedTurn(meta.id)
       if (unfinished) threads.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'meshd restarted during this turn' })
+      threads.setBackground(thread, [])
     }
     return threads
   }
@@ -333,11 +337,40 @@ export class Threads {
     thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
     // Deleted meanwhile: no harness for it
     if (thread.deleted) return
-    // New credentials (a sign-in, say) reach a harness only through a new process; it resumes the conversation
-    if (thread.sessionEnv !== this.deps.credentials.env || thread.sessionGeneration !== this.deps.credentials.generation) this.closeSession(thread)
+    // New credentials (a sign-in, say) reach a harness only through a new process; it resumes the conversation.
+    // What the old one had running in the background stops with it, which the agent should know
+    if (thread.sessionEnv !== this.deps.credentials.env || thread.sessionGeneration !== this.deps.credentials.generation) {
+      const stopped = thread.session ? thread.meta.background?.length ?? 0 : 0
+      this.closeSession(thread)
+      if (stopped > 0) {
+        const text = `The agent was restarted with new credentials, which stopped ${stopped === 1 ? 'the task' : `the ${stopped} tasks`} it had running in the background.`
+        this.append(thread, { type: 'item.completed', turnId, item: { id: crypto.randomUUID(), kind: 'notice', level: 'warn', text, status: 'completed' } })
+        input = [...input, { type: 'text', text: `(meshd: ${text})` }]
+      }
+    }
     // A running harness takes the prompt straight away; a new one says `requesting` once it's up
     this.live(thread, { type: 'thread.activity', activity: thread.session ? 'requesting' : 'starting' })
     this.session(thread).send(input)
+  }
+
+  /**
+   * The harness started a turn itself, with nothing sent: a background task it was watching fired or
+   * finished. It's kept like any other turn, by this node, with no input
+   */
+  private async beginHarnessTurn(thread: Thread): Promise<void> {
+    if (thread.deleted || thread.turn) return
+    const turnId = crypto.randomUUID()
+    thread.turn = { id: turnId }
+    this.append(thread, { type: 'turn.started', turnId, input: [], basedOn: thread.meta.headSeq, by: this.deps.node, origin: 'harness' })
+    thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
+  }
+
+  /** What the agent has running in the background, recorded when it changes */
+  private setBackground(thread: Thread, tasks: BackgroundTask[]): void {
+    const before = thread.meta.background ?? []
+    if (before.length === 0 && tasks.length === 0) return
+    if (JSON.stringify(before) === JSON.stringify(tasks)) return
+    this.append(thread, { type: 'thread.updated', patch: { background: tasks } })
   }
 
   private async endTurn(thread: Thread, { status, usage, error }: Extract<HarnessEvent, { type: 'turn.ended' }>): Promise<void> {
@@ -391,6 +424,15 @@ export class Threads {
         this.retitle(thread, event.title)
         continue
       }
+      if (event.type === 'background') {
+        this.setBackground(thread, event.tasks)
+        continue
+      }
+      // A turn the harness started itself; while one of ours runs, what it does belongs to that one
+      if (event.type === 'turn.began') {
+        await this.beginHarnessTurn(thread)
+        continue
+      }
       const turn = thread.turn
       // Nothing from a replaced session belongs to the turn now running
       if (!turn) continue
@@ -412,6 +454,7 @@ export class Threads {
     // A session closed to make way for a new one has nothing to do with the turn now running
     if (thread.session !== session) return
     thread.session = null
+    this.setBackground(thread, [])
     if (thread.turn) await this.endTurn(thread, { type: 'turn.ended', status: 'failed', error: 'The harness stopped unexpectedly' })
   }
 
@@ -480,6 +523,7 @@ export class Threads {
   }
 
   private closeSession(thread: Thread): void {
+    if (thread.session) this.setBackground(thread, [])
     thread.session?.close()
     thread.session = null
   }

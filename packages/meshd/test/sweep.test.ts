@@ -56,3 +56,13 @@ test('waking starts a suspended child of ours, once, and nothing else', async ()
   expect(await spawner.wake('stranger')).toBe(false)
   expect(calls).toEqual(['resume sleepy'])
 })
+
+test('a child whose agent left something running in the background isn’t suspended, however long it has been idle', async () => {
+  const children: SpawnedChild[] = ['watching', 'done'].map((node) => ({ node, threadId: node, state: 'running' }))
+  const { spawner, calls } = setup(children, [record('me'), record('watching'), record('done')], {
+    watching: [meta({ updatedAt: Date.now() - 120_000, background: [{ id: 'w', kind: 'monitor', description: 'Watch the deploy' }] })],
+    done: [meta({ updatedAt: Date.now() - 120_000, background: [] })],
+  })
+  await spawner.sweep()
+  expect(calls).toEqual(['suspend done'])
+})

@@ -4,9 +4,16 @@
   - Once the turn is done, its steps fold behind one line ("Worked for 2m · edited 2 files, ran 4
     commands"), leaving the reply. Settings → Chat turns that off
   - Under the turn's last message: how it ended, and the files it changed
+  - Above a turn the agent started itself (a background task it was watching woke it): that it did
 -->
 <template>
   <div class="flex flex-col gap-3">
+    <!-- No message of the user's starts this turn: say what did -->
+    <p v-if="message.woken" class="flex items-center gap-2 text-sm text-muted-foreground">
+      <RiPulseLine size="15" class="shrink-0" />
+      Woken by a background task
+    </p>
+
     <!-- A finished turn's steps, folded -->
     <div v-if="folded" class="flex flex-col">
       <button
@@ -45,7 +52,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { RiArrowRightSLine, RiCheckboxCircleLine, RiCloseCircleLine, RiStopCircleLine } from '@remixicon/vue'
+import { RiArrowRightSLine, RiCheckboxCircleLine, RiCloseCircleLine, RiPulseLine, RiStopCircleLine } from '@remixicon/vue'
 
 import { formatDuration } from '@/lib/format'
 import { isShownImage, replyStart, segment, summarizeWork, type Segment } from '@/lib/tool-summary'

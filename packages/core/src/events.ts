@@ -64,6 +64,21 @@ export type ThreadMeta = {
   children?: ThreadChild[]
   /** Tokens and cost of every turn so far, as the harness reported them */
   usage?: Usage
+  /**
+   * What the agent left running between turns (a background command, a monitor, a background
+   * subagent), any of which may start a turn of its own when it has something to say. Empty or
+   * absent: nothing. Absent from nodes from before it was reported
+   */
+  background?: BackgroundTask[]
+}
+
+/** Something a thread's agent left running in the background */
+export type BackgroundTask = {
+  /** The harness's id for it */
+  id: string
+  /** What sort of task, in the harness's terms (Claude's `local_bash`, `monitor`, `local_agent`, …) */
+  kind: string
+  description: string
 }
 
 export type Usage = {
@@ -136,7 +151,12 @@ export type ImageItem = {
 export type ThreadEvent =
   | { type: 'thread.created'; thread: ThreadMeta }
   | { type: 'thread.updated'; patch: Partial<ThreadMeta> }
-  | { type: 'turn.started'; turnId: string; input: UserInput[]; basedOn: number; by: Pubkey }
+  /**
+   * `origin: 'harness'`: the agent started this turn itself, with no message (a background task it
+   * was watching fired or finished); `input` is empty and `by` is the thread's node. Absent: a turn
+   * someone sent
+   */
+  | { type: 'turn.started'; turnId: string; input: UserInput[]; basedOn: number; by: Pubkey; origin?: 'harness' }
   | { type: 'turn.completed'; turnId: string; status: TurnStatus; usage?: Usage; error?: string; checkpoint?: { before: string; after: string } }
   | { type: 'item.started'; turnId: string; item: Item }
   | { type: 'item.completed'; turnId: string; item: Item }

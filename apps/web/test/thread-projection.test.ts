@@ -124,3 +124,26 @@ test('a secret asked for between turns gets a message of its own', () => {
   const [message] = projectMessages('t', events, new Map(), new Map())
   expect(message).toMatchObject({ role: 'assistant', parts: [{ type: 'secret', name: 'PASSWORD', state: 'declined' }] })
 })
+
+test('a turn the agent started itself follows the last reply as one of its own, saying it was woken', () => {
+  const reply = (id: string, text: string): Item => ({ id, kind: 'assistant_message', status: 'completed', text })
+  const notice: Item = { id: 'n', kind: 'notice', level: 'info', status: 'completed', text: 'Monitor "deploy" finished' }
+  const events = [
+    at(0, { type: 'turn.started', turnId: 'x', input: [], basedOn: 0, by: 'me' }),
+    at(0, { type: 'item.completed', turnId: 'x', item: user('u', 'watch the deploy') }),
+    at(1_000, { type: 'item.completed', turnId: 'x', item: reply('a', 'watching') }),
+    at(2_000, { type: 'turn.completed', turnId: 'x', status: 'completed' }),
+    at(60_000, { type: 'turn.started', turnId: 'y', input: [], basedOn: 4, by: 'node', origin: 'harness' }),
+    at(60_000, { type: 'item.completed', turnId: 'y', item: notice }),
+    at(61_000, { type: 'item.completed', turnId: 'y', item: reply('b', 'it shipped') }),
+    at(62_000, { type: 'turn.completed', turnId: 'y', status: 'completed' }),
+  ]
+  const messages = projectMessages('t', events, new Map(), new Map())
+  expect(messages.map((message) => [message.role, message.turnId, Boolean(message.woken)])).toEqual([
+    ['user', undefined, false],
+    ['assistant', 'x', false],
+    ['assistant', 'y', true],
+  ])
+  expect(messages[2]?.parts).toEqual([{ type: 'text', text: 'Monitor "deploy" finished' }, { type: 'text', text: 'it shipped' }])
+  expect(messages[2]?.turn).toMatchObject({ status: 'completed', durationMs: 2_000 })
+})

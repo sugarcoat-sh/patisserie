@@ -1,8 +1,9 @@
-import type { ApprovalPolicy, ApprovalRequest, Decision, HarnessId, HarnessInfo, HarnessLimits, Item, LiveEvent, TurnStatus, Usage, UserInput } from '@patisserie/core'
+import type { ApprovalPolicy, ApprovalRequest, BackgroundTask, Decision, HarnessId, HarnessInfo, HarnessLimits, Item, LiveEvent, TurnStatus, Usage, UserInput } from '@patisserie/core'
 
 /**
  * What an adapter reports while a harness runs: items, live deltas, approval requests, and the end
- * of each turn. Adapters only translate; Threads stamps turn ids, stores and broadcasts.
+ * of each turn. Adapters only translate; Threads stamps turn ids, stores and broadcasts. A turn
+ * starts with a `send`, or, when the harness starts one itself, with `turn.began`
  */
 export type HarnessEvent =
   | { type: 'item.started' | 'item.completed'; item: Item }
@@ -10,6 +11,13 @@ export type HarnessEvent =
   | { type: 'turn.ended'; status: TurnStatus; usage?: Usage; error?: string }
   /** The harness named the thread (Claude Code's AI title, a Codex thread name). May come between turns */
   | { type: 'title'; title: string }
+  /**
+   * The harness started a turn with nothing sent (a background task it watches fired or finished).
+   * Everything up to the next `turn.ended` belongs to it
+   */
+  | { type: 'turn.began' }
+  /** What the agent has running in the background now, replacing what was said before. May come between turns */
+  | { type: 'background'; tasks: BackgroundTask[] }
   | LiveEvent
 
 export type StartOptions = {

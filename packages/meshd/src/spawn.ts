@@ -114,7 +114,9 @@ export class Spawner {
    * Keep the children tidy:
    *  - A child revoked (its thread removed from another device, say) has its container removed
    *  - A running child whose threads are all archived, or all idle for `idleMs`, is suspended: its
-   *    container stops but stays, and starts again the next time something asks it to act (`wake`)
+   *    container stops but stays, and starts again the next time something asks it to act (`wake`).
+   *    A thread whose agent left something running in the background (a monitor, say) isn't idle:
+   *    that may start a turn of its own, and suspending the container would stop it
    *  - A child whose record will lapse soon is re-registered, so a long-lived thread stays a member
    */
   public async sweep(): Promise<void> {
@@ -134,7 +136,7 @@ export class Spawner {
       }
       if (child.state !== 'running' || !runtime.suspend) continue
       const threads = threadsOf?.(child.node) ?? []
-      if (threads.length === 0 || threads.some((thread) => !thread.archived && thread.activity !== 'idle')) continue
+      if (threads.length === 0 || threads.some((thread) => !thread.archived && (thread.activity !== 'idle' || Boolean(thread.background?.length)))) continue
       const lastActive = Math.max(this.wokenAt.get(child.node) ?? 0, ...threads.map((thread) => thread.updatedAt))
       const archived = threads.every((thread) => thread.archived)
       if (archived || (idleMs > 0 && Date.now() - lastActive > idleMs)) {

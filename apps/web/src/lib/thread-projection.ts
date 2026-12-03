@@ -95,7 +95,10 @@ type Entry =
 export function projectMessages(threadId: string, events: Envelope[], live: Map<string, Item>, approvals: PendingApprovals): Message[] {
   const items = new Map<string, Entry>()
   const turns = turnTimings(events)
+  /** Turns the agent started itself: no message of the user's begins them, so their first reply says why */
+  const woken = new Set<string>()
   for (const event of events) {
+    if (event.type === 'turn.started' && event.origin === 'harness') woken.add(event.turnId)
     if (event.type === 'secret.requested') {
       const secret: SecretPart = { type: 'secret', requestId: event.requestId, name: event.name, reason: event.reason, state: 'waiting' }
       // Asked between turns: a message of its own
@@ -117,6 +120,7 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
   const lastOfTurn = new Map<string, Message>()
   const reply = (id: string, at: number, turnId: string): Message => {
     const message: Message = { id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'assistant', parts: [], createdAt: at, turnId, turnDone: Boolean(turns.get(turnId)?.ended) }
+    if (woken.has(turnId) && !lastOfTurn.has(turnId)) message.woken = true
     messages.push(message)
     return message
   }
@@ -150,7 +154,7 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
     // Nothing from the agent (it failed before replying, say): an empty reply carries the footer
     if (!last || last.role === 'user') {
       const after = last ? messages.indexOf(last) + 1 : messages.length
-      last = { id: `${turnId}:end`, threadId, parentId: last?.id ?? null, role: 'assistant', parts: [], createdAt: ended.at, turnId, turnDone: true }
+      last = { id: `${turnId}:end`, threadId, parentId: last?.id ?? null, role: 'assistant', parts: [], createdAt: ended.at, turnId, turnDone: true, ...(woken.has(turnId) && !last ? { woken: true } : {}) }
       messages.splice(after, 0, last)
     }
     last.turn = { status: ended.status, durationMs: workedMs(timing), error: ended.error, ...(ended.usage ? { usage: ended.usage } : {}) }

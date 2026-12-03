@@ -82,6 +82,8 @@ export type Message = {
   /** The agent's messages: the turn they belong to, and whether it has ended */
   turnId?: string;
   turnDone?: boolean;
+  /** The first message of a turn the agent started itself, with nothing sent (a background task it was watching woke it) */
+  woken?: boolean;
   /** A message of the user's in the outbox: written while the server couldn't be reached, sent once it can */
   queued?: boolean;
 }

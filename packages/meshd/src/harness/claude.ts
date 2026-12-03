@@ -10,7 +10,7 @@ import type {
   SDKAssistantMessage, SDKMessage, SDKPartialAssistantMessage, SDKResultMessage, SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
-import type { Activity, ApprovalPolicy, Decision, HarnessInfo, Item, LimitWindow, ModelInfo, UserInput } from '@patisserie/core'
+import { addUsage, type Activity, type ApprovalPolicy, type BackgroundTask, type Decision, type HarnessInfo, type Item, type LimitWindow, type ModelInfo, type UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
 import { sleep, which } from '../platform'
@@ -275,9 +275,8 @@ class ClaudeSession implements HarnessSession {
   /** The SDK's query, once the SDK has loaded */
   private readonly query: Promise<Query>
   private readonly sdk: Promise<ClaudeSdk>
-  private readonly translator = new Translator()
+  private readonly turns = new ClaudeTurns()
   private readonly approvals = new Map<string, (decision: Decision) => void>()
-  private interrupting = false
   private readonly cwd: string
   private title: string | undefined
   private closed = false
@@ -291,6 +290,7 @@ class ClaudeSession implements HarnessSession {
   }
 
   public send(input: UserInput[]): void {
+    this.turns.sent()
     this.input.push({
       type: 'user',
       message: { role: 'user', content: input.map(toContentBlock) },
@@ -299,7 +299,7 @@ class ClaudeSession implements HarnessSession {
   }
 
   public async interrupt(): Promise<void> {
-    this.interrupting = true
+    this.turns.interrupting = true
     await (await this.query).interrupt()
   }
 
@@ -319,7 +319,8 @@ class ClaudeSession implements HarnessSession {
       cwd,
       model,
       resume,
-      env: { ...process.env, ...env },
+      // Turns can start and end without us (a background task wakes the agent); this has Claude Code say when
+      env: { ...process.env, ...env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
       includePartialMessages: true,
       settingSources: ['user', 'project', 'local'],
       systemPrompt: { type: 'preset', preset: 'claude_code', append: context || undefined },
@@ -338,12 +339,8 @@ class ClaudeSession implements HarnessSession {
           // The CLI is up and has the prompt; nothing back from the model yet
           this.events.push({ type: 'thread.activity', activity: 'requesting' })
         }
-        if (message.type === 'result') {
-          this.events.push(turnEnded(message, this.interrupting))
-          this.interrupting = false
-          void this.lookUpTitle()
-        }
-        for (const event of this.translator.translate(message)) this.events.push(event)
+        if (message.type === 'result') void this.lookUpTitle()
+        for (const event of this.turns.handle(message)) this.events.push(event)
       }
     } catch (error) {
       this.events.push({ type: 'turn.ended', status: 'failed', error: error instanceof Error ? error.message : String(error) })
@@ -379,6 +376,115 @@ class ClaudeSession implements HarnessSession {
       : { behavior: 'deny', message: 'The user denied this.' }))
     this.events.push({ type: 'approval.requested', approvalId, itemId: toolUseID, request: { tool, input } })
   })
+}
+
+type TurnEnded = Extract<HarnessEvent, { type: 'turn.ended' }>
+
+/**
+ * Where Claude's turns begin and end, around the items the Translator makes. Most turns start with
+ * a `send`, but the agent can start one itself: a background command or monitor it left running
+ * fires or finishes, and Claude Code wakes it to deal with that, with nothing sent. That turn is
+ * `turn.began`, so it's kept like any other rather than lost between turns.
+ *
+ * Claude Code says when it's working (`session_state_changed`, with
+ * CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS): `running` while it's idle is a turn of its own, and `idle`
+ * is when a turn is over, which may be after more than one result (background agents finishing).
+ * One that doesn't say ends each turn at its result, and anything after that starts a new one
+ */
+export class ClaudeTurns {
+  /** Set when we ask Claude to stop: the turn it stops is interrupted, whatever its result says */
+  public interrupting = false
+  private readonly translator = new Translator()
+  private inTurn = false
+  /** Claude Code reports its state: turns end when it's idle again, not at their result */
+  private reportsState = false
+  /** The turn's ending, from its result, held until Claude Code is idle */
+  private ending: TurnEnded | undefined
+  /** Notices that came while no turn ran, for the turn they start (or the next) */
+  private held: HarnessEvent[] = []
+  /** Tasks that have run in the background: their ends are worth a notice; a foreground subagent's aren't */
+  private readonly backgrounded = new Set<string>()
+
+  /** Input went to Claude: a turn starts, unless one is running already (it steers that) */
+  public sent(): void {
+    this.inTurn = true
+  }
+
+  public handle(message: SDKMessage): HarnessEvent[] {
+    if (message.type === 'system') return this.fromSystem(message)
+    if (message.type === 'result') {
+      const ended = turnEnded(message, this.interrupting)
+      this.interrupting = false
+      if (!this.reportsState) {
+        this.inTurn = false
+        return [ended]
+      }
+      // More than one result in a turn (background agents reporting in): it ends as the last one did, having used all of them
+      this.ending = this.ending?.usage && ended.usage ? { ...ended, usage: addUsage(this.ending.usage, ended.usage) } : ended
+      return []
+    }
+    const events = this.translator.translate(message)
+    // Claude working with nothing sent, from a Claude Code that doesn't report its state
+    if (this.inTurn || events.length === 0) return events
+    return [...this.begin(), ...events]
+  }
+
+  private fromSystem(message: Extract<SDKMessage, { type: 'system' }>): HarnessEvent[] {
+    switch (message.subtype) {
+      case 'session_state_changed': {
+        this.reportsState = true
+        if (message.state === 'running') return this.inTurn ? [] : this.begin()
+        if (message.state !== 'idle' || !this.ending) return []
+        const ended = this.ending
+        this.ending = undefined
+        this.inTurn = false
+        return [ended]
+      }
+      case 'background_tasks_changed': {
+        // Ambient tasks (watchers Claude Code starts for itself) aren't the agent's doing
+        const tasks: BackgroundTask[] = message.tasks
+          .filter((task) => !task.ambient)
+          .map((task) => ({ id: task.task_id, kind: task.task_type, description: task.description }))
+        for (const task of tasks) this.backgrounded.add(task.id)
+        return [{ type: 'background', tasks }]
+      }
+      case 'task_started':
+        if (message.is_backgrounded) this.backgrounded.add(message.task_id)
+        return []
+      case 'task_updated':
+        if (message.patch.is_backgrounded) this.backgrounded.add(message.task_id)
+        return []
+      case 'task_notification': {
+        if (!this.backgrounded.has(message.task_id) || message.ambient || message.skip_transcript) return []
+        this.backgrounded.delete(message.task_id)
+        const notice: HarnessEvent = { type: 'item.completed', item: taskNotice(message) }
+        if (this.inTurn) return [notice]
+        this.held.push(notice)
+        return []
+      }
+      default:
+        return []
+    }
+  }
+
+  private begin(): HarnessEvent[] {
+    this.inTurn = true
+    const held = this.held
+    this.held = []
+    return [{ type: 'turn.began' }, ...held]
+  }
+}
+
+/** A background task ended: a line in the conversation, since the agent may be about to act on it */
+function taskNotice(message: Extract<SDKMessage, { subtype: 'task_notification' }>): Item {
+  const ended = { completed: 'finished', failed: 'failed', stopped: 'was stopped' }[message.status]
+  return {
+    id: `task:${message.task_id}:${message.run_id ?? message.uuid}`,
+    kind: 'notice',
+    level: message.status === 'failed' ? 'warn' : 'info',
+    text: message.summary || `A background task ${ended}`,
+    status: 'completed',
+  }
 }
 
 /**

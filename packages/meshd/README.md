@@ -12,6 +12,14 @@ an admin or the starting thread's node may call): it steers the running turn or 
 the reply comes back the same way, or to `--wait`. `meshd thread-status [id]` says how the threads it
 started are doing. Run `meshd spawn-thread` with no prompt for every option.
 
+An agent can leave work running between turns, such as a background command, a Claude Code monitor or
+a background subagent, and that work can wake it later to start a turn with nothing sent. Such a turn is
+kept like any other (`turn.started` with `origin: 'harness'`, no input, by the node), and the app marks it
+as woken by a background task. What's running is the thread's `background` (Claude's
+`background_tasks_changed`), shown under the conversation. It's cleared when the harness exits or meshd
+restarts, since the tasks stop with it. Only Claude reports this so far (`src/harness/claude.ts`,
+`ClaudeTurns`).
+
 Agents get secrets as files, never in their environment: the vault's secrets for the thread's folder,
 and any the user gave when the agent asked with `meshd request-secret <NAME> "<why>"` (it waits for the
 answer, and prints the file). Each thread has a folder of its own in the run dir, named in
