@@ -1,7 +1,8 @@
 <!--
  Frame for pages pushed over the chat (settings, usage, ...).
   - Header with a back button and the page title (desktop: instant, mobile: slides back)
-  - Scrolling body in a centred column
+  - Scrolling body in a centred column, or with `fill`, the body as is for pages that lay out
+    and scroll their own (desktop settings: the tab rail beside the open tab)
   - Swipe right from the left edge to go back
  Provides pageActiveKey so floating UI on the page closes when it moves away.
 -->
@@ -19,7 +20,10 @@
 
     <!-- pan-y keeps horizontal swipes for the back gesture -->
     <!-- select-text: the gesture area turns selection off inside it; page content should be copyable -->
-    <div class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto select-text">
+    <div v-if="fill" class="min-h-0 flex-1 touch-pan-y overflow-hidden select-text">
+      <slot />
+    </div>
+    <div v-else class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto select-text">
       <div class="mx-auto flex max-w-2xl flex-col gap-8 px-4 pt-4 pb-[calc(2.5rem+env(safe-area-inset-bottom))] md:px-8 md:pt-6">
         <slot />
       </div>
@@ -39,6 +43,8 @@ import { Button } from '@/components/ui/button'
 
 defineProps<{
   title: string
+  /** The body fills the space under the header without the scrolling column */
+  fill?: boolean
 }>()
 
 const origin = useOrigin()
