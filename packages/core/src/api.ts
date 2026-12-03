@@ -54,6 +54,33 @@ export type HarnessLogin = { loginId: string; url: string; userCode?: string }
 
 export type Hello = { version: string; capabilities: Capability[] }
 
+/** One of a subscription's usage windows, as the harness's provider reports it */
+export type LimitWindow = {
+  /** How much of it is used, 0–100 */
+  usedPercent: number
+  /** How long the window is, in minutes (300 for five hours, 10080 for a week) */
+  windowMinutes: number
+  /** Epoch ms when it starts over, when the provider says (it may not before anything is used) */
+  resetsAt?: number
+}
+
+/**
+ * How much of a harness's subscription is used (`harness.limits`): the short window (five hours)
+ * and the weekly one. Only for a subscription sign-in (Claude's claude.ai plans, Codex with a ChatGPT
+ * account); an API key has no such limits, and says why in `unavailable`
+ */
+export type HarnessLimits = {
+  harness: HarnessId
+  /** Epoch ms when it was read */
+  at: number
+  /** The plan, when the provider says: "max", "pro", "plus"… */
+  plan?: string
+  session?: LimitWindow
+  weekly?: LimitWindow
+  /** Why there are no windows: not signed in with a subscription, or they couldn't be read */
+  unavailable?: string
+}
+
 export type FsEntry = { name: string; kind: 'dir' | 'file'; isGitRepo?: boolean }
 
 export type NewThread = {
@@ -193,6 +220,12 @@ export type Api = {
   'harness.login': (params: { harness: HarnessId }) => HarnessLogin
   'harness.login.finish': (params: { loginId: string; code?: string }) => { env: Record<string, string> }
   'harness.login.cancel': (params: { loginId: string }) => void
+  /**
+   * Admins only, on a node with the `limits` capability: how much of each signed-in harness's
+   * subscription is used, read with the credentials it holds. Answers from a short cache unless
+   * `fresh`; `harness` narrows it to one
+   */
+  'harness.limits': (params: { harness?: HarnessId; fresh?: boolean }) => HarnessLimits[]
   /** Admins only: re-read the mesh from the relays */
   'mesh.refresh': () => void
 

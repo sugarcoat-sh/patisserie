@@ -2,10 +2,10 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import type { ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@patisserie/core'
+import type { ApprovalPolicy, Decision, HarnessInfo, Item, LimitWindow, ModelInfo, Usage, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../../async-queue'
-import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from '../harness'
+import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions } from '../harness'
 import type { Installer } from '../installer'
 import { JsonlProcess } from '../jsonl-process'
 import { imagesIn, withoutImageData } from '../images'
@@ -19,10 +19,12 @@ import type { CommandExecutionRequestApprovalParams } from './protocol/v2/Comman
 import type { CommandExecutionRequestApprovalResponse } from './protocol/v2/CommandExecutionRequestApprovalResponse'
 import type { FileChangeRequestApprovalParams } from './protocol/v2/FileChangeRequestApprovalParams'
 import type { FileChangeRequestApprovalResponse } from './protocol/v2/FileChangeRequestApprovalResponse'
+import type { GetAccountRateLimitsResponse } from './protocol/v2/GetAccountRateLimitsResponse'
 import type { ItemCompletedNotification } from './protocol/v2/ItemCompletedNotification'
 import type { ItemStartedNotification } from './protocol/v2/ItemStartedNotification'
 import type { ModelListParams } from './protocol/v2/ModelListParams'
 import type { ModelListResponse } from './protocol/v2/ModelListResponse'
+import type { RateLimitWindow } from './protocol/v2/RateLimitWindow'
 import type { ReasoningSummaryTextDeltaNotification } from './protocol/v2/ReasoningSummaryTextDeltaNotification'
 import type { ReasoningTextDeltaNotification } from './protocol/v2/ReasoningTextDeltaNotification'
 import type { SandboxMode } from './protocol/v2/SandboxMode'
@@ -56,6 +58,7 @@ type Requests = {
   'turn/steer': [TurnSteerParams, unknown]
   'turn/interrupt': [TurnInterruptParams, unknown]
   'model/list': [ModelListParams, ModelListResponse]
+  'account/rateLimits/read': [undefined, GetAccountRateLimitsResponse]
 }
 
 type Notifications = {
@@ -87,6 +90,29 @@ const POLICIES: Record<ApprovalPolicy, { approvalPolicy: AskForApproval; sandbox
   ask: { approvalPolicy: 'untrusted', sandbox: 'workspace-write' },
 }
 
+/** Windows up to a day long are the short one (five hours); longer, the weekly one */
+const SESSION_WINDOW_MOST_MINS = 24 * 60
+
+/** Codex's usage windows, sorted into the short and the weekly one by how long each is */
+export function codexLimits({ rateLimits, rateLimitsByLimitId }: GetAccountRateLimitsResponse): LimitsReading {
+  const snapshot = rateLimitsByLimitId?.codex ?? rateLimits
+  const reading: LimitsReading = snapshot.planType ? { plan: snapshot.planType } : {}
+  for (const [window, fallback] of [[snapshot.primary, 'session'], [snapshot.secondary, 'weekly']] as const) {
+    if (!window) continue
+    const kind = window.windowDurationMins === null ? fallback : window.windowDurationMins <= SESSION_WINDOW_MOST_MINS ? 'session' : 'weekly'
+    reading[kind] ??= limitWindow(window, kind === 'session' ? 5 * 60 : 7 * 24 * 60)
+  }
+  if (!reading.session && !reading.weekly) reading.unavailable = 'Only a ChatGPT plan has usage limits, and Codex didn’t report any'
+  return reading
+}
+
+/** `resetsAt` comes in epoch seconds */
+const limitWindow = (window: RateLimitWindow, fallbackMinutes: number): LimitWindow => ({
+  usedPercent: window.usedPercent,
+  windowMinutes: window.windowDurationMins ?? fallbackMinutes,
+  ...(window.resetsAt !== null ? { resetsAt: window.resetsAt * 1000 } : {}),
+})
+
 const PACKAGE = '@openai/codex'
 const MODELS_TTL_MS = 5 * 60_000
 
@@ -115,6 +141,20 @@ export class CodexHarness implements HarnessAdapter {
   /** With a ChatGPT account, by device code; the sign-in stays in this node's Codex home */
   public async login(): Promise<LoginFlow> {
     return startCodexLogin(await this.installer.command('codex', PACKAGE))
+  }
+
+  /** The ChatGPT plan's usage, from an app-server started just to ask */
+  public async limits(env: Record<string, string>): Promise<LimitsReading> {
+    if (!existsSync(join(codexHome(), 'auth.json'))) {
+      return { unavailable: env.OPENAI_API_KEY || env.CODEX_API_KEY ? 'An API key has no plan limits' : 'Codex isn’t signed in' }
+    }
+    if (!this.installer.has('codex')) return { unavailable: 'Codex isn’t installed yet' }
+    const server = await AppServer.start(await this.installer.command('codex', PACKAGE), { cwd: homedir(), env: { ...process.env, ...env } })
+    try {
+      return codexLimits(await server.request('account/rateLimits/read', undefined))
+    } finally {
+      server.close()
+    }
   }
 
   public start(options: StartOptions): HarnessSession {

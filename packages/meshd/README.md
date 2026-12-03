@@ -16,6 +16,13 @@ answer, and prints the file). Each thread has a folder of its own in the run dir
 get theirs from the server (`creds.pull`, picked by the folder on the server) rather than in their
 environment. See `src/secrets.ts`.
 
+The app shows how much of each subscription is used, its 5-hour and weekly windows, by asking a server
+(`harness.limits`, the `limits` capability). The server reads it with the credentials it holds,
+starting each harness just to ask: Claude Code's `/usage` through the SDK, or Codex's
+`account/rateLimits/read`. Neither calls the model, and readings are kept a minute (`src/limits.ts`).
+A Claude token from `claude setup-token` may not be allowed to read usage; Claude Code signed in on
+the machine itself is.
+
 Needs Node 22.13 or later (it uses `node:sqlite`; Alpine is fine); `sshd` and `socat` for the SSH bridge; `script` (util-linux, or BSD's on macOS) for signing Claude Code in from the app.
 
 `npm install` at the repository root installs it with the rest of the workspace; run the commands below in this folder.

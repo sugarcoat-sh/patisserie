@@ -1,4 +1,4 @@
-import type { ApprovalPolicy, ApprovalRequest, Decision, HarnessId, HarnessInfo, Item, LiveEvent, TurnStatus, Usage, UserInput } from '@patisserie/core'
+import type { ApprovalPolicy, ApprovalRequest, Decision, HarnessId, HarnessInfo, HarnessLimits, Item, LiveEvent, TurnStatus, Usage, UserInput } from '@patisserie/core'
 
 /**
  * What an adapter reports while a harness runs: items, live deltas, approval requests, and the end
@@ -25,6 +25,9 @@ export type StartOptions = {
   context: string
 }
 
+/** A harness's subscription usage as its adapter reads it; whoever asked adds which harness, and when */
+export type LimitsReading = Omit<HarnessLimits, 'harness' | 'at'>
+
 export interface HarnessAdapter {
   readonly id: HarnessId
   readonly supports: HarnessInfo['supports']
@@ -33,6 +36,8 @@ export interface HarnessAdapter {
   start(options: StartOptions): HarnessSession
   /** Sign in for the user, when the harness can be signed in from elsewhere */
   login?(): Promise<LoginFlow>
+  /** How much of the subscription `env` (or this machine's own sign-in) is on is used, when the harness can say */
+  limits?(env: Record<string, string>): Promise<LimitsReading>
 }
 
 /**

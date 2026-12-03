@@ -10,12 +10,12 @@ import type {
   SDKAssistantMessage, SDKMessage, SDKPartialAssistantMessage, SDKResultMessage, SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
-import type { Activity, ApprovalPolicy, Decision, HarnessInfo, Item, ModelInfo, UserInput } from '@patisserie/core'
+import type { Activity, ApprovalPolicy, Decision, HarnessInfo, Item, LimitWindow, ModelInfo, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
 import { sleep, which } from '../platform'
 import { startClaudeLogin } from './claude-login'
-import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from './harness'
+import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions } from './harness'
 import { imagesIn, isImagePath } from './images'
 
 type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
@@ -71,6 +71,33 @@ export function turnEnded(message: SDKResultMessage, interrupting: boolean): Ext
   }
   if (message.is_error) return { type: 'turn.ended', status: 'failed', usage, error: message.result || 'Claude reported an error' }
   return { type: 'turn.ended', status: 'completed', usage }
+}
+
+type UsageReport = Awaited<ReturnType<Query['usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET']>>
+type UsageWindow = NonNullable<NonNullable<UsageReport['rate_limits']>['five_hour']>
+
+const LIMITS_TIMEOUT_MS = 30_000
+
+/** A claude.ai usage window, when it says how much is used */
+function limitWindow(window: UsageWindow | null | undefined, windowMinutes: number): LimitWindow | undefined {
+  if (typeof window?.utilization !== 'number') return undefined
+  const resetsAt = window.resets_at ? Date.parse(window.resets_at) : NaN
+  return { usedPercent: window.utilization, windowMinutes, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) }
+}
+
+/** What Claude Code's `/usage` says of the plan's five-hour and weekly windows */
+export function claudeLimits(report: UsageReport): LimitsReading {
+  const plan = report.subscription_type ?? undefined
+  if (!report.rate_limits_available || !report.rate_limits) {
+    return {
+      ...(plan ? { plan } : {}),
+      // A token from `claude setup-token` may only run the model, not read the account's usage
+      unavailable: plan ? 'Claude didn’t say how much of the plan is used' : 'Only a claude.ai subscription has usage limits, and this sign-in can’t read them',
+    }
+  }
+  const session = limitWindow(report.rate_limits.five_hour, 5 * 60)
+  const weekly = limitWindow(report.rate_limits.seven_day, 7 * 24 * 60)
+  return { ...(plan ? { plan } : {}), ...(session ? { session } : {}), ...(weekly ? { weekly } : {}) }
 }
 
 const PERMISSION_MODES = { auto: 'bypassPermissions', risky: 'acceptEdits', ask: 'default' } satisfies Record<ApprovalPolicy, PermissionMode>
@@ -132,6 +159,35 @@ export class ClaudeHarness implements HarnessAdapter {
 
   public login(): Promise<LoginFlow> {
     return startClaudeLogin(claudeExecutable(this.harnessDir))
+  }
+
+  /**
+   * The plan's usage, as `/usage` shows it: a Claude Code that's started, asked, and closed, with
+   * no prompt, so the model is never called and none of the plan is spent asking
+   */
+  public async limits(env: Record<string, string>): Promise<LimitsReading> {
+    if (!env.CLAUDE_CODE_OAUTH_TOKEN && !signedInHere()) {
+      return { unavailable: env.ANTHROPIC_API_KEY ? 'An API key has no plan limits' : 'Claude isn’t signed in' }
+    }
+    const sdk = await this.load()
+    const input = new AsyncQueue<SDKUserMessage>()
+    const query = sdk.query({ prompt: input, options: { cwd: homedir(), env: { ...process.env, ...env }, settingSources: [] } })
+    try {
+      // The SDK says this may change; one without it just can't say
+      if (typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== 'function') return { unavailable: 'This Claude Code can’t report plan usage' }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Claude Code took too long to report plan usage')), LIMITS_TIMEOUT_MS)
+      })
+      try {
+        return claudeLimits(await Promise.race([query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), timeout]))
+      } finally {
+        clearTimeout(timer)
+      }
+    } finally {
+      input.end()
+      query.close()
+    }
   }
 
   /** Tried again after a failure: it may have been installed since */

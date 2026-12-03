@@ -12,6 +12,7 @@ import {
 import { createChannelRouter } from './channels'
 import { VERSION, type MeshdConfig } from './config'
 import { Credentials } from './credentials'
+import { PlanLimits } from './limits'
 import { Delegation } from './delegation'
 import { createHandlers, type CallChild } from './handlers'
 import { ClaudeHarness } from './harness/claude'
@@ -211,6 +212,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(spawner ? ['spawn' as const, 'children' as const] : []),
     ...(updater ? ['update' as const] : []),
     ...(secrets ? ['secrets' as const] : []),
+    ...(harnesses.some((harness) => harness.limits) ? ['limits' as const] : []),
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,
@@ -225,7 +227,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
 
   const feed = new ThreadFeed(me.pubkey, threads, children)
   const handlers = createHandlers({
-    hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
+    hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits: new PlanLimits({ harnesses, env: () => credentials.env }), spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
     children, callChild,
   })
   const route = createChannelRouter({

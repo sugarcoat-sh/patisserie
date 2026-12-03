@@ -3,12 +3,14 @@ import type { FsEntry } from "@patisserie/core";
 
 import type { Connections } from "./connections";
 import type { Servers } from "./servers";
+import type { Settings } from "./settings";
 import type { Threads } from "./threads";
 
 export type FoldersDeps = {
   servers: Servers;
   connections: Connections;
   threads: Threads;
+  settings: Settings;
 }
 
 export type Listing = { path: string; entries: FsEntry[] };
@@ -28,6 +30,7 @@ export class Folders {
   public readonly servers: Servers;
   public readonly connections: Connections;
   public readonly threads: Threads;
+  public readonly settings: Settings;
 
   /** Open while non-null */
   public picker: Ref<PickerRequest | null> = ref(null);
@@ -41,6 +44,7 @@ export class Folders {
     this.servers = deps.servers;
     this.connections = deps.connections;
     this.threads = deps.threads;
+    this.settings = deps.settings;
   }
 
   /** Pick a folder for a new thread, or (with a draft's id) move that draft somewhere else */
@@ -62,8 +66,20 @@ export class Folders {
       this.threads.select(draft.id);
     } else {
       this.threads.newDraft({ serverId, folder });
+      this.settings.lastThreadServer.value = serverId;
     }
     this.closePicker();
+  }
+
+  /**
+   * Where a new thread starts: the server the last one was started on, while it's still one of
+   * ours (even offline: a path can still be typed), else the first connected one, else any
+   */
+  public defaultServer(): string {
+    const servers = this.servers.workspaces.value;
+    const last = this.settings.lastThreadServer.value;
+    if (last && servers.some((server) => server.id === last)) return last;
+    return servers.find((server) => server.state === 'connected')?.id || servers[0]?.id || '';
   }
 
   /** Folders in `path` on a server (cached briefly, so typing back and forth doesn't ask again) */

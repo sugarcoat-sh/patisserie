@@ -14,6 +14,7 @@ import { Connections } from "./connections";
 import { Vault } from "./vault";
 import { Pairing } from "./pairing";
 import { Folders } from "./folders";
+import { Limits } from "./limits";
 import { Files } from "./files";
 import { Desktop } from "./desktop";
 import { Dev } from "./dev";
@@ -31,6 +32,7 @@ export type AppDeps = {
   pairing: Pairing;
   threads: Threads;
   folders: Folders;
+  limits: Limits;
   files: Files;
   messages: Messages;
   composer: Composer;
@@ -51,6 +53,8 @@ export class App {
   public pairing: Pairing;
   public threads: Threads;
   public folders: Folders;
+  /** How much of each harness's subscription is used, as the servers report it */
+  public limits: Limits;
   /** Files on threads' nodes: the viewer, file links, what turns changed */
   public files: Files;
   public messages: Messages;
@@ -73,6 +77,7 @@ export class App {
     this.pairing = deps.pairing;
     this.threads = deps.threads;
     this.folders = deps.folders;
+    this.limits = deps.limits;
     this.files = deps.files;
     this.messages = deps.messages;
     this.composer = deps.composer;
@@ -104,7 +109,8 @@ export class App {
     const threadsStorage = new StorageLocalStorage('threads');
     const threads = await Threads.from({ storage: threadsStorage, servers, connections });
 
-    const folders = new Folders({ servers, connections, threads });
+    const folders = new Folders({ servers, connections, threads, settings });
+    const limits = new Limits({ servers, connections });
 
     const eventsStorage = new StorageIndexedDB('events');
     const messages = await Messages.from({ storage: eventsStorage, threads, servers, connections });
@@ -123,7 +129,7 @@ export class App {
 
     const nostr = new Nostr({ relays, identity, mesh });
 
-    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, files, messages, composer, dictation, navigation, dev, desktop, nostr });
+    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, files, messages, composer, dictation, navigation, dev, desktop, nostr });
   }
 }
 

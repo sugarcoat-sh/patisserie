@@ -49,6 +49,8 @@ export class Settings {
   public collapseFinishedWork: Ref<boolean> = ref(true);
   /** The Settings tab last open */
   public settingsTab: Ref<string> = ref('general');
+  /** The server the last new thread was started on, where the "New thread" picker starts next time */
+  public lastThreadServer: Ref<string | null> = ref(null);
 
   public constructor(deps: SettingsDeps) {
     this.storage = deps.storage;
@@ -96,6 +98,7 @@ export class Settings {
     watch(this.showTurnChanges, (value) => void this.storage.set('showTurnChanges', value));
     watch(this.collapseFinishedWork, (value) => void this.storage.set('collapseFinishedWork', value));
     watch(this.settingsTab, (value) => void this.storage.set('settingsTab', value));
+    watch(this.lastThreadServer, (value) => void this.storage.set('lastThreadServer', value));
   }
 
   static async from(deps: SettingsDeps): Promise<Settings> {
@@ -121,6 +124,7 @@ export class Settings {
     const showTurnChanges = await this.storage.get('showTurnChanges');
     const collapseFinishedWork = await this.storage.get('collapseFinishedWork');
     const settingsTab = await this.storage.get('settingsTab');
+    const lastThreadServer = await this.storage.get('lastThreadServer');
 
     // Set the settings (storage returns null on first run, so fall back to defaults)
     this.theme.value = theme ?? 'system';
@@ -135,6 +139,7 @@ export class Settings {
     this.showTurnChanges.value = showTurnChanges !== false;
     this.collapseFinishedWork.value = collapseFinishedWork !== false;
     this.settingsTab.value = typeof settingsTab === 'string' ? settingsTab : 'general';
+    this.lastThreadServer.value = typeof lastThreadServer === 'string' ? lastThreadServer : null;
     this.archiveHeight.value = typeof archiveHeight === 'number' ? Math.min(Math.max(archiveHeight, 0), 0.5) : 0.35;
 
     // Apply the theme to the document, following the OS setting when set to 'system'.

@@ -204,12 +204,11 @@ const target = computed((): string | null => {
   return exact ? pathOf(exact) : null
 })
 
-// Opening: start on the draft's server (or the first connected one), in the draft's folder or the server's workspace
+// Opening: start on the draft's server (or the one the last new thread started on), in the draft's folder or the server's workspace
 watch(open, (isOpen) => {
   if (!isOpen) return
   const draft = folders.pickingFor.value ? app.threads.get(folders.pickingFor.value) : undefined
-  const servers = app.servers.workspaces.value
-  serverId.value = draft?.serverId || servers.find((candidate) => candidate.state === 'connected')?.id || servers[0]?.id || ''
+  serverId.value = draft?.serverId || folders.defaultServer()
   input.value = asInput(draft?.folder || (serverId.value ? folders.startingFolder(serverId.value) : '/'))
 })
 

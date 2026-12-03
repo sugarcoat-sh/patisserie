@@ -1,5 +1,6 @@
 <!--
  Usage, pushed over the chat: what your agents used, from the turns this device has seen.
+  - Plan limits: how much of each subscription's 5-hour and weekly windows is left, paced (see PlanLimits)
   - A period (7 days, 30 days, everything)
   - Headline numbers: cost, tokens in and out, turns, time spent working
   - Per day: one bar per day (cost, or tokens when nothing was priced), hover for the day's numbers
@@ -10,6 +11,8 @@
 -->
 <template>
   <PageShell title="Usage">
+    <PlanLimits />
+
     <div class="flex flex-wrap items-center gap-3">
       <SegmentedControl v-model="period" :options="periods" label="Period" />
       <p class="text-xs text-muted-foreground">From the turns this device has seen.</p>
@@ -114,6 +117,7 @@ import { useAppService } from '@/services/app'
 import { HARNESS_NAMES } from '@/services/composer'
 
 import PageShell from '@/components/layout/PageShell.vue'
+import PlanLimits from '@/components/usage/PlanLimits.vue'
 import SegmentedControl from '@/components/ui/segmented/SegmentedControl.vue'
 
 const app = useAppService()
