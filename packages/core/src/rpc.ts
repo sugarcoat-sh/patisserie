@@ -33,9 +33,11 @@ export class RpcError extends Error {
   /** The call never got where it was going (a thread's container that can't be reached): nothing happened, so it's safe to try again */
   static unreachable = (message: string) => new RpcError(RpcError.UNREACHABLE, message)
   static readonly UNREACHABLE = -32010
+  /** The other end has no such method: a peer from before it */
+  static readonly METHOD_NOT_FOUND = -32601
 }
 
-const METHOD_NOT_FOUND = -32601
+const METHOD_NOT_FOUND = RpcError.METHOD_NOT_FOUND
 const INTERNAL_ERROR = -32603
 
 /** Calls an API on the other end of a channel */

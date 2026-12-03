@@ -243,6 +243,7 @@
 
     <div v-show="tab === 'credentials'" class="flex flex-col gap-8" role="tabpanel">
     <CredentialsSection />
+    <SecretsSection />
 
     </div>
 
@@ -350,6 +351,7 @@ import PageShell from '@/components/layout/PageShell.vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import ServerUpdates from '@/components/settings/ServerUpdates.vue'
 import CredentialsSection from '@/components/settings/CredentialsSection.vue'
+import SecretsSection from '@/components/settings/SecretsSection.vue'
 import LinksSection from '@/components/settings/LinksSection.vue'
 import NostrSection from '@/components/settings/NostrSection.vue'
 import RelayStatusList from '@/components/settings/RelayStatusList.vue'

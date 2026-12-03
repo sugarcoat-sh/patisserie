@@ -1,6 +1,7 @@
 import type { Pubkey } from './keys'
 import type { Capability, Delegation, HarnessId } from './mesh'
 import type { ApprovalPolicy, Decision, FileChange, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
+import type { Secret } from './vault'
 
 /*
  * The RPC surface a node serves on its `control` channel. A method is only served when the
@@ -36,6 +37,8 @@ export type PeerInfo = {
   workspace: string
   /** The names of the credentials it holds (never their values), so an admin knows whether to push the vault */
   credentials: string[]
+  /** The names of the vault secrets it holds (`secrets` capability); absent from nodes from before them */
+  secrets?: string[]
 }
 
 /**
@@ -175,7 +178,17 @@ export type Api = {
    * Admins, or a child's own parent: replace the credentials (environment variables) this node hands
    * to harnesses and children. A node passes them on to the children it spawned
    */
-  'creds.push': (params: { env: Record<string, string> }) => void
+  'creds.push': (params: { env: Record<string, string>; secrets?: Secret[] }) => void
+  /**
+   * A child of ours, starting up: the credentials and secrets it should have, which it gets from us
+   * rather than in its container's environment (where its agent would see them)
+   */
+  'creds.pull': (params: Record<string, never>) => { env: Record<string, string>; secrets: Secret[] }
+  /**
+   * Admins: answer a thread's agent asking for a secret (`secret.requested`). `value` absent declines.
+   * The secret goes to the thread's node only: not into its log, nor to other devices
+   */
+  'secret.provide': (params: { threadId: string; requestId: string; value?: string }) => void
   /** Admins only: start signing a harness in. The credentials it ends with go to the caller, for the vault */
   'harness.login': (params: { harness: HarnessId }) => HarnessLogin
   'harness.login.finish': (params: { loginId: string; code?: string }) => { env: Record<string, string> }

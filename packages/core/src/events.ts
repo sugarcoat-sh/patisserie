@@ -142,6 +142,13 @@ export type ThreadEvent =
   | { type: 'item.completed'; turnId: string; item: Item }
   | { type: 'approval.requested'; turnId: string; approvalId: string; itemId: string; request: ApprovalRequest }
   | { type: 'approval.resolved'; approvalId: string; decision: Decision; by: Pubkey }
+  /**
+   * The agent asked for a secret it doesn't have (`meshd request-secret`). The user gives it with
+   * `secret.provide`; it never goes in the log, only that it was given. `turnId`: the turn it came in,
+   * if one was running
+   */
+  | { type: 'secret.requested'; requestId: string; name: string; reason: string; turnId?: string }
+  | { type: 'secret.resolved'; requestId: string; name: string; provided: boolean; by: Pubkey }
 
 /** A durable event as stored: numbered per thread */
 export type Envelope<T = ThreadEvent> = { seq: number; threadId: string; ts: number } & T
@@ -200,6 +207,9 @@ export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
     case 'turn.completed': return { ...next, activity: 'idle', lastTurn: event.status, ...(event.usage ? { usage: addUsage(meta.usage, event.usage) } : {}) }
     case 'approval.requested': return { ...next, activity: 'awaiting_approval' }
     case 'approval.resolved': return { ...next, activity: 'running_tool' }
+    // Asked between turns, the thread waits on no one: only a running turn waits for the answer
+    case 'secret.requested': return meta.activity === 'idle' ? next : { ...next, activity: 'awaiting_approval' }
+    case 'secret.resolved': return meta.activity === 'awaiting_approval' ? { ...next, activity: 'running_tool' } : next
     case 'item.completed': return event.item.kind === 'assistant_message' ? { ...next, preview: event.item.text } : next
     default: return next
   }

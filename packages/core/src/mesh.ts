@@ -20,7 +20,8 @@ export type HarnessId = 'claude' | 'codex' | 'pi'
  * `children`: a spawner that answers for its children's threads (their list, events and calls), so a
  * client only ever talks to it. Spawners from before it are passed through to the child
  */
-export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | `harness:${HarnessId}`
+/** `secrets`: it takes vault secrets (`creds.push` with `secrets`) and agents' requests for them (`secret.provide`) */
+export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | `harness:${HarnessId}`
 
 export type Role = 'admin' | 'spawner'
 

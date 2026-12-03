@@ -2,13 +2,14 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  RpcError, summarize,
+  RpcError, SECRET_NAME, summarize,
   type Channel, type ChildMessage, type Decision, type DeletedThread, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
   type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
 import type { Credentials } from '../credentials'
 import type { HarnessAdapter, HarnessEvent, HarnessSession } from '../harness/harness'
+import type { Secrets } from '../secrets'
 import type { Checkpoints } from './checkpoints'
 import type { EventLog } from './event-log'
 
@@ -25,7 +26,12 @@ export type ThreadsDeps = {
   onTurnEnded?: (meta: ThreadMeta, status: TurnStatus) => void
   /** Where images a harness passed inline are saved, one folder per thread, so the log holds their path */
   imageDir?: string
+  /** The secrets each thread's agent gets, and asks for */
+  secrets?: Secrets
 }
+
+/** How long `meshd request-secret` waits for the user before saying it's still waiting: inside a harness's usual command timeout (Claude Code's is 2 minutes) */
+export const SECRET_WAIT_MS = 100_000
 
 type Turn = { turnId: string; input: UserInput[]; by: Pubkey }
 
@@ -35,6 +41,7 @@ type Thread = {
   session: HarnessSession | null
   /** The credentials the session started with; when they change, the next turn starts a fresh one */
   sessionEnv: Record<string, string> | null
+  sessionGeneration?: number
   turn: { id: string; before?: string } | null
   queued: Turn[]
   /** Items still streaming, for subscribers who join partway through one */
@@ -141,6 +148,7 @@ export class Threads {
     this.deps.log.deleteThread(threadId, deleted.deletedAt)
     this.deletedThreads.set(threadId, deleted)
     if (this.deps.imageDir) rmSync(join(this.deps.imageDir, threadId), { recursive: true, force: true })
+    this.deps.secrets?.forget(threadId)
     for (const watcher of this.deletionWatchers) watcher(deleted)
   }
 
@@ -220,6 +228,49 @@ export class Threads {
     this.append(thread, { type: 'approval.resolved', approvalId, decision, by })
   }
 
+  /**
+   * The thread's agent needs a secret (`meshd request-secret`): the file it's in, when the thread has
+   * it. Otherwise the user is asked (once: asking again while they haven't answered waits for the same
+   * answer), and this waits for them a while. Rejects when they decline, or haven't answered yet
+   */
+  public async requestSecret(threadId: string, name: string, reason: string): Promise<string> {
+    const secrets = this.deps.secrets
+    if (!secrets) throw new Error('This node doesn’t take secrets')
+    if (!SECRET_NAME.test(name)) throw new Error(`${JSON.stringify(name)} can’t be a secret’s name: use letters, digits, _, . and -`)
+    const thread = this.get(threadId)
+    const path = secrets.pathOf(threadId, thread.meta.cwd, name)
+    if (path) return path
+    if (!this.openRequests(threadId).some((request) => request.name === name)) {
+      this.append(thread, { type: 'secret.requested', requestId: crypto.randomUUID(), name, reason, ...(thread.turn ? { turnId: thread.turn.id } : {}) })
+    }
+    const answer = await secrets.wait(threadId, name, SECRET_WAIT_MS)
+    if (answer === null) throw new Error(`The user declined to give ${name}. Carry on without it, or ask them in chat why it’s needed.`)
+    if (answer === undefined) throw new Error(`Still waiting for the user to give ${name}. Run the same command again to keep waiting.`)
+    return answer
+  }
+
+  /** The user's answer to a request for a secret: the value, or none to decline. Only that it was answered is recorded */
+  public provideSecret(threadId: string, requestId: string, value: string | undefined, by: Pubkey): void {
+    const secrets = this.deps.secrets
+    if (!secrets) throw RpcError.invalid('This node doesn’t take secrets')
+    const thread = this.get(threadId)
+    const request = this.openRequests(threadId).find((candidate) => candidate.requestId === requestId)
+    if (!request) throw RpcError.invalid('That request was answered already')
+    if (value) secrets.give(threadId, request.name, value)
+    else secrets.decline(threadId, request.name)
+    this.append(thread, { type: 'secret.resolved', requestId, name: request.name, provided: Boolean(value), by })
+  }
+
+  /** Requests for secrets the user hasn't answered yet, from the log, so they outlive a restart */
+  private openRequests(threadId: string): Extract<ThreadEvent, { type: 'secret.requested' }>[] {
+    const open = new Map<string, Extract<ThreadEvent, { type: 'secret.requested' }>>()
+    for (const event of this.deps.log.since(threadId, 0)) {
+      if (event.type === 'secret.requested') open.set(event.requestId, event)
+      if (event.type === 'secret.resolved') open.delete(event.requestId)
+    }
+    return [...open.values()]
+  }
+
   /** What a turn changed, or the whole thread when no turn is given */
   public async diff(threadId: string, turnId?: string): Promise<FileChange[]> {
     const thread = this.get(threadId)
@@ -281,7 +332,7 @@ export class Threads {
     // Deleted meanwhile: no harness for it
     if (thread.deleted) return
     // New credentials (a sign-in, say) reach a harness only through a new process; it resumes the conversation
-    if (thread.sessionEnv !== this.deps.credentials.env) this.closeSession(thread)
+    if (thread.sessionEnv !== this.deps.credentials.env || thread.sessionGeneration !== this.deps.credentials.generation) this.closeSession(thread)
     // A running harness takes the prompt straight away; a new one says `requesting` once it's up
     this.live(thread, { type: 'thread.activity', activity: thread.session ? 'requesting' : 'starting' })
     this.session(thread).send(input)
@@ -310,12 +361,15 @@ export class Threads {
     if (thread.session) return thread.session
     const { id, harness, cwd, model, effort, approval } = thread.meta
     thread.sessionEnv = this.deps.credentials.env
+    thread.sessionGeneration = this.deps.credentials.generation
+    // Its secrets, as files: named in its environment, never in it
+    const secrets = this.deps.secrets?.prepare(id, cwd)
     thread.session = this.adapter(harness).start({
       cwd, model, effort, approval,
       resume: this.deps.log.resumeToken(id),
       // The thread's id, so the commands its agent runs (`meshd spawn-thread`) know which thread asks
-      env: { ...thread.sessionEnv, MESHD_THREAD_ID: id },
-      context: this.deps.context(),
+      env: { ...thread.sessionEnv, ...secrets?.env, MESHD_THREAD_ID: id },
+      context: [this.deps.context(), secrets?.context].filter(Boolean).join('\n\n'),
     })
     void this.pump(thread, thread.session)
     return thread.session

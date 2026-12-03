@@ -31,6 +31,7 @@ import { Checkpoints } from './threads/checkpoints'
 import { ChildLog, ChildThreads } from './threads/children'
 import { EventLog } from './threads/event-log'
 import { reportToParent, ThreadFeed } from './threads/feed'
+import { Secrets } from './secrets'
 import type { Updater } from './updates'
 import { Threads } from './threads/threads'
 
@@ -127,8 +128,16 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     // The CLI puts the asking thread's id (MESHD_THREAD_ID) first
     'spawn-thread': ([from, ...args]) => delegating().spawnCommand(from || undefined, args),
     'thread-status': ([from, ...args]) => delegating().statusCommand(from || undefined, args),
+    // The CLI puts the asking thread's id (MESHD_THREAD_ID) first
+    'request-secret': ([from, name, ...reason]) => {
+      if (!from) throw new Error('Run this from a thread’s agent: it needs MESHD_THREAD_ID')
+      if (!name) throw new Error('Usage: meshd request-secret <NAME> "<what it’s for>"')
+      return threads.requestSecret(from, name, reason.join(' '))
+    },
   })
   const cli = which('meshd') ? 'meshd' : nodeCommand(process.argv[1]!).join(' ')
+  // A server's container gets the secrets its server picked for its folder: they aren't picked again by /workspace
+  const secrets = config.bridge ? undefined : new Secrets({ credentials, runDir: config.runDir, scoped: !config.parent, cli })
   const context = () => [
     ssh && [ssh.context(), `To reach another node over ssh, run \`${cli} request-link <node name> "<why>"\`; once linked, its host is \`<node name>.mesh\`.`].filter(Boolean).join('\n'),
     config.bridge ? '' : spawnContext(cli, delegation?.candidates().map((node) => node.name) ?? []),
@@ -143,6 +152,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     context,
     onTurnEnded: (meta, status) => delegation?.turnEnded(meta, status),
     imageDir: join(config.stateDir, 'images'),
+    secrets,
   })
 
   const spawner: Spawner | undefined = runtime && new Spawner({
@@ -200,6 +210,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(ssh ? ['ssh' as const] : []),
     ...(spawner ? ['spawn' as const, 'children' as const] : []),
     ...(updater ? ['update' as const] : []),
+    ...(secrets ? ['secrets' as const] : []),
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,
@@ -207,6 +218,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     capabilities,
     workspace: config.workspace,
     credentials: Object.keys(credentials.env),
+    secrets: credentials.secrets.map((secret) => secret.name),
     harnesses: await Promise.all(harnesses.map(async (harness) => ({ ...await harness.probe(credentials.env), canLogin: Boolean(harness.login) }))),
   })
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
@@ -275,11 +287,17 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   // A spawned child starts its first thread straight away, whether or not anyone is watching. One too
   // big to come in its environment, it asks its parent for, until it has it
   let stopped = false
-  if (config.bootThread && !threads.has(config.bootThread.threadId)) threads.create(config.bootThread, config.parent ?? me.pubkey)
+  // A server's container gets its credentials and secrets from the server before its first thread starts (a while at most)
+  const pulled = config.parent ? pullCredentials(config.parent) : Promise.resolve()
+  const bootThread = config.bootThread
+  if (bootThread) void pulled.then(() => {
+    if (!stopped && !threads.has(bootThread.threadId)) threads.create(bootThread, config.parent ?? me.pubkey)
+  })
   const bootId = config.bootThreadFromParent
   if (bootId && config.parent && !threads.has(bootId)) {
     const parent = config.parent
     void (async () => {
+      await pulled
       for (let attempt = 0; !stopped && !threads.has(bootId); attempt++) {
         try {
           const client = await rpc(parent)
@@ -292,6 +310,27 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
         }
       }
     })()
+  }
+
+  /**
+   * `creds.pull` from the server that started us: its credentials and the secrets for our folder.
+   * Tried for a while (the connection may take a moment); a server from before secrets has no such call
+   */
+  async function pullCredentials(parent: Pubkey): Promise<void> {
+    const deadline = Date.now() + PULL_CREDENTIALS_MS
+    for (let attempt = 0; !stopped && Date.now() < deadline; attempt++) {
+      try {
+        const client = await rpc(parent)
+        const { env, secrets } = await client.call('creds.pull', {}).finally(() => client.close())
+        await credentials.replace(env, secrets)
+        return
+      } catch (error) {
+        if (error instanceof RpcError && error.code === RpcError.METHOD_NOT_FOUND) return
+        if (attempt === 0) console.warn(`Couldn’t get this node’s secrets from its server yet: ${error instanceof Error ? error.message : error}`)
+        await sleep(Math.min(500 * 2 ** attempt, 4_000))
+      }
+    }
+    console.warn('Starting without this node’s secrets: its server didn’t answer. They come when the server next pushes them.')
   }
 
   console.log([
@@ -322,6 +361,9 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     },
   }
 }
+
+/** How long a server's container waits for its secrets before starting its first thread without them */
+const PULL_CREDENTIALS_MS = 20_000
 
 /** A woken child is booting: after a first failed connection, wait this long and try once more */
 const WAKE_RETRY_DELAY_MS = 2_000

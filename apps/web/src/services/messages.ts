@@ -38,7 +38,20 @@ export type MessagePart =
   | { type: 'reasoning'; text: string; durationMs?: number }
   | ToolPart
   | { type: 'media'; url: string; mimeType: string; alt?: string }
-  | ImagePart;
+  | ImagePart
+  | SecretPart;
+
+/**
+ * The agent asking for a secret (`meshd request-secret`): the user gives it privately, and it goes to
+ * the thread's node only. Only whether it was given is ever shown
+ */
+export type SecretPart = {
+  type: 'secret';
+  requestId: string;
+  name: string;
+  reason: string;
+  state: 'waiting' | 'provided' | 'declined';
+};
 
 /** An image from the agent's side: one it made, looked at, or a tool gave it. A file on the thread's node */
 export type ImagePart = {
@@ -466,6 +479,16 @@ export class Messages {
     const part = thread && this.activePath(thread.id).find((message) => message.id === messageId)?.parts[partIndex];
     if (!thread || part?.type !== 'tool' || !part.approvalId) return;
     await (await this.rpc(thread)).call('approval.respond', { threadId: thread.id, approvalId: part.approvalId, decision });
+  }
+
+  /**
+   * Answer the agent's request for a secret: the value goes to the thread's node and nowhere else, or
+   * with none, it's declined
+   */
+  public async provideSecret(threadId: string, requestId: string, value?: string): Promise<void> {
+    const thread = this.threads.get(threadId);
+    if (!thread) throw new Error('That thread is gone');
+    await (await this.rpc(thread)).call('secret.provide', { threadId, requestId, ...(value ? { value } : {}) });
   }
 
   /** The RPC client for where the thread is reached: its server */

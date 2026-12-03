@@ -1,6 +1,6 @@
 import type { Envelope, Item, ThreadMeta, TurnStatus, UserInput } from '@patisserie/core'
 
-import type { Message, MessagePart, ToolKind, ToolState } from '@/services/messages'
+import type { Message, MessagePart, SecretPart, ToolKind, ToolState } from '@/services/messages'
 import type { Usage } from '@patisserie/core'
 import type { ThreadStatus } from '@/services/threads'
 
@@ -51,6 +51,20 @@ export function turnTimings(events: Envelope[]): Map<string, TurnTiming> {
         if (turn) settle(turn, event.ts, [...open.values()].includes(turn))
         break
       }
+      // The agent waits for a secret as it waits for an approval
+      case 'secret.requested': {
+        const turn = event.turnId ? turns.get(event.turnId) : undefined
+        if (!turn || turn.ended) break
+        turn.waitingSince ??= event.ts
+        open.set(event.requestId, turn)
+        break
+      }
+      case 'secret.resolved': {
+        const turn = open.get(event.requestId)
+        open.delete(event.requestId)
+        if (turn) settle(turn, event.ts, [...open.values()].includes(turn))
+        break
+      }
       case 'turn.completed': {
         const turn = turns.get(event.turnId)
         if (!turn) break
@@ -73,10 +87,26 @@ function settle(turn: TurnTiming, at: number, stillWaiting: boolean): void {
 /** The time a finished turn spent working */
 const workedMs = ({ startedAt, waitedMs, ended }: TurnTiming) => Math.max(0, (ended?.at ?? startedAt) - startedAt - waitedMs)
 
+/** What goes in the conversation, in order: the agent's items, and its requests for secrets */
+type Entry =
+  | { item: Item; at: number; turnId: string; completedAt?: number }
+  | { secret: SecretPart; at: number; turnId: string }
+
 export function projectMessages(threadId: string, events: Envelope[], live: Map<string, Item>, approvals: PendingApprovals): Message[] {
-  const items = new Map<string, { item: Item; at: number; turnId: string; completedAt?: number }>()
+  const items = new Map<string, Entry>()
   const turns = turnTimings(events)
   for (const event of events) {
+    if (event.type === 'secret.requested') {
+      const secret: SecretPart = { type: 'secret', requestId: event.requestId, name: event.name, reason: event.reason, state: 'waiting' }
+      // Asked between turns: a message of its own
+      items.set(`secret:${event.requestId}`, { secret, at: event.ts, turnId: event.turnId ?? `secret:${event.requestId}` })
+      continue
+    }
+    if (event.type === 'secret.resolved') {
+      const entry = items.get(`secret:${event.requestId}`)
+      if (entry && 'secret' in entry) entry.secret = { ...entry.secret, state: event.provided ? 'provided' : 'declined' }
+      continue
+    }
     if (event.type !== 'item.started' && event.type !== 'item.completed') continue
     const at = items.get(event.item.id)?.at ?? event.ts
     items.set(event.item.id, { item: event.item, at, turnId: event.turnId, completedAt: event.type === 'item.completed' ? event.ts : undefined })
@@ -91,7 +121,15 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
     return message
   }
 
-  for (const { item, at, turnId, completedAt } of items.values()) {
+  for (const entry of items.values()) {
+    if ('secret' in entry) {
+      const last = messages.at(-1)
+      const message = last?.role === 'assistant' && last.turnId === entry.turnId ? last : reply(entry.secret.requestId, entry.at, entry.turnId)
+      message.parts.push(entry.secret)
+      lastOfTurn.set(entry.turnId, message)
+      continue
+    }
+    const { item, at, turnId, completedAt } = entry
     const ended = turns.get(turnId)?.ended
     const current = settled(live.get(item.id) ?? item, ended)
     if (current.kind === 'user_message') {

@@ -71,7 +71,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
   const childOf = (threadId: string | undefined): Pubkey | undefined =>
     threadId && callChild && !threads.has(threadId) ? children?.nodeOf(threadId) : undefined
   /** A thread method: ours handles it here, a child's is passed on to the child */
-  const onThread = <M extends 'thread.diff' | 'turn.send' | 'turn.interrupt' | 'approval.respond'>(method: M, here: Handlers<Api, Caller>[M]) =>
+  const onThread = <M extends 'thread.diff' | 'turn.send' | 'turn.interrupt' | 'approval.respond' | 'secret.provide'>(method: M, here: Handlers<Api, Caller>[M]) =>
     ((params: Parameters<Api[M]>[0], caller: Caller) => {
       const child = childOf(params.threadId)
       return child ? callChild!(child, caller.pubkey, method, params) : here(params as never, caller)
@@ -86,11 +86,13 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
     'thread.read': ({ threadId }, caller) => delegation.read(threadId, caller.pubkey, caller.admin),
     'thread.childDone': (params, caller) => delegation.childDone(params, caller.pubkey),
     'thread.boot': (_, caller) => spawn().bootThread(caller.pubkey),
-    'creds.push': async ({ env }, caller) => {
+    'creds.push': async ({ env, secrets }, caller) => {
       if (!caller.admin && caller.pubkey !== parent) throw RpcError.forbidden()
-      await credentials.replace(env)
-      await spawner?.shareCredentials(env)
+      await credentials.replace(env, secrets)
+      await spawner?.shareCredentials(env, secrets)
     },
+    // Only a child of ours: the spawner checks
+    'creds.pull': (_, caller) => spawn().credentialsFor(caller.pubkey),
     ...adminOnly({
       'fs.list': ({ path, hidden, threadId }, caller) => {
         const child = childOf(threadId)
@@ -135,6 +137,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
       'turn.send': onThread('turn.send', (request, caller) => threads.send({ ...request, by: caller.pubkey })),
       'turn.interrupt': onThread('turn.interrupt', ({ threadId }) => threads.interrupt(threadId)),
       'approval.respond': onThread('approval.respond', ({ threadId, approvalId, decision }, caller) => threads.respond(threadId, approvalId, decision, caller.pubkey)),
+      'secret.provide': onThread('secret.provide', ({ threadId, requestId, value }, caller) => threads.provideSecret(threadId, requestId, value, caller.pubkey)),
 
       'spawn.thread': (request) => spawn().spawnThread(request),
       'spawn.list': () => spawn().list(),
@@ -153,7 +156,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, s
   }
 }
 
-type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'thread.delegate' | 'thread.read' | 'thread.childDone' | 'thread.boot'>
+type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'creds.pull' | 'thread.delegate' | 'thread.read' | 'thread.childDone' | 'thread.boot'>
 
 function adminOnly(handlers: AdminHandlers): AdminHandlers {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, (params: unknown, caller: Caller) => {

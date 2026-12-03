@@ -1,7 +1,8 @@
 <!--
  The credential vault: environment variables harnesses run with (subscription tokens, API keys).
  Every admin device can read and edit them; saving pushes them to your servers, which hand them to
- the containers they start. Values are hidden until edited.
+ the containers they start. Values are hidden until edited. Agents can read these (they're in their
+ environment): what an agent should use without seeing goes in Secrets.
 
  Claude Code and Codex can be signed in from here, through a server (see HarnessSignIn).
 -->

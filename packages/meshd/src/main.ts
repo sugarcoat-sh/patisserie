@@ -19,6 +19,9 @@ const USAGE = `Usage:
                                   From an agent's shell: start another thread, here or on a
                                   linked node. It reports back when it finishes (or use --wait).
   meshd thread-status [id]        From an agent's shell: how the threads it started are doing.
+  meshd request-secret <NAME> [what it's for]
+                                  From an agent's shell: ask the user for a secret. Waits for
+                                  their answer and prints the file it's in.
   meshd help                      Show this.
 
 Configured with MESHD_* environment variables; see the meshd README.`
@@ -33,9 +36,9 @@ if (verb === 'help' || verb === '--help' || verb === '-h') {
   process.exit(0)
 }
 
-const LOCAL_COMMANDS = ['request-link', 'spawn-thread', 'thread-status']
+const LOCAL_COMMANDS = ['request-link', 'spawn-thread', 'thread-status', 'request-secret']
 /** Commands about the thread an agent is in: its id goes first */
-const THREAD_COMMANDS = ['spawn-thread', 'thread-status']
+const THREAD_COMMANDS = ['spawn-thread', 'thread-status', 'request-secret']
 
 if (LOCAL_COMMANDS.includes(verb)) {
   const socket = process.env.MESHD_SOCKET ?? join(runDirFromEnv(), 'meshd.sock')

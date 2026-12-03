@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -83,7 +84,7 @@ const inProcessRuntime: ContainerRuntime = {
     childRunDirs.push(config.runDir)
     const bootThread = config.bootThread && { ...config.bootThread, cwd: config.workspace }
     stops.push((await startMeshd({ ...config, bootThread }, { harnesses: [echoHarness] })).stop)
-    children.push({ node: child.node, threadId: child.threadId, state: 'running' })
+    children.push({ node: child.node, threadId: child.threadId, state: 'running', folder: child.folder })
   },
   stop: async () => {},
   list: async () => children,
@@ -216,6 +217,11 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   await waitFor(() => later.get(threadId)?.archived)
   again.close()
 
+  // Secrets, from the vault: one for the folder threads work in, one for somewhere else
+  expect((await rpc.call('peer.info')).capabilities).toContain('secrets')
+  await rpc.call('creds.push', { env: {}, secrets: [{ name: 'DEPLOY_TOKEN', value: 'deploy_value', folders: [workspace] }, { name: 'ELSEWHERE', value: 'elsewhere_value', folders: ['/nowhere'] }] })
+  expect((await rpc.call('peer.info')).secrets).toEqual(['DEPLOY_TOKEN', 'ELSEWHERE'])
+
   // A thread in its own container. The node answers for it: it's listed as soon as it's spawned
   expect((await rpc.call('peer.info')).capabilities).toContain('children')
   const childThread = crypto.randomUUID()
@@ -231,6 +237,23 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
 
   // The child's thread reached the list through the parent, without asking
   await waitFor(() => listed.get(childThread)?.node === child.node && listed.get(childThread)!.meta.activity === 'idle')
+
+  // The container got the secret for its folder from its server (not in its environment, where its agent would see it), and not the other
+  expect(JSON.stringify(childEnvs[0])).not.toContain('deploy_value')
+  const childSocket = join(childRunDirs[0]!, 'meshd.sock')
+  const tokenFile = await callLocal(childSocket, 'request-secret', [childThread, 'DEPLOY_TOKEN', 'deploying'])
+  expect(readFileSync(tokenFile, 'utf8')).toBe('deploy_value')
+
+  // Its agent asks for one it doesn't have: the request reaches the device through the node, and the answer goes back the same way
+  const asking = callLocal(childSocket, 'request-secret', [childThread, 'ELSEWHERE', 'to reach the other place'])
+  const request = await waitFor(() => childEvents.find((event) => event.type === 'secret.requested'))
+  expect(request).toMatchObject({ name: 'ELSEWHERE', reason: 'to reach the other place' })
+  await rpc.call('secret.provide', { threadId: childThread, requestId: request.type === 'secret.requested' ? request.requestId : '', value: 'given_value' })
+  expect(readFileSync(await asking, 'utf8')).toBe('given_value')
+  await waitFor(() => childEvents.some((event) => event.type === 'secret.resolved' && event.provided))
+  expect(JSON.stringify(childEvents)).not.toContain('given_value')
+  const resolved = childEvents.find((event) => event.type === 'secret.resolved')
+  await waitFor(() => resolved && 'seq' in resolved && listed.get(childThread)!.meta.headSeq >= resolved.seq)
 
   // The next message goes to the node too, which passes it on
   const sent = await rpc.call('turn.send', { threadId: childThread, turnId: crypto.randomUUID(), input: [{ type: 'text', text: 'again' }], basedOn: listed.get(childThread)!.meta.headSeq, mode: 'queue' })

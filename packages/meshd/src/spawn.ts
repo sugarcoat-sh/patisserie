@@ -2,8 +2,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
-  generateKeypair, matchesScope, now, RpcError, toHex,
-  type Api, type HarnessId, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type ThreadMeta,
+  generateKeypair, matchesScope, now, RpcError, secretsFor, toHex,
+  type Api, type HarnessId, type Secret, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type ThreadMeta,
 } from '@patisserie/core'
 
 import type { MeshdConfig } from './config'
@@ -264,13 +264,28 @@ export class Spawner {
     return (await this.deps.runtime.list()).find((child) => child.node === node)?.folder
   }
 
-  /** Children get credentials when they start; this hands running ones whatever was pushed since */
-  public async shareCredentials(env: Record<string, string>): Promise<void> {
+  /**
+   * `creds.pull`: a child of ours starting up, asking for its credentials and the secrets for its
+   * folder. They come this way rather than in its environment, where its agent would see them
+   */
+  public async credentialsFor(child: Pubkey): Promise<{ env: Record<string, string>; secrets: Secret[] }> {
+    const { me, mesh, credentials } = this.deps
+    if (mesh.view.nodes.get(child)?.parent !== me.pubkey) throw RpcError.forbidden('Only a thread container of this server can ask')
+    const folder = await this.folderOf(child)
+    return { env: credentials.env, secrets: folder ? secretsFor(credentials.secrets, folder) : [] }
+  }
+
+  /**
+   * Children get credentials when they start; this hands running ones whatever was pushed since, and
+   * each the secrets for its folder (`secrets` absent: an app from before secrets pushed, and they stay)
+   */
+  public async shareCredentials(env: Record<string, string>, secrets?: Secret[]): Promise<void> {
     const running = (await this.deps.runtime.list()).filter((child) => child.state !== 'exited')
-    await Promise.all(running.map(async ({ node }) => {
+    await Promise.all(running.map(async ({ node, folder }) => {
       try {
         const rpc = await this.deps.rpc(node)
-        await rpc.call('creds.push', { env }).finally(() => rpc.close())
+        const theirs = secrets && (folder ? secretsFor(secrets, folder) : [])
+        await rpc.call('creds.push', { env, ...(theirs ? { secrets: theirs } : {}) }).finally(() => rpc.close())
       } catch (error) {
         console.warn(`Couldn’t pass credentials to ${node}: ${error instanceof Error ? error.message : error}`)
       }

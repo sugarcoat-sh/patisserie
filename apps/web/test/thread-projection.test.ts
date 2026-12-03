@@ -91,3 +91,36 @@ test('images from the agent: being made, made, looked at, and one that failed', 
   const working = projectMessages('t', events.slice(0, 2), new Map(), new Map())[0]
   expect(working?.parts[0]).toMatchObject({ type: 'image', state: 'working' })
 })
+
+test('the agent asking for a secret shows where it asked, says how it was answered, and its wait is not work', () => {
+  const command: Item = { id: 'c', kind: 'command', status: 'completed', command: 'meshd request-secret NPM_TOKEN publishing' }
+  const events = [
+    at(1_000, { type: 'turn.started', turnId: 'x', input: [], basedOn: 0, by: 'me' }),
+    at(1_000, { type: 'item.started', turnId: 'x', item: user('u', 'publish it') }),
+    at(2_000, { type: 'item.started', turnId: 'x', item: { ...command, status: 'in_progress' } }),
+    at(2_000, { type: 'secret.requested', turnId: 'x', requestId: 'r', name: 'NPM_TOKEN', reason: 'publishing' }),
+  ]
+  const [, waiting] = projectMessages('t', events, new Map(), new Map())
+  expect(waiting?.parts.map((part) => part.type)).toEqual(['tool', 'secret'])
+  expect(waiting?.parts[1]).toEqual({ type: 'secret', requestId: 'r', name: 'NPM_TOKEN', reason: 'publishing', state: 'waiting' })
+  expect(turnTimings(events).get('x')?.waitingSince).toBe(2_000)
+
+  const answered = [
+    ...events,
+    at(32_000, { type: 'secret.resolved', requestId: 'r', name: 'NPM_TOKEN', provided: true, by: 'me' }),
+    at(33_000, { type: 'item.completed', turnId: 'x', item: command }),
+    at(34_000, { type: 'turn.completed', turnId: 'x', status: 'completed' }),
+  ]
+  const [, done] = projectMessages('t', answered, new Map(), new Map())
+  expect(done?.parts[1]).toMatchObject({ type: 'secret', state: 'provided' })
+  expect(done?.turn?.durationMs).toBe(3_000)
+})
+
+test('a secret asked for between turns gets a message of its own', () => {
+  const events = [
+    at(1_000, { type: 'secret.requested', requestId: 'r', name: 'PASSWORD', reason: '' }),
+    at(2_000, { type: 'secret.resolved', requestId: 'r', name: 'PASSWORD', provided: false, by: 'me' }),
+  ]
+  const [message] = projectMessages('t', events, new Map(), new Map())
+  expect(message).toMatchObject({ role: 'assistant', parts: [{ type: 'secret', name: 'PASSWORD', state: 'declined' }] })
+})

@@ -51,7 +51,7 @@ import { formatDuration } from '@/lib/format'
 import { isShownImage, replyStart, segment, summarizeWork, type Segment } from '@/lib/tool-summary'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
-import type { Message } from '@/services/messages'
+import type { Message, MessagePart } from '@/services/messages'
 import type { Thread } from '@/services/threads'
 
 import MessageSegments from '@/components/chat/MessageSegments.vue'
@@ -71,10 +71,12 @@ const folded = computed(() => Boolean(props.message.turnDone && app.settings.col
 const workOpen = ref(false)
 
 /** Folded, the work hides; but not the images made during it, which show above the reply */
-const workSegments = computed(() => segment(props.message.parts.slice(0, start.value)).filter((entry) => !(entry.type === 'part' && isShownImage(entry.part))))
+/** Parts that stay in sight when the work around them folds: pictures, and a secret the agent still waits for */
+const staysShown = (part: MessagePart) => isShownImage(part) || (part.type === 'secret' && part.state === 'waiting')
+const workSegments = computed(() => segment(props.message.parts.slice(0, start.value)).filter((entry) => !(entry.type === 'part' && staysShown(entry.part))))
 const shownSegments = computed((): Segment[] => {
   if (!folded.value) return segment(props.message.parts)
-  const images = props.message.parts.slice(0, start.value).flatMap((part, index): Segment[] => (isShownImage(part) ? [{ type: 'part', part, index }] : []))
+  const images = props.message.parts.slice(0, start.value).flatMap((part, index): Segment[] => (staysShown(part) ? [{ type: 'part', part, index }] : []))
   return [...images, ...segment(props.message.parts.slice(start.value), start.value)]
 })
 

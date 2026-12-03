@@ -9,6 +9,13 @@ a turn, its reply arrives in the starting thread as a message (`--wait` waits fo
 `meshd thread-status [id]` says how the threads it started are doing. Run `meshd spawn-thread` with no
 prompt for every option.
 
+Agents get secrets as files, never in their environment: the vault's secrets for the thread's folder,
+and any the user gave when the agent asked with `meshd request-secret <NAME> "<why>"` (it waits for the
+answer, and prints the file). Each thread has a folder of its own in the run dir, named in
+`$MESHD_SECRETS`, and SSH keys among them are handed to git (`GIT_SSH_COMMAND`). A server's containers
+get theirs from the server (`creds.pull`, picked by the folder on the server) rather than in their
+environment. See `src/secrets.ts`.
+
 Needs Node 22.13 or later (it uses `node:sqlite`; Alpine is fine); `sshd` and `socat` for the SSH bridge; `script` (util-linux, or BSD's on macOS) for signing Claude Code in from the app.
 
 `npm install` at the repository root installs it with the rest of the workspace; run the commands below in this folder.
