@@ -4,10 +4,13 @@ The node runtime. It joins an account's mesh, serves RPC and event streams to th
 
 Threads can start threads. From an agent's shell, `meshd spawn-thread "<prompt>"` starts another thread
 on this node's spawner (or this node), or with `--on <node>` on any node it's linked to (see
-`src/delegation.ts`). The new thread shows in the app beside the one that started it; when it finishes
-a turn, its reply arrives in the starting thread as a message (`--wait` waits for it instead), and
-`meshd thread-status [id]` says how the threads it started are doing. Run `meshd spawn-thread` with no
-prompt for every option.
+`src/delegation.ts`). The app reaches the new thread from the agents card of the one that started it,
+not the thread list, and archives and deletes it along with that one. When it finishes a turn, its
+reply arrives in the starting thread as a message (`--wait` waits for it instead).
+`meshd send-thread <id> "<message>"` gives a thread it started more to do (`thread.message`, which only
+an admin or the starting thread's node may call): it steers the running turn or starts the next, and
+the reply comes back the same way, or to `--wait`. `meshd thread-status [id]` says how the threads it
+started are doing. Run `meshd spawn-thread` with no prompt for every option.
 
 Agents get secrets as files, never in their environment: the vault's secrets for the thread's folder,
 and any the user gave when the agent asked with `meshd request-secret <NAME> "<why>"` (it waits for the

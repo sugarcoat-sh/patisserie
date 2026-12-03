@@ -81,7 +81,7 @@
       </TooltipTrigger>
       <TooltipContent side="right" :side-offset="16">
         <p class="font-medium">{{ thread.name }}</p>
-        <p class="opacity-70">{{ threadStatusLabel(thread, server) }}</p>
+        <p class="opacity-70">{{ threadStatusLabel(thread, server, waitingBelow) }}</p>
         <p class="opacity-70">{{ server?.name ?? 'Unknown server' }} · {{ folderName(thread.folder) }}</p>
       </TooltipContent>
     </Tooltip>
@@ -163,8 +163,9 @@ const emit = defineEmits<{
   delete: []
 }>()
 
-const servers = useAppService().servers
+const { servers, threads } = useAppService()
 const server = computed(() => servers.get(props.thread.serverId))
+const waitingBelow = computed(() => threads.waitingBelow.value.has(props.thread.id))
 
 const actionClass = 'grid size-7 place-items-center rounded-md text-muted-foreground transition hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60'
 </script>

@@ -23,7 +23,7 @@ export type ThreadsDeps = {
   /** What the agent should know about its surroundings, read whenever a harness starts */
   context: () => string
   /** A turn ended (after it's recorded): for a thread another thread started, to report back */
-  onTurnEnded?: (meta: ThreadMeta, status: TurnStatus) => void
+  onTurnEnded?: (meta: ThreadMeta, status: TurnStatus, turnId: string) => void
   /** Where images a harness passed inline are saved, one folder per thread, so the log holds their path */
   imageDir?: string
   /** The secrets each thread's agent gets, and asks for */
@@ -200,20 +200,22 @@ export class Threads {
   }
 
   /**
-   * Tell the agent something without the user (a thread it started has finished): steers the
-   * running turn when the harness can take that, else starts the next turn, or queues behind it
+   * Tell the agent something without the user (a thread it started has finished, or the thread that
+   * started it has more to do): steers the running turn when the harness can take that, else starts
+   * the next turn, or queues behind it. Returns the turn it lands in
    */
-  public notify(threadId: string, text: string, by: Pubkey): void {
+  public notify(threadId: string, text: string, by: Pubkey): string {
     const thread = this.get(threadId)
     const input: UserInput[] = [{ type: 'text', text }]
     if (thread.turn && this.adapter(thread.meta.harness).supports.steer && thread.session) {
       this.append(thread, userMessage(thread.turn.id, input))
       thread.session.send(input)
-      return
+      return thread.turn.id
     }
     const turn = { turnId: crypto.randomUUID(), input, by }
     if (thread.turn) thread.queued.push(turn)
     else void this.startTurn(thread, turn)
+    return turn.turnId
   }
 
   public async interrupt(threadId: string): Promise<void> {
@@ -347,7 +349,7 @@ export class Threads {
     this.append(thread, { type: 'turn.completed', turnId: turn.id, status, usage, error, checkpoint })
     thread.turn = null
     try {
-      this.deps.onTurnEnded?.(thread.meta, status)
+      this.deps.onTurnEnded?.(thread.meta, status, turn.id)
     } catch (error) {
       console.warn('Reporting the end of a turn failed:', error instanceof Error ? error.message : error)
     }

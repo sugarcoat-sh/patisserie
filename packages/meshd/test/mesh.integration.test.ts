@@ -295,6 +295,21 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
 
   // And can ask how it's doing
   expect(await callLocal(socket, 'thread-status', [childThread, helperThread])).toContain('completed')
+
+  // And give it more to do (`meshd send-thread`), in the same thread: waiting for the reply, which then
+  // doesn't come back as a message too
+  const waited = await callLocal(socket, 'send-thread', [childThread, '--wait', helperThread, 'look', 'again'])
+  expect(waited).toContain('echo: [From the thread that started this one')
+  expect(waited).toContain('look again')
+  // Or not waiting: the reply comes back as a message, as the first did
+  expect(await callLocal(socket, 'send-thread', [childThread, helperThread, 'one', 'more'])).toMatch(/^Sent to “Helper”/)
+  const isReport = (event: StreamMessage, text: string) => event.type === 'item.completed' && event.item.kind === 'assistant_message'
+    && event.item.text.includes('[Thread “Helper”') && event.item.text.includes(text)
+  await waitFor(() => childEvents.some((event) => isReport(event, 'one more')), 30_000)
+  expect(childEvents.filter((event) => isReport(event, 'look again'))).toHaveLength(0)
+  expect(listed.get(helperThread)?.meta.parent?.threadId).toBe(childThread)
+  // Only to threads it started
+  await expect(callLocal(socket, 'send-thread', [childThread, bigThread, 'hi'])).rejects.toThrow(/didn’t start a thread/)
   // Someone else's thread can't be read by a node that didn't start it
   await expect(rpc.call('thread.childDone', { threadId: childThread, child: helperThread, status: 'completed', result: 'x' })).rejects.toThrow()
 

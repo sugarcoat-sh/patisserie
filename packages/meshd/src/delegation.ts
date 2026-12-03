@@ -11,9 +11,12 @@ import type { Threads } from './threads/threads'
 /*
  * Threads that start threads. An agent runs `meshd spawn-thread "<prompt>"`: its meshd asks a node
  * (its own spawner by default, or any node it's linked to) to start a thread, which runs on its own,
- * in a container of its own where the node starts them, and is shown in the app beside its parent.
+ * in a container of its own where the node starts them, and is reached in the app from its parent.
  * When one of its turns ends, the new thread reports back: its last reply arrives in the parent
  * thread as a message to the agent. With `--wait`, the command waits for the reply instead.
+ * `meshd send-thread <id> "<message>"` gives a thread it started more to do, so one thread can be
+ * kept at a task (a remote machine being debugged, say) rather than a new one started for each step.
+ * It reports back the same way, or with `--wait` the command waits for the reply.
  */
 
 export type DelegationDeps = {
@@ -25,6 +28,8 @@ export type DelegationDeps = {
   rpc: (node: Pubkey) => Promise<RpcClient<Api>>
 }
 
+/** JSON-RPC's unknown method: a node from before `thread.message` */
+const METHOD_NOT_FOUND = -32601
 /** How often `--wait` looks in on the thread it started */
 const POLL_MS = 3_000
 /** How long a report back keeps trying to reach the parent's node */
@@ -32,6 +37,10 @@ const REPORT_ATTEMPTS = 5
 const REPORT_RETRY_MS = 5_000
 /** A report back is cut to this much of the reply; the agent can read the rest */
 const REPORT_LIMIT = 8_000
+
+export const SEND_USAGE = `Usage: meshd send-thread [--wait] <id> <message…>   (or a message on stdin with -)
+  Give a thread this one started more to do (\`meshd thread-status\` lists them). It reports back when
+  the turn ends, as a message here; with --wait, this waits for the reply and prints it instead`
 
 export const SPAWN_USAGE = `Usage: meshd spawn-thread [options] <prompt…>   (or a prompt on stdin with -)
   --on <node>        where it runs: a node you're linked to (default: this node's spawner, or this node)
@@ -42,9 +51,16 @@ export const SPAWN_USAGE = `Usage: meshd spawn-thread [options] <prompt…>   (o
   --wait             wait for it to finish and print its reply, instead of being told when it does`
 
 type SpawnArgs = { on?: string; harness?: HarnessId; model?: string; cwd?: string; title?: string; wait: boolean; prompt: string }
+type SendArgs = { threadId: string; wait: boolean; text: string }
 
 export class Delegation {
   private readonly deps: DelegationDeps
+  /**
+   * Turns here that a message from the parent thread landed in, and whether they report back: the
+   * sender's say (it may be waiting for the reply itself), over how the thread was started. In memory:
+   * a turn doesn't outlast meshd
+   */
+  private readonly reporting = new Map<string, boolean>()
 
   public constructor(deps: DelegationDeps) {
     this.deps = deps
@@ -76,6 +92,22 @@ export class Delegation {
     return { meta, result: meta.preview }
   }
 
+  /** `thread.message`: more for a thread to do, from the node of the thread that started it (or an admin) */
+  public message({ threadId, text, notify }: { threadId: string; text: string; notify: boolean }, caller: Pubkey, admin: boolean): { headSeq: number } {
+    const { threads } = this.deps
+    const meta = threads.meta(threadId)
+    if (!meta) throw RpcError.notFound(`No thread ${threadId} on this node`)
+    const parent = meta.parent
+    if (!admin && parent?.node !== caller) throw RpcError.forbidden('Only the thread that started this one can send it messages')
+    if (!text.trim()) throw RpcError.invalid('The message is empty')
+    const headSeq = meta.headSeq
+    const framed = parent && parent.node === caller ? fromParent(parent.threadId, this.nodeName(caller), text, notify) : text
+    const turnId = threads.notify(threadId, framed, caller)
+    // Two messages in one turn (the second steering it): it reports back if either wants that
+    this.reporting.set(turnId, notify || (this.reporting.get(turnId) ?? false))
+    return { headSeq }
+  }
+
   /** `thread.childDone`: a thread one of ours started has finished a turn. Only that thread's node is believed */
   public childDone(params: { threadId: string; child: string; status: TurnStatus; result: string }, caller: Pubkey): void {
     const { threads } = this.deps
@@ -86,9 +118,11 @@ export class Delegation {
   }
 
   /** A turn ended here: if another thread started this one and wants to hear, tell it */
-  public turnEnded(meta: ThreadMeta, status: TurnStatus): void {
+  public turnEnded(meta: ThreadMeta, status: TurnStatus, turnId?: string): void {
     const parent = meta.parent
-    if (!parent?.notify) return
+    const asked = turnId === undefined ? undefined : this.reporting.get(turnId)
+    if (turnId !== undefined) this.reporting.delete(turnId)
+    if (!parent || !(asked ?? parent.notify)) return
     const params = { threadId: parent.threadId, child: meta.id, status, result: meta.preview.slice(0, REPORT_LIMIT) }
     void (async () => {
       for (let attempt = 1; attempt <= REPORT_ATTEMPTS; attempt++) {
@@ -138,7 +172,7 @@ export class Delegation {
     if (!args.wait) {
       return [
         `Started thread “${title}” (${started.threadId}) on ${where}. It runs on its own; when it finishes, its reply arrives here as a message.`,
-        `Check on it any time with \`meshd thread-status ${started.threadId}\`.`,
+        `Check on it any time with \`meshd thread-status ${started.threadId}\`, and give it more to do with \`meshd send-thread ${started.threadId} "<message>"\`.`,
       ].join(' ')
     }
     const { meta, result } = await this.waitFor(started.node, started.threadId)
@@ -161,13 +195,44 @@ export class Delegation {
     return `“${meta.title}” on ${this.nodeName(child.node)}: ${state}\n\n${result || '(no reply yet)'}`
   }
 
-  /** Until the thread exists and its first turn has ended */
-  private async waitFor(node: Pubkey, threadId: string): Promise<{ meta: ThreadMeta; result: string }> {
+  /** `meshd send-thread …`, from the agent of thread `from`, to a thread it started */
+  public async sendCommand(from: string | undefined, argv: string[]): Promise<string> {
+    const { me, threads } = this.deps
+    const args = parseSendArgs(argv)
+    const parent = from ? threads.meta(from) : undefined
+    if (!parent) throw new Error('send-thread works from inside a thread: run it from the agent’s shell')
+    const child = parent.children?.find((entry) => entry.threadId === args.threadId)
+    if (!child) throw new Error(`This thread didn’t start a thread ${args.threadId}; run \`meshd thread-status\` to list the ones it did`)
+
+    const params = { threadId: child.threadId, text: args.text, notify: !args.wait }
+    let sent: { headSeq: number }
+    try {
+      sent = child.node === me ? this.message(params, me, false) : await this.call(child.node, (client) => client.call('thread.message', params))
+    } catch (error) {
+      if (error instanceof RpcError && error.code === METHOD_NOT_FOUND) {
+        throw new Error(`${this.nodeName(child.node)} runs a meshd from before threads could be sent messages; update it, or start a new thread with \`meshd spawn-thread\``)
+      }
+      throw error
+    }
+    if (!args.wait) {
+      return `Sent to “${child.title}” (${child.threadId}). When its turn ends, its reply arrives here as a message; \`meshd thread-status ${child.threadId}\` shows where it is.`
+    }
+    const { meta, result } = await this.waitFor(child.node, child.threadId, sent.headSeq)
+    return `Thread “${child.title}” (${child.threadId}) ${meta.lastTurn ?? 'finished'}:\n\n${result || '(no reply)'}`
+  }
+
+  /**
+   * Until the thread exists and its first turn has ended, or (`after`: its head when a message
+   * arrived) until the turn that message landed in has. The message leaves the thread busy, steering
+   * its turn or starting or queued behind one, and a queued turn starts as the one before ends: so
+   * the first idle past `after` is its reply
+   */
+  private async waitFor(node: Pubkey, threadId: string, after?: number): Promise<{ meta: ThreadMeta; result: string }> {
     for (;;) {
       await sleep(POLL_MS)
       try {
         const read = await this.readOn(node, threadId)
-        if (read.meta.activity === 'idle' && read.meta.lastTurn) return read
+        if (read.meta.activity === 'idle' && read.meta.lastTurn && (after === undefined || read.meta.headSeq > after)) return read
       } catch {
         // Still starting (its container is coming up), or briefly unreachable: look again
       }
@@ -228,8 +293,39 @@ export function report(title: string, threadId: string, where: string, status: T
     '',
     result.trim() || '(no reply)',
     '',
-    `[Send it more work from the app; \`meshd thread-status ${threadId}\` shows where it is.]`,
+    `[Give it more to do with \`meshd send-thread ${threadId} "<message>"\`; \`meshd thread-status ${threadId}\` shows where it is.]`,
   ].join('\n')
+}
+
+/** A message from the thread that started this one, as this thread's agent gets it */
+export function fromParent(threadId: string, where: string, text: string, notify: boolean): string {
+  return [
+    `[From the thread that started this one (${threadId}) on ${where}:]`,
+    '',
+    text.trim(),
+    '',
+    notify ? '[Your reply goes back to it when this turn ends.]' : '[It’s waiting for your reply, which goes back to it when this turn ends.]',
+  ].join('\n')
+}
+
+export function parseSendArgs(argv: string[]): SendArgs {
+  let wait = false
+  const words: string[] = []
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!
+    if (arg === '--') {
+      words.push(...argv.slice(index + 1))
+      break
+    }
+    if (arg === '--wait') wait = true
+    else if (arg.startsWith('--')) throw new Error(`Unknown option ${arg}\n\n${SEND_USAGE}`)
+    else words.push(arg)
+  }
+  const [threadId, ...rest] = words
+  const text = rest.join(' ').trim()
+  if (!threadId) throw new Error(`Which thread? \`meshd thread-status\` lists the ones this thread started\n\n${SEND_USAGE}`)
+  if (!text) throw new Error(`What should it do?\n\n${SEND_USAGE}`)
+  return { threadId, wait, text }
 }
 
 export function parseSpawnArgs(argv: string[]): SpawnArgs {

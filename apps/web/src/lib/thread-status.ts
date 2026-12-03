@@ -10,6 +10,8 @@ import type { Server } from '@/services/servers'
  *   Hollow gray ring: Not started
  *   Red: The agent's run failed
  *   Hollow red ring: Can't reach the thread's server (overrides the thread's own status)
+ * Threads a thread's agent started aren't listed, so one waiting for the user shows on its parent:
+ * `waitingBelow` (see Threads.waitingBelow) makes the parent's status "needs attention"
  */
 export type ThreadDisplayStatus = ThreadStatus | 'offline'
 
@@ -23,18 +25,19 @@ export const threadStatuses: Record<ThreadDisplayStatus, { label: string, fill: 
   offline: { label: "Can't reach server", fill: '', dot: 'border-2 border-status-error' },
 }
 
-export const threadDisplayStatus = (thread: Thread, server?: Server): ThreadDisplayStatus =>
-  server?.state === 'offline' ? 'offline' : thread.status
+export const threadDisplayStatus = (thread: Thread, server?: Server, waitingBelow = false): ThreadDisplayStatus =>
+  server?.state === 'offline' ? 'offline' : waitingBelow ? 'attention' : thread.status
 
 /** Finished while the user was elsewhere */
-export const hasUnseenResult = (thread: Thread, server?: Server) =>
-  threadDisplayStatus(thread, server) === 'done' && isUnseen(thread)
+export const hasUnseenResult = (thread: Thread, server?: Server, waitingBelow = false) =>
+  threadDisplayStatus(thread, server, waitingBelow) === 'done' && isUnseen(thread)
 
-export const threadStatusLabel = (thread: Thread, server?: Server) =>
-  hasUnseenResult(thread, server)
-    ? 'Completed · not viewed yet'
-    : threadStatuses[threadDisplayStatus(thread, server)].label
+export const threadStatusLabel = (thread: Thread, server?: Server, waitingBelow = false) => {
+  if (hasUnseenResult(thread, server, waitingBelow)) return 'Completed · not viewed yet'
+  if (waitingBelow && thread.status !== 'attention' && server?.state !== 'offline') return 'A thread it started needs attention'
+  return threadStatuses[threadDisplayStatus(thread, server, waitingBelow)].label
+}
 
 /** Pulse when the thread wants the user's eye: it needs them, or finished while they were away */
-export const threadStatusPulses = (thread: Thread, server?: Server) =>
-  threadDisplayStatus(thread, server) === 'attention' || hasUnseenResult(thread, server)
+export const threadStatusPulses = (thread: Thread, server?: Server, waitingBelow = false) =>
+  threadDisplayStatus(thread, server, waitingBelow) === 'attention' || hasUnseenResult(thread, server, waitingBelow)

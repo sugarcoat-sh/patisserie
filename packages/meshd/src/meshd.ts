@@ -128,6 +128,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     },
     // The CLI puts the asking thread's id (MESHD_THREAD_ID) first
     'spawn-thread': ([from, ...args]) => delegating().spawnCommand(from || undefined, args),
+    'send-thread': ([from, ...args]) => delegating().sendCommand(from || undefined, args),
     'thread-status': ([from, ...args]) => delegating().statusCommand(from || undefined, args),
     // The CLI puts the asking thread's id (MESHD_THREAD_ID) first
     'request-secret': ([from, name, ...reason]) => {
@@ -151,7 +152,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     credentials,
     node: me.pubkey,
     context,
-    onTurnEnded: (meta, status) => delegation?.turnEnded(meta, status),
+    onTurnEnded: (meta, status, turnId) => delegation?.turnEnded(meta, status, turnId),
     imageDir: join(config.stateDir, 'images'),
     secrets,
   })
@@ -376,6 +377,7 @@ function spawnContext(cli: string, nodes: string[]): string {
     `You can hand work to a separate agent thread, which runs on its own and shows up in the user's app: \`${cli} spawn-thread "<what it should do>"\`.`,
     'Give it everything it needs in the prompt: it shares no memory with you. When it finishes, its reply arrives here as a message;',
     `add \`--wait\` to wait for the reply instead (for short tasks). \`${cli} thread-status [id]\` shows how the threads you started are doing.`,
+    `Give one you started more to do with \`${cli} send-thread <id> "<message>"\` (\`--wait\` works here too), rather than starting a new thread for each step: it keeps what it has learned.`,
     nodes.length > 0 ? `\`--on <node>\` runs it on another machine: ${nodes.join(', ')}.` : '',
     `Run \`${cli} spawn-thread\` without a prompt for every option.`,
   ].filter(Boolean).join(' ')

@@ -189,6 +189,15 @@ export type Api = {
   'thread.delegate': (params: DelegatedThread) => { node: Pubkey; threadId: string }
   /** A thread's summary and latest reply. Admins, or the node of the thread that started it */
   'thread.read': (params: { threadId: string }) => { meta: ThreadMeta; result: string }
+  /**
+   * More for a thread to do, from the agent of the thread that started it (`meshd send-thread`).
+   * Admins, or the node of the thread that started it. It steers the running turn when the harness
+   * can take that, else starts the next turn or queues behind it. `notify`: the turn it lands in
+   * reports back when it ends (off when the sender waits for the reply itself). Answers the thread's
+   * head as the message arrived: once it's idle past that, the reply is in. A node from before this
+   * answers "method not found"
+   */
+  'thread.message': (params: { threadId: string; text: string; notify: boolean }) => { headSeq: number }
   /** From a thread started by one of ours, to the node of the thread that started it: a turn there ended */
   'thread.childDone': (params: { threadId: string; child: string; status: TurnStatus; result: string }) => void
   /**

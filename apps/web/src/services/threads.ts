@@ -101,17 +101,41 @@ export class Threads {
   /** Threads whose deletion is on its way to their server */
   private readonly deleteSending = new Set<string>();
 
-  /** Live (not archived) threads, most recently active first */
+  /**
+   * Threads another thread's agent started (`meshd spawn-thread`) whose parent this app has: they're
+   * reached from their parent's agents card, not listed beside it. One whose parent is gone (deleted,
+   * or on a server this app doesn't follow) is listed, so it isn't lost
+   */
+  public subThreadIds: ComputedRef<Set<string>> = computed(() => {
+    const ids = new Set(this.threads.value.map((thread) => thread.id));
+    return new Set(this.threads.value
+      .filter((thread) => thread.meta?.parent && ids.has(thread.meta.parent.threadId))
+      .map((thread) => thread.id));
+  });
+
+  /** Threads with a thread under them (one their agent started, or one that one started) waiting for the user */
+  public waitingBelow: ComputedRef<Set<string>> = computed(() => {
+    const waiting = new Set<string>();
+    for (const thread of this.threads.value) {
+      if (thread.status !== 'attention' || thread.archivedAt !== null) continue;
+      for (let parent = thread.meta?.parent?.threadId; parent && !waiting.has(parent); parent = this.get(parent)?.meta?.parent?.threadId) {
+        waiting.add(parent);
+      }
+    }
+    return waiting;
+  });
+
+  /** Live (not archived) threads, most recently active first, without sub-threads */
   public sortedThreads: ComputedRef<Thread[]> = computed(() =>
     this.threads.value
-      .filter((thread) => thread.archivedAt === null)
+      .filter((thread) => thread.archivedAt === null && !this.subThreadIds.value.has(thread.id))
       .sort((a, b) => b.updatedAt - a.updatedAt),
   );
 
-  /** Archived threads, most recently archived first */
+  /** Archived threads, most recently archived first, without sub-threads */
   public archivedThreads: ComputedRef<Thread[]> = computed(() =>
     this.threads.value
-      .filter((thread) => thread.archivedAt !== null)
+      .filter((thread) => thread.archivedAt !== null && !this.subThreadIds.value.has(thread.id))
       .sort((a, b) => b.archivedAt! - a.archivedAt!),
   );
 
@@ -241,27 +265,56 @@ export class Threads {
     if (thread && isDraft(thread)) thread.folder = folder;
   }
 
+  /** Archive a thread, and the threads its agent started with it (their containers are suspended too) */
   public archive(threadId: string): void {
     const thread = this.get(threadId);
     if (!thread) return;
 
-    thread.archivedAt = Date.now();
-    this.moveOffIfActive(threadId);
-    if (!isDraft(thread)) {
-      thread.archiving = true;
-      void this.sendArchive(threadId);
+    this.setArchived(thread, true);
+    for (const sub of this.subThreadsOf(threadId)) {
+      if (sub.archivedAt === null) this.setArchived(sub, true);
     }
   }
 
+  /** Unarchive a thread, and the threads its agent started with it */
   public unarchive(threadId: string): void {
     const thread = this.get(threadId);
     if (!thread) return;
 
-    thread.archivedAt = null;
-    if (!isDraft(thread)) {
-      thread.archiving = false;
-      void this.sendArchive(threadId);
+    this.setArchived(thread, false);
+    for (const sub of this.subThreadsOf(threadId)) {
+      if (sub.archivedAt !== null) this.setArchived(sub, false);
     }
+  }
+
+  private setArchived(thread: Thread, archived: boolean): void {
+    thread.archivedAt = archived ? Date.now() : null;
+    if (archived) this.moveOffIfActive(thread.id);
+    if (!isDraft(thread)) {
+      thread.archiving = archived;
+      void this.sendArchive(thread.id);
+    }
+  }
+
+  /**
+   * The threads this one's agent started, and the ones they started, as far as this app has them:
+   * they go where their parent goes (archived, unarchived, deleted)
+   */
+  public subThreadsOf(threadId: string): Thread[] {
+    const found: Thread[] = [];
+    const seen = new Set([threadId]);
+    const visit = (id: string) => {
+      for (const child of this.get(id)?.meta?.children ?? []) {
+        if (seen.has(child.threadId)) continue;
+        seen.add(child.threadId);
+        const sub = this.get(child.threadId);
+        if (!sub) continue;
+        found.push(sub);
+        visit(sub.id);
+      }
+    };
+    visit(threadId);
+    return found;
   }
 
   /**
@@ -306,15 +359,20 @@ export class Threads {
   /**
    * Delete a thread for good, on every device: gone here now, and its server is told (asked again
    * until it has taken it, after a reload too). The server drops its history, removes its container
-   * if it has one, and tells every other device. A draft only ever existed here
+   * if it has one, and tells every other device. A draft only ever existed here. The threads its
+   * agent started go with it: they're only reached from it
    */
   public remove(threadId: string): void {
     const thread = this.get(threadId);
-    this.threads.value = this.threads.value.filter((candidate) => candidate.id !== threadId);
-    this.moveOffIfActive(threadId);
-    if (!thread || isDraft(thread)) return;
-    this.deleted.value[threadId] = { serverId: thread.serverId, nodeId: thread.nodeId, deletedAt: Date.now(), pending: true };
-    void this.sendDelete(threadId);
+    const gone = [...(thread ? [thread] : []), ...this.subThreadsOf(threadId)];
+    const ids = new Set([threadId, ...gone.map((entry) => entry.id)]);
+    this.threads.value = this.threads.value.filter((candidate) => !ids.has(candidate.id));
+    for (const id of ids) this.moveOffIfActive(id);
+    for (const entry of gone) {
+      if (isDraft(entry)) continue;
+      this.deleted.value[entry.id] = { serverId: entry.serverId, nodeId: entry.nodeId, deletedAt: Date.now(), pending: true };
+      void this.sendDelete(entry.id);
+    }
   }
 
   /**

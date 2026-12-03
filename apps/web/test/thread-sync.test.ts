@@ -292,3 +292,62 @@ describe('deleting', () => {
     expect(threads.deleted.value[draft.id]).toBeUndefined()
   })
 })
+
+describe('Threads started by a thread', () => {
+  const family = () => {
+    const parent = { ...meta('parent', 100), children: [{ node: 'child', threadId: 'sub', title: 'sub', createdAt: 100 }] } as ThreadMeta
+    const sub = { ...meta('sub', 200), parent: { node: 'child', threadId: 'parent', notify: true }, children: [{ node: 'child', threadId: 'subsub', title: 'subsub', createdAt: 200 }] } as ThreadMeta
+    const subsub = { ...meta('subsub', 300), parent: { node: 'child', threadId: 'sub', notify: true } } as ThreadMeta
+    return { parent, sub, subsub }
+  }
+
+  test('aren’t listed while their parent is, and one whose parent is gone is', async () => {
+    const { deps, push } = setUp()
+    const threads = await Threads.from(deps)
+    await tick()
+    const { parent, sub, subsub } = family()
+    push({ type: 'threads', node: 'child', threads: [parent, sub, subsub, { ...meta('orphan', 400), parent: { node: 'child', threadId: 'deleted', notify: true } } as ThreadMeta] })
+
+    expect(threads.sortedThreads.value.map((thread) => thread.id)).toEqual(['orphan', 'parent'])
+    // Still there to open from the parent's card
+    expect(threads.get('sub')).toBeDefined()
+  })
+
+  test('a sub-thread waiting for the user shows on the threads above it', async () => {
+    const { deps, push } = setUp()
+    const threads = await Threads.from(deps)
+    await tick()
+    const { parent, sub, subsub } = family()
+    push({ type: 'threads', node: 'child', threads: [parent, sub, { ...subsub, activity: 'awaiting_approval' }] })
+
+    expect([...threads.waitingBelow.value].sort()).toEqual(['parent', 'sub'])
+  })
+
+  test('are archived, unarchived and deleted with their parent', async () => {
+    const calls: [string, unknown][] = []
+    const { parent, sub, subsub } = family()
+    const metas = new Map([parent, sub, subsub].map((entry) => [entry.id, entry]))
+    const { deps, push } = setUp(async (method, params) => {
+      calls.push([method, params])
+      const { threadId, archived } = params as { threadId: string; archived?: boolean }
+      return method === 'thread.update' ? { ...metas.get(threadId)!, headSeq: 2, archived } : undefined
+    })
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'threads', node: 'child', threads: [parent, sub, subsub, meta('unrelated', 50)] })
+
+    threads.archive('parent')
+    expect(['parent', 'sub', 'subsub'].map((id) => threads.get(id)!.archivedAt !== null)).toEqual([true, true, true])
+    expect(threads.archivedThreads.value.map((thread) => thread.id)).toEqual(['parent'])
+    await vi.waitFor(() => expect(calls.filter(([method]) => method === 'thread.update')).toHaveLength(3))
+
+    threads.unarchive('parent')
+    expect(['parent', 'sub', 'subsub'].map((id) => threads.get(id)!.archivedAt)).toEqual([null, null, null])
+
+    threads.remove('parent')
+    expect(threads.threads.value.map((thread) => thread.id)).toEqual(['unrelated'])
+    await vi.waitFor(() => expect(calls.filter(([method]) => method === 'thread.delete').map(([, params]) => params)).toEqual(
+      [{ threadId: 'parent' }, { threadId: 'sub' }, { threadId: 'subsub' }],
+    ))
+  })
+})

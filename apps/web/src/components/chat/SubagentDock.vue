@@ -1,7 +1,8 @@
 <!--
  A floating card, top right of the conversation, with the agents this thread set going:
   - Threads its agent started (`meshd spawn-thread`): each with its status, where it runs and its
-    latest reply. Open one to go to it (it shows the way back here); browse its folder's files
+    latest reply. Open one to go to it (it shows the way back here); browse its folder's files. This is
+    the way to them: they aren't in the thread list (one waiting for the user shows on this one there)
   - Subagents inside this thread (Claude's Task tool), with what each was asked and whether it's done
  Folded to a pill ("3 agents · 1 running") until opened. Nothing shows when there are none.
 -->

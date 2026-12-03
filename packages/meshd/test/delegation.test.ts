@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addUsage, summarize, type Envelope, type ThreadMeta } from '@patisserie/core'
 
-import { parseSpawnArgs, report } from '../src/delegation'
+import { fromParent, parseSendArgs, parseSpawnArgs, report } from '../src/delegation'
 import { turnUsage } from '../src/harness/codex/codex'
 
 describe('spawn-thread arguments', () => {
@@ -20,6 +20,27 @@ describe('spawn-thread arguments', () => {
     expect(() => parseSpawnArgs(['--fast', 'go'])).toThrow(/Unknown option --fast/)
     expect(() => parseSpawnArgs(['--harness', 'gpt', 'go'])).toThrow(/claude, codex or pi/)
     expect(() => parseSpawnArgs(['go', '--on'])).toThrow(/--on needs a value/)
+  })
+})
+
+describe('send-thread arguments', () => {
+  it('takes the thread, then the message, with --wait anywhere before --', () => {
+    expect(parseSendArgs(['abc', 'check', 'the', 'logs', '--wait'])).toEqual({ threadId: 'abc', wait: true, text: 'check the logs' })
+    expect(parseSendArgs(['--wait', 'abc', 'go'])).toEqual({ threadId: 'abc', wait: true, text: 'go' })
+    expect(parseSendArgs(['abc', '--', 'say', '--wait'])).toEqual({ threadId: 'abc', wait: false, text: 'say --wait' })
+  })
+
+  it('refuses no thread, no message and unknown options', () => {
+    expect(() => parseSendArgs([])).toThrow(/Which thread/)
+    expect(() => parseSendArgs(['abc'])).toThrow(/What should it do/)
+    expect(() => parseSendArgs(['abc', '--fast', 'go'])).toThrow(/Unknown option --fast/)
+  })
+
+  it('tells the agent who it’s from, and where its reply goes', () => {
+    const text = fromParent('parent-id', 'build-box', '  Try again with logs on.  ', true)
+    expect(text).toContain('[From the thread that started this one (parent-id) on build-box:]')
+    expect(text).toContain('\nTry again with logs on.\n')
+    expect(text).toContain('goes back to it')
   })
 })
 

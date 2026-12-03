@@ -87,6 +87,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
     // Threads that start threads: each checks who's asking itself (linked nodes, children, the parent thread's node)
     'thread.delegate': (request, caller) => delegation.start(request, caller.pubkey, caller.admin),
     'thread.read': ({ threadId }, caller) => delegation.read(threadId, caller.pubkey, caller.admin),
+    'thread.message': (params, caller) => delegation.message(params, caller.pubkey, caller.admin),
     'thread.childDone': (params, caller) => delegation.childDone(params, caller.pubkey),
     'thread.boot': (_, caller) => spawn().bootThread(caller.pubkey),
     'creds.push': async ({ env, secrets }, caller) => {
@@ -160,7 +161,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
   }
 }
 
-type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'creds.pull' | 'thread.delegate' | 'thread.read' | 'thread.childDone' | 'thread.boot'>
+type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'creds.pull' | 'thread.delegate' | 'thread.read' | 'thread.message' | 'thread.childDone' | 'thread.boot'>
 
 function adminOnly(handlers: AdminHandlers): AdminHandlers {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, (params: unknown, caller: Caller) => {

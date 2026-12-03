@@ -18,6 +18,9 @@ const USAGE = `Usage:
   meshd spawn-thread [options] <prompt>
                                   From an agent's shell: start another thread, here or on a
                                   linked node. It reports back when it finishes (or use --wait).
+  meshd send-thread [--wait] <id> <message>
+                                  From an agent's shell: give a thread it started more to do.
+                                  Its reply comes back when the turn ends (or use --wait).
   meshd thread-status [id]        From an agent's shell: how the threads it started are doing.
   meshd request-secret <NAME> [what it's for]
                                   From an agent's shell: ask the user for a secret. Waits for
@@ -36,14 +39,14 @@ if (verb === 'help' || verb === '--help' || verb === '-h') {
   process.exit(0)
 }
 
-const LOCAL_COMMANDS = ['request-link', 'spawn-thread', 'thread-status', 'request-secret']
+const LOCAL_COMMANDS = ['request-link', 'spawn-thread', 'send-thread', 'thread-status', 'request-secret']
 /** Commands about the thread an agent is in: its id goes first */
-const THREAD_COMMANDS = ['spawn-thread', 'thread-status', 'request-secret']
+const THREAD_COMMANDS = ['spawn-thread', 'send-thread', 'thread-status', 'request-secret']
 
 if (LOCAL_COMMANDS.includes(verb)) {
   const socket = process.env.MESHD_SOCKET ?? join(runDirFromEnv(), 'meshd.sock')
   try {
-    // `-` for the prompt: read it from stdin, which suits long ones
+    // `-` for the prompt (or message): read it from stdin, which suits long ones
     const words = rest.at(-1) === '-' ? [...rest.slice(0, -1), await readStdin()] : rest
     const args = THREAD_COMMANDS.includes(verb) ? [process.env.MESHD_THREAD_ID ?? '', ...words] : words
     console.log(await callLocal(socket, verb, args))
