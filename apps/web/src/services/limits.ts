@@ -1,9 +1,10 @@
 import { computed, ref, type ComputedRef, type Ref } from "vue";
-import type { HarnessLimits } from "@patisserie/core";
+import type { HarnessId, HarnessLimits } from "@patisserie/core";
 
 import { limitsCards, type LimitsCard } from "@/lib/plan-limits";
 import type { Connections } from "./connections";
 import type { Server, Servers } from "./servers";
+import type { PendingLogin } from "./vault";
 
 export type LimitsDeps = {
   servers: Servers;
@@ -38,6 +39,31 @@ export class Limits {
   public constructor(deps: LimitsDeps) {
     this.servers = deps.servers;
     this.connections = deps.connections;
+  }
+
+  /** Servers that couldn't read this harness's usage but can be signed in to (`canSignIn`) */
+  public signInServers(harness: HarnessId): Server[] {
+    return this.asking.value.filter((server) =>
+      this.readings.value[server.id]?.limits.some((limits) => limits.harness === harness && limits.canSignIn && !limits.session && !limits.weekly));
+  }
+
+  /**
+   * Sign a server in just to read a harness's usage. The server keeps that sign-in and uses it for
+   * nothing else; threads go on with the vault's credentials. Each server signed in has its own
+   */
+  public async startSignIn(harness: HarnessId, serverId: string): Promise<PendingLogin> {
+    const login = await (await this.connections.rpc(serverId)).call('harness.login', { harness, purpose: 'limits' });
+    return { ...login, serverId };
+  }
+
+  /** Finish with the code claude.ai showed, then read again. Nothing comes back for the vault */
+  public async finishSignIn(login: PendingLogin, code: string): Promise<void> {
+    await (await this.connections.rpc(login.serverId)).call('harness.login.finish', { loginId: login.loginId, code });
+    await this.ask(login.serverId, true);
+  }
+
+  public cancelSignIn(login: PendingLogin): void {
+    void this.connections.rpc(login.serverId).then((rpc) => rpc.call('harness.login.cancel', { loginId: login.loginId })).catch(() => {});
   }
 
   /** Ask every server that can say; `fresh` skips their short cache */

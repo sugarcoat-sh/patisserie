@@ -38,6 +38,11 @@ export interface HarnessAdapter {
   login?(): Promise<LoginFlow>
   /** How much of the subscription `env` (or this machine's own sign-in) is on is used, when the harness can say */
   limits?(env: Record<string, string>): Promise<LimitsReading>
+  /**
+   * Sign this node in just to read the plan's usage, when the credentials harnesses run with can't:
+   * kept on the node, used for nothing else, and `finish` gives back no credentials
+   */
+  limitsLogin?(): Promise<LoginFlow>
 }
 
 /**

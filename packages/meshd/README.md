@@ -20,8 +20,11 @@ The app shows how much of each subscription is used, its 5-hour and weekly windo
 (`harness.limits`, the `limits` capability). The server reads it with the credentials it holds,
 starting each harness just to ask: Claude Code's `/usage` through the SDK, or Codex's
 `account/rateLimits/read`. Neither calls the model, and readings are kept a minute (`src/limits.ts`).
-A Claude token from `claude setup-token` may not be allowed to read usage; Claude Code signed in on
-the machine itself is.
+A Claude token from `claude setup-token` can run Claude but not read usage, so a server can be signed
+in just for that from the Usage page (`harness.login` with `purpose: 'limits'`): an ordinary `claude
+auth login`, kept in `<state>/claude-limits` (its own `CLAUDE_CONFIG_DIR`, so on macOS its own
+keychain item) and used for nothing else. Threads keep the vault's token. Each server signed in this
+way has its own sign-in, so any number can be.
 
 Needs Node 22.13 or later (it uses `node:sqlite`; Alpine is fine); `sshd` and `socat` for the SSH bridge; `script` (util-linux, or BSD's on macOS) for signing Claude Code in from the app.
 

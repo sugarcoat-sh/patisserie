@@ -79,6 +79,11 @@ export type HarnessLimits = {
   weekly?: LimitWindow
   /** Why there are no windows: not signed in with a subscription, or they couldn't be read */
   unavailable?: string
+  /**
+   * The node can be signed in just to read the usage (`harness.login` with `purpose: 'limits'`),
+   * keeping that sign-in itself. Absent from nodes from before it could
+   */
+  canSignIn?: boolean
 }
 
 export type FsEntry = { name: string; kind: 'dir' | 'file'; isGitRepo?: boolean }
@@ -216,8 +221,12 @@ export type Api = {
    * The secret goes to the thread's node only: not into its log, nor to other devices
    */
   'secret.provide': (params: { threadId: string; requestId: string; value?: string }) => void
-  /** Admins only: start signing a harness in. The credentials it ends with go to the caller, for the vault */
-  'harness.login': (params: { harness: HarnessId }) => HarnessLogin
+  /**
+   * Admins only: start signing a harness in. The credentials it ends with go to the caller, for the
+   * vault. With `purpose: 'limits'` (only where `harness.limits` says `canSignIn`), the node keeps the
+   * sign-in itself, to read the plan's usage, and `harness.login.finish` gives back no credentials
+   */
+  'harness.login': (params: { harness: HarnessId; purpose?: 'limits' }) => HarnessLogin
   'harness.login.finish': (params: { loginId: string; code?: string }) => { env: Record<string, string> }
   'harness.login.cancel': (params: { loginId: string }) => void
   /**

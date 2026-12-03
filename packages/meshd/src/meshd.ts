@@ -53,7 +53,7 @@ export type MeshdOptions = {
  */
 const defaultHarnesses = (config: MeshdConfig): HarnessAdapter[] => {
   const installer = new Installer(config.harnessDir)
-  const all = [new ClaudeHarness(config.harnessDir), new CodexHarness(installer), new PiHarness(installer, join(config.stateDir, 'pi'))]
+  const all = [new ClaudeHarness(config.harnessDir, { limitsDir: join(config.stateDir, 'claude-limits') }), new CodexHarness(installer), new PiHarness(installer, join(config.stateDir, 'pi'))]
   return config.harnesses ? all.filter((harness) => config.harnesses!.includes(harness.id)) : all
 }
 

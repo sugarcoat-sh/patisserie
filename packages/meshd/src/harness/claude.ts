@@ -100,6 +100,34 @@ export function claudeLimits(report: UsageReport): LimitsReading {
   return { ...(plan ? { plan } : {}), ...(session ? { session } : {}), ...(weekly ? { weekly } : {}) }
 }
 
+/** Every way Claude might be signed in through the environment, so a reading uses only the one it's given */
+function withoutCredentials(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const { CLAUDE_CODE_OAUTH_TOKEN: _token, ANTHROPIC_API_KEY: _key, ANTHROPIC_AUTH_TOKEN: _auth, CLAUDECODE: _nested, ...rest } = env
+  return rest
+}
+
+/** `/usage`, from a Claude Code started just to ask it, with the environment `env` */
+async function askUsage(sdk: ClaudeSdk, env: Record<string, string | undefined>): Promise<LimitsReading> {
+  const input = new AsyncQueue<SDKUserMessage>()
+  const query = sdk.query({ prompt: input, options: { cwd: homedir(), env, settingSources: [] } })
+  try {
+    // The SDK says this may change; one without it just can't say
+    if (typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== 'function') return { unavailable: 'This Claude Code can’t report plan usage' }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Claude Code took too long to report plan usage')), LIMITS_TIMEOUT_MS)
+    })
+    try {
+      return claudeLimits(await Promise.race([query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), timeout]))
+    } finally {
+      clearTimeout(timer)
+    }
+  } finally {
+    input.end()
+    query.close()
+  }
+}
+
 const PERMISSION_MODES = { auto: 'bypassPermissions', risky: 'acceptEdits', ask: 'default' } satisfies Record<ApprovalPolicy, PermissionMode>
 
 /**
@@ -135,10 +163,15 @@ export class ClaudeHarness implements HarnessAdapter {
   public readonly supports = { steer: true, approvals: true, resume: true }
   private readonly harnessDir: string | undefined
   private sdk: Promise<ClaudeSdk> | undefined
+  private readonly limitsDir: string | undefined
 
-  /** `harnessDir`: where to look for the SDK when it isn't installed beside meshd */
-  public constructor(harnessDir?: string) {
+  /**
+   * `harnessDir`: where to look for the SDK when it isn't installed beside meshd. `limitsDir`: where
+   * this node keeps a Claude sign-in of its own, for reading the plan's usage (see `limits`)
+   */
+  public constructor(harnessDir?: string, { limitsDir }: { limitsDir?: string } = {}) {
     this.harnessDir = harnessDir
+    this.limitsDir = limitsDir
   }
 
   public async probe(env: Record<string, string>): Promise<HarnessInfo> {
@@ -163,31 +196,41 @@ export class ClaudeHarness implements HarnessAdapter {
 
   /**
    * The plan's usage, as `/usage` shows it: a Claude Code that's started, asked, and closed, with
-   * no prompt, so the model is never called and none of the plan is spent asking
+   * no prompt, so the model is never called and none of the plan is spent asking. Asked with each
+   * sign-in this server has, until one can say: its own sign-in for usage, the token harnesses run
+   * with, then Claude Code signed in on the machine. A token from `setup-token` can't (it may only
+   * run the model), and Claude prefers a token to anything else, so each is asked on its own
    */
   public async limits(env: Record<string, string>): Promise<LimitsReading> {
-    if (!env.CLAUDE_CODE_OAUTH_TOKEN && !signedInHere()) {
-      return { unavailable: env.ANTHROPIC_API_KEY ? 'An API key has no plan limits' : 'Claude isn’t signed in' }
+    const base = withoutCredentials({ ...process.env, ...env })
+    const token = env.CLAUDE_CODE_OAUTH_TOKEN || process.env.CLAUDE_CODE_OAUTH_TOKEN
+    const signIns: Record<string, string | undefined>[] = [
+      ...(this.limitsDir && existsSync(this.limitsDir) ? [{ ...base, CLAUDE_CONFIG_DIR: this.limitsDir }] : []),
+      ...(token ? [{ ...base, CLAUDE_CODE_OAUTH_TOKEN: token }] : []),
+      ...(signedInHere() ? [base] : []),
+    ]
+    const canSignIn = this.limitsDir ? { canSignIn: true } : {}
+    if (!signIns.length) {
+      const apiKey = env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_API_KEY
+      return { unavailable: apiKey ? 'An API key has no plan limits' : 'Claude isn’t signed in', ...canSignIn }
     }
     const sdk = await this.load()
-    const input = new AsyncQueue<SDKUserMessage>()
-    const query = sdk.query({ prompt: input, options: { cwd: homedir(), env: { ...process.env, ...env }, settingSources: [] } })
-    try {
-      // The SDK says this may change; one without it just can't say
-      if (typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== 'function') return { unavailable: 'This Claude Code can’t report plan usage' }
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Claude Code took too long to report plan usage')), LIMITS_TIMEOUT_MS)
-      })
-      try {
-        return claudeLimits(await Promise.race([query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), timeout]))
-      } finally {
-        clearTimeout(timer)
-      }
-    } finally {
-      input.end()
-      query.close()
+    let reading: LimitsReading | undefined
+    for (const signIn of signIns) {
+      reading = await askUsage(sdk, signIn).catch((error: Error): LimitsReading => ({ unavailable: `Couldn’t read the plan’s usage: ${error.message}` }))
+      if (reading.session || reading.weekly) return reading
     }
+    return {
+      ...reading,
+      ...(this.limitsDir ? { unavailable: 'Claude’s sign-in here can run Claude but not read the plan’s usage. Sign in to show it.' } : {}),
+      ...canSignIn,
+    }
+  }
+
+  /** A sign-in of this server's own, kept for reading usage (see `limits`) */
+  public limitsLogin(): Promise<LoginFlow> {
+    if (!this.limitsDir) throw new Error('This node has nowhere to keep a sign-in')
+    return startClaudeLogin(claudeExecutable(this.harnessDir), { limitsDir: this.limitsDir })
   }
 
   /** Tried again after a failure: it may have been installed since */

@@ -146,7 +146,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       'spawn.list': () => spawn().list(),
       'spawn.stop': ({ node }) => spawn().stop(node),
 
-      'harness.login': ({ harness }) => logins.start(harness),
+      'harness.login': ({ harness, purpose }) => logins.start(harness, purpose),
       'harness.login.finish': ({ loginId, code }) => logins.finish(loginId, code),
       'harness.login.cancel': ({ loginId }) => logins.cancel(loginId),
       'harness.limits': (params) => limits?.read(params ?? {}) ?? [],

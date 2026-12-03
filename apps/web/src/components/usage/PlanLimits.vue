@@ -2,6 +2,7 @@
  Plan limits, on the Usage page: how much of each harness's subscription is used, per account.
   - A card per harness account: its 5-hour and weekly windows as meters, paced against the time left
   - Servers holding the same sign-in share a card; one that can't read a harness's limits says why
+  - Claude's vault token can't read usage: a server can be signed in just for that (LimitsSignIn)
   - Asked for on opening, every minute while open, and on Refresh
  The servers read it with the credentials they hold (`harness.limits`); servers from before it aren't asked.
 -->
@@ -34,7 +35,10 @@
         <LimitMeter v-if="card.limits.session" :window="card.limits.session" :now="now" />
         <LimitMeter v-if="card.limits.weekly" :window="card.limits.weekly" :now="now" />
       </div>
-      <p v-else class="text-sm text-muted-foreground">{{ card.limits.unavailable ?? 'No limits reported.' }}</p>
+      <template v-else>
+        <p class="text-sm text-muted-foreground">{{ card.limits.unavailable ?? 'No limits reported.' }}</p>
+        <LimitsSignIn v-if="card.limits.harness === 'claude' && limits.signInServers('claude').length" harness="claude" account="Claude" />
+      </template>
     </div>
   </section>
 </template>
@@ -51,6 +55,7 @@ import { useAppService } from '@/services/app'
 import { HARNESS_NAMES } from '@/services/composer'
 import { Button } from '@/components/ui/button'
 import LimitMeter from '@/components/usage/LimitMeter.vue'
+import LimitsSignIn from '@/components/usage/LimitsSignIn.vue'
 
 const app = useAppService()
 const limits = app.limits

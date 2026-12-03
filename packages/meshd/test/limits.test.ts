@@ -96,3 +96,22 @@ describe('PlanLimits', () => {
     expect(await limits.read()).toEqual([])
   })
 })
+
+describe('Logins for usage', () => {
+  const flow = (name: string) => ({ url: `https://example.test/${name}`, finish: async () => ({}), cancel: () => {} })
+
+  it('signs in for usage only with the harness’s usage sign-in, never its vault one', async () => {
+    const { Logins } = await import('../src/logins')
+    const harness = { id: 'claude', login: async () => flow('vault'), limitsLogin: async () => flow('usage') } as unknown as HarnessAdapter
+    const logins = new Logins([harness])
+    expect((await logins.start('claude')).url).toBe('https://example.test/vault')
+    expect((await logins.start('claude', 'limits')).url).toBe('https://example.test/usage')
+    expect(await logins.finish((await logins.start('claude', 'limits')).loginId, 'code#state')).toEqual({ env: {} })
+  })
+
+  it('refuses a usage sign-in for a harness without one', async () => {
+    const { Logins } = await import('../src/logins')
+    const logins = new Logins([{ id: 'codex', login: async () => flow('vault') } as unknown as HarnessAdapter])
+    await expect(logins.start('codex', 'limits')).rejects.toThrow(/can’t be signed in to read its usage/)
+  })
+})

@@ -14,10 +14,12 @@ export class Logins {
     this.harnesses = harnesses
   }
 
-  public async start(harness: HarnessId): Promise<HarnessLogin> {
+  /** `purpose` `limits`: a sign-in this node keeps to read the plan's usage, rather than credentials for the vault */
+  public async start(harness: HarnessId, purpose?: 'limits'): Promise<HarnessLogin> {
     const adapter = this.harnesses.find((candidate) => candidate.id === harness)
-    if (!adapter?.login) throw RpcError.notFound(`${harness} can’t be signed in from the app on this node`)
-    const flow = await adapter.login()
+    const login = purpose === 'limits' ? adapter?.limitsLogin?.bind(adapter) : adapter?.login?.bind(adapter)
+    if (!login) throw RpcError.notFound(`${harness} can’t be signed in ${purpose === 'limits' ? 'to read its usage ' : ''}from the app on this node`)
+    const flow = await login()
     const loginId = crypto.randomUUID()
     this.pending.set(loginId, { flow, expiry: setTimeout(() => this.cancel(loginId), LOGIN_TTL_MS) })
     return { loginId, url: flow.url, userCode: flow.userCode }
