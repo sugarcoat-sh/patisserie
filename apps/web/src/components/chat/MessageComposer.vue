@@ -10,14 +10,14 @@
 -->
 <template>
   <div
+    ref="root"
     :class="cn(
       '@container relative rounded-2xl border bg-card shadow-sm transition-[border-color,box-shadow]',
       'focus-within:border-ring/50 focus-within:ring-4 focus-within:ring-ring/10',
       dragOver && 'border-ring ring-4 ring-ring/25',
     )"
-    @dragenter.prevent="onDragEnter"
+    @dragenter.prevent="onDragOver"
     @dragover.prevent="onDragOver"
-    @dragleave="onDragLeave"
     @drop.prevent="onDrop"
   >
     <!-- Files dragged over the window: show that the composer takes them, and over it, that letting go attaches them -->
@@ -261,57 +261,60 @@ const onPaste = (event: ClipboardEvent) => {
 
 // Drag-and-drop. While files are dragged anywhere over the window, the composer shows it takes them,
 // so there's somewhere to aim; over the composer itself, it shows that letting go attaches them.
-// dragenter/leave fire for every element crossed, so each counts them to know when the drag has left
+// Counting dragenters against dragleaves to know when the drag has gone isn't reliable (WebKit can
+// skip a dragleave, e.g. for an element that re-rendered under the pointer, and the count then
+// never gets back to 0), so instead: a dragover always follows a dragleave straight away while the
+// drag is still over the page, so a dragleave that isn't followed by one means it left or was let go
 const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false
 
+const root = ref<HTMLElement | null>(null)
 const draggingFiles = ref(false)
-let windowDepth = 0
-const onWindowDragEnter = (event: DragEvent) => {
+const dragOver = ref(false)
+let leaving: ReturnType<typeof setTimeout> | undefined
+
+const onWindowDrag = (event: DragEvent) => {
   if (!hasFiles(event)) return
-  windowDepth += 1
+  clearTimeout(leaving)
   draggingFiles.value = true
+  dragOver.value = event.target instanceof Node && (root.value?.contains(event.target) ?? false)
+}
+const endDrag = () => {
+  clearTimeout(leaving)
+  draggingFiles.value = false
+  dragOver.value = false
 }
 const onWindowDragLeave = () => {
-  windowDepth = Math.max(0, windowDepth - 1)
-  if (windowDepth === 0) draggingFiles.value = false
+  clearTimeout(leaving)
+  leaving = setTimeout(endDrag, 100)
 }
-// Dropped anywhere (here or elsewhere on the page), or the drag ended: it's over
-const onWindowDragDone = () => {
-  windowDepth = 0
-  draggingFiles.value = false
+// The mouse only moves for the page once no drag holds it: if a drag's end went unnoticed, it's over now
+const onWindowMouseMove = () => {
+  if (draggingFiles.value) endDrag()
 }
+
+// Capturing, so nothing on the page that handles drags itself can keep them from us
+const windowListeners = [
+  ['dragenter', onWindowDrag],
+  ['dragover', onWindowDrag],
+  ['dragleave', onWindowDragLeave],
+  ['drop', endDrag],
+  ['dragend', endDrag],
+  ['mousemove', onWindowMouseMove],
+] as const
 onMounted(() => {
-  window.addEventListener('dragenter', onWindowDragEnter)
-  window.addEventListener('dragleave', onWindowDragLeave)
-  window.addEventListener('drop', onWindowDragDone)
-  window.addEventListener('dragend', onWindowDragDone)
+  for (const [type, listener] of windowListeners) window.addEventListener(type, listener as EventListener, true)
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('dragenter', onWindowDragEnter)
-  window.removeEventListener('dragleave', onWindowDragLeave)
-  window.removeEventListener('drop', onWindowDragDone)
-  window.removeEventListener('dragend', onWindowDragDone)
+  for (const [type, listener] of windowListeners) window.removeEventListener(type, listener as EventListener, true)
+  clearTimeout(leaving)
 })
 
-const dragOver = ref(false)
-let dragDepth = 0
-const onDragEnter = (event: DragEvent) => {
-  if (!hasFiles(event)) return
-  dragDepth += 1
-  dragOver.value = true
-}
 // Say it's a copy, so the cursor shows the + of something being added rather than moved
 const onDragOver = (event: DragEvent) => {
   if (hasFiles(event) && event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
-const onDragLeave = () => {
-  dragDepth = Math.max(0, dragDepth - 1)
-  if (dragDepth === 0) dragOver.value = false
-}
 const onDrop = (event: DragEvent) => {
-  dragDepth = 0
-  dragOver.value = false
-  onWindowDragDone()
+  endDrag()
   if (event.dataTransfer?.files.length) app.composer.addFiles(props.thread.id, event.dataTransfer.files)
 }
 
