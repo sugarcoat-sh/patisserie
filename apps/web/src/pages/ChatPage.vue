@@ -27,111 +27,136 @@
     </div>
 
     <!-- Conversation -->
-    <Transition
-      mode="out-in"
-      enter-active-class="transition-opacity duration-150"
-      leave-active-class="transition-opacity duration-100"
-      enter-from-class="opacity-0"
-      leave-to-class="opacity-0"
-      @enter="(el) => scrollToEnd(el as HTMLElement)"
-    >
-      <!--
-        pan-y: the browser only scrolls this vertically, so horizontal swipes reach the router (drawer gesture).
-        select-text: the gesture area turns selection off for everything inside it; the conversation needs it back
-      -->
-      <div :key="thread?.id ?? 'none'" ref="scroller" class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto select-text">
-        <!-- No thread selected -->
-        <div v-if="!thread" class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <span class="grid size-11 place-items-center rounded-xl bg-brand-soft text-brand">
-            <RiSparkling2Fill size="22" />
-          </span>
-          <h2 class="text-base font-semibold">Pick a thread</h2>
-          <p class="max-w-xs text-sm text-muted-foreground">
-            Choose a thread from the list, or start a new one.
-          </p>
-        </div>
-
-        <!-- Thread with no messages yet -->
-        <div v-else-if="!messages.length" class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <span class="grid size-11 place-items-center rounded-xl bg-muted text-muted-foreground">
-            <RiChat3Line size="22" />
-          </span>
-          <h2 class="text-base font-semibold">Nothing here yet</h2>
-          <p class="max-w-xs text-sm text-muted-foreground">
-            Describe what you’d like the agent to do, and it’ll get started.
-          </p>
-          <button
-            v-if="isDraft(thread)"
-            type="button"
-            class="mt-2 flex max-w-sm min-w-0 items-center gap-2 rounded-full bg-muted px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            :title="thread.folder"
-            @click="app.folders.openPicker(thread.id)"
-          >
-            <RiFolder3Line size="15" class="shrink-0" />
-            <span class="truncate">{{ thread.folder ? `${folderName(thread.folder)} on ${server?.name ?? 'the server'}` : 'Pick a folder' }}</span>
-            <RiArrowDownSLine size="15" class="shrink-0" />
-          </button>
-        </div>
-
-        <!-- Messages -->
-        <ol v-else class="mx-auto flex max-w-3xl flex-col gap-8 px-4 pt-[calc(4.5rem+env(safe-area-inset-top))] pb-8 md:px-8 md:pt-10">
-          <!-- Started by another thread's agent: the way back to it -->
-          <li v-if="parent" class="-mb-4">
-            <button
-              type="button"
-              class="flex max-w-full items-center gap-1.5 rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              @click="parent.thread && app.threads.select(parent.thread.id)"
-            >
-              <RiCornerLeftUpLine size="13" class="shrink-0" />
-              <span class="truncate">Started by {{ parent.thread ? `“${parent.thread.name}”` : 'another thread' }}{{ parent.notify ? ' · reports back to it' : '' }}</span>
-            </button>
-          </li>
-          <li
-            v-for="message in messages"
-            :key="message.id"
-            :class="message.role === 'user' ? 'flex flex-col items-end gap-2' : 'flex flex-col gap-3'"
-          >
-            <template v-if="message.role === 'user'">
-              <!-- User attachments above the bubble -->
-              <div v-if="message.parts.some((part) => part.type === 'media')" class="flex max-w-[85%] flex-wrap justify-end gap-2">
-                <template v-for="(part, index) in message.parts" :key="index">
-                  <MediaMessagePart v-if="part.type === 'media'" :part="part" />
-                </template>
-              </div>
-
-              <!-- User: soft bubble on the right, text exactly as typed -->
-              <div
-                v-if="message.parts.some((part) => part.type === 'text')"
-                :class="['max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-secondary-foreground', message.queued && 'opacity-60']"
-              >
-                <template v-for="(part, index) in message.parts" :key="index">
-                  <TextMessagePart v-if="part.type === 'text'" :text="part.text" :markdown="false" />
-                </template>
-              </div>
-
-              <!-- In the outbox: sent once the server can be reached -->
-              <span v-if="message.queued" class="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <RiTimeLine size="13" />
-                {{ online ? 'Waiting for the server' : 'Offline' }} · sends when it can
-                <button type="button" class="ml-1 font-medium hover:text-foreground" @click="editQueued(message.id)">Edit</button>
-                <button type="button" class="font-medium hover:text-foreground" @click="app.messages.unqueue(message.threadId, message.id.slice('queued:'.length))">Remove</button>
+    <div class="relative flex min-h-0 flex-1 flex-col">
+      <Transition
+        mode="out-in"
+        enter-active-class="transition-opacity duration-150"
+        leave-active-class="transition-opacity duration-100"
+        enter-from-class="opacity-0"
+        leave-to-class="opacity-0"
+        @enter="(el) => scrollToEnd(el as HTMLElement)"
+      >
+        <!--
+          pan-y: the browser only scrolls this vertically, so horizontal swipes reach the router (drawer gesture).
+          select-text: the gesture area turns selection off for everything inside it; the conversation needs it back
+        -->
+        <div :key="thread?.id ?? 'none'" ref="scroller" class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto select-text" @scroll="onScroll">
+          <!-- One box around whatever shows, so its growing (history arriving, streamed text, images loading) can be watched -->
+          <div ref="content" class="flex min-h-full flex-col">
+            <!-- No thread selected -->
+            <div v-if="!thread" class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+              <span class="grid size-11 place-items-center rounded-xl bg-brand-soft text-brand">
+                <RiSparkling2Fill size="22" />
               </span>
-            </template>
+              <h2 class="text-base font-semibold">Pick a thread</h2>
+              <p class="max-w-xs text-sm text-muted-foreground">
+                Choose a thread from the list, or start a new one.
+              </p>
+            </div>
 
-            <!-- Agent: full column width; steps grouped, and folded once the turn is done -->
-            <AssistantMessage v-else :message="message" :thread="thread" />
-          </li>
-          <!-- Where the agent is with the latest message: one line that moves through the stages -->
-          <li v-if="progress">
-            <TurnProgress :progress="progress" :harness="thread.meta?.harness" />
-          </li>
-          <!-- Otherwise, what the agent left running, which may wake it -->
-          <li v-else-if="thread.meta?.background?.length">
-            <BackgroundTasks :tasks="thread.meta.background" />
-          </li>
-        </ol>
-      </div>
-    </Transition>
+            <!-- Thread with no messages yet -->
+            <div v-else-if="!messages.length" class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+              <span class="grid size-11 place-items-center rounded-xl bg-muted text-muted-foreground">
+                <RiChat3Line size="22" />
+              </span>
+              <h2 class="text-base font-semibold">Nothing here yet</h2>
+              <p class="max-w-xs text-sm text-muted-foreground">
+                Describe what you’d like the agent to do, and it’ll get started.
+              </p>
+              <button
+                v-if="isDraft(thread)"
+                type="button"
+                class="mt-2 flex max-w-sm min-w-0 items-center gap-2 rounded-full bg-muted px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                :title="thread.folder"
+                @click="app.folders.openPicker(thread.id)"
+              >
+                <RiFolder3Line size="15" class="shrink-0" />
+                <span class="truncate">{{ thread.folder ? `${folderName(thread.folder)} on ${server?.name ?? 'the server'}` : 'Pick a folder' }}</span>
+                <RiArrowDownSLine size="15" class="shrink-0" />
+              </button>
+            </div>
+
+            <!-- Messages -->
+            <ol v-else class="mx-auto flex max-w-3xl flex-col gap-8 px-4 pt-[calc(4.5rem+env(safe-area-inset-top))] pb-8 md:px-8 md:pt-10">
+              <!-- Started by another thread's agent: the way back to it -->
+              <li v-if="parent" class="-mb-4">
+                <button
+                  type="button"
+                  class="flex max-w-full items-center gap-1.5 rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  @click="parent.thread && app.threads.select(parent.thread.id)"
+                >
+                  <RiCornerLeftUpLine size="13" class="shrink-0" />
+                  <span class="truncate">Started by {{ parent.thread ? `“${parent.thread.name}”` : 'another thread' }}{{ parent.notify ? ' · reports back to it' : '' }}</span>
+                </button>
+              </li>
+              <li
+                v-for="message in messages"
+                :key="message.id"
+                :class="message.role === 'user' ? 'flex flex-col items-end gap-2' : 'flex flex-col gap-3'"
+              >
+                <template v-if="message.role === 'user'">
+                  <!-- User attachments above the bubble -->
+                  <div v-if="message.parts.some((part) => part.type === 'media')" class="flex max-w-[85%] flex-wrap justify-end gap-2">
+                    <template v-for="(part, index) in message.parts" :key="index">
+                      <MediaMessagePart v-if="part.type === 'media'" :part="part" />
+                    </template>
+                  </div>
+
+                  <!-- User: soft bubble on the right, text exactly as typed -->
+                  <div
+                    v-if="message.parts.some((part) => part.type === 'text')"
+                    :class="['max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-secondary-foreground', message.queued && 'opacity-60']"
+                  >
+                    <template v-for="(part, index) in message.parts" :key="index">
+                      <TextMessagePart v-if="part.type === 'text'" :text="part.text" :markdown="false" />
+                    </template>
+                  </div>
+
+                  <!-- In the outbox: sent once the server can be reached -->
+                  <span v-if="message.queued" class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <RiTimeLine size="13" />
+                    {{ online ? 'Waiting for the server' : 'Offline' }} · sends when it can
+                    <button type="button" class="ml-1 font-medium hover:text-foreground" @click="editQueued(message.id)">Edit</button>
+                    <button type="button" class="font-medium hover:text-foreground" @click="app.messages.unqueue(message.threadId, message.id.slice('queued:'.length))">Remove</button>
+                  </span>
+                </template>
+
+                <!-- Agent: full column width; steps grouped, and folded once the turn is done -->
+                <AssistantMessage v-else :message="message" :thread="thread" />
+              </li>
+              <!-- Where the agent is with the latest message: one line that moves through the stages -->
+              <li v-if="progress">
+                <TurnProgress :progress="progress" :harness="thread.meta?.harness" />
+              </li>
+              <!-- Otherwise, what the agent left running, which may wake it -->
+              <li v-else-if="thread.meta?.background?.length">
+                <BackgroundTasks :tasks="thread.meta.background" />
+              </li>
+            </ol>
+          </div>
+        </div>
+      </Transition>
+
+      <!-- Scrolled up from the latest message: the way back down -->
+      <Transition
+        enter-active-class="transition duration-150"
+        leave-active-class="transition duration-100"
+        enter-from-class="translate-y-1 opacity-0"
+        leave-to-class="translate-y-1 opacity-0"
+      >
+        <Button
+          v-if="thread && messages.length && awayFromEnd"
+          variant="outline"
+          size="icon"
+          class="absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full bg-background/90 shadow-md backdrop-blur"
+          aria-label="Scroll to bottom"
+          title="Scroll to bottom"
+          @click="jumpToEnd"
+        >
+          <RiArrowDownLine size="18" />
+        </Button>
+      </Transition>
+    </div>
 
     <!-- Composer, aligned with the message column -->
     <div v-if="thread" class="shrink-0 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:pb-4">
@@ -154,9 +179,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { OriginGesture, forward, gesture, originView, useOrigin } from '@native-vue-router/core'
-import { RiArrowDownSLine, RiChat3Line, RiCornerLeftUpLine, RiFolder3Line, RiMenuLine, RiSparkling2Fill, RiTimeLine } from '@remixicon/vue'
+import { RiArrowDownLine, RiArrowDownSLine, RiChat3Line, RiCornerLeftUpLine, RiFolder3Line, RiMenuLine, RiSparkling2Fill, RiTimeLine } from '@remixicon/vue'
 import { folderName } from '@/lib/thread-grouping'
 
 import { useAppService } from '@/services/app'
@@ -232,29 +257,78 @@ onUnmounted(() => {
   window.removeEventListener('offline', updateOnline)
 })
 
-// Open conversations at the latest message
+// Open conversations at the latest message, and stay there as the conversation grows (history
+// arriving after the switch or on launch, new messages, streamed text, images loading) until the
+// user scrolls up to read something. Only switching threads, opening the app, or the button puts
+// it back at the end; focusing the window or the composer doesn't move it.
 const scroller = ref<HTMLElement | null>(null)
+const content = ref<HTMLElement | null>(null)
+/** Whether the conversation keeps itself scrolled to the end */
+const following = ref(true)
+/** Scrolled far enough up that the way back down is worth showing */
+const awayFromEnd = ref(false)
+/** Within this of the end counts as there, for picking following back up */
+const FOLLOW_SLACK_PX = 120
+/** Further than this from the end shows the button */
+const AWAY_PX = 200
+let lastTop = 0
+
+const distanceFromEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight
 const scrollToEnd = (el: HTMLElement) => {
   el.scrollTop = el.scrollHeight
+  lastTop = el.scrollTop
+  awayFromEnd.value = false
 }
+
+// Only scrolling up stops following. The conversation growing under the reader moves the end away
+// without moving scrollTop, so distance alone would mistake a big chunk of history for the user
+// having left; and at the very end (where shrinking content clamps it) it's always following
+const onScroll = () => {
+  const el = scroller.value
+  if (!el) return
+  const distance = distanceFromEnd(el)
+  if (distance <= 2) following.value = true
+  else if (el.scrollTop < lastTop - 1) following.value = false
+  else if (distance <= FOLLOW_SLACK_PX) following.value = true
+  lastTop = el.scrollTop
+  awayFromEnd.value = distance > AWAY_PX
+}
+
+/** Back to the latest message, and following again */
+const jumpToEnd = () => {
+  following.value = true
+  awayFromEnd.value = false
+  scroller.value?.scrollTo({ top: scroller.value.scrollHeight, behavior: 'smooth' })
+}
+
+// A different thread opens at its end, however far up the last one was read
+watch(() => thread.value?.id, () => {
+  following.value = true
+  awayFromEnd.value = false
+})
+
+// Whenever the conversation or its viewport changes size: keep to the end while following,
+// otherwise just update whether the button shows
+const resized = () => {
+  const el = scroller.value
+  if (!el) return
+  if (following.value) scrollToEnd(el)
+  else awayFromEnd.value = distanceFromEnd(el) > AWAY_PX
+}
+const resizes = new ResizeObserver(resized)
+// The scroller is replaced on every thread switch (the cross-fade), so watch whichever is current
+watch([scroller, content], ([el, inner], _, onCleanup) => {
+  if (el) resizes.observe(el)
+  if (inner) resizes.observe(inner)
+  onCleanup(() => {
+    if (el) resizes.unobserve(el)
+    if (inner) resizes.unobserve(inner)
+  })
+}, { flush: 'post' })
 onMounted(() => {
   if (scroller.value) scrollToEnd(scroller.value)
 })
-
-// Follow the conversation as it grows (new messages, streamed text, the progress line), unless the
-// user has scrolled up to read something
-const FOLLOW_SLACK_PX = 120
-const tail = computed(() => {
-  const last = messages.value.at(-1)
-  const size = last?.parts.reduce((sum, part) => sum + ('text' in part ? part.text.length : 0) + ('output' in part ? part.output?.length ?? 0 : 0), 0) ?? 0
-  return `${messages.value.length}:${last?.parts.length}:${size}:${progress.value?.stage}`
-})
-watch(tail, async () => {
-  const el = scroller.value
-  if (!el || el.scrollHeight - el.scrollTop - el.clientHeight > FOLLOW_SLACK_PX) return
-  await nextTick()
-  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-})
+onUnmounted(() => resizes.disconnect())
 
 // Mobile thread drawer
 const drawerView = () => originView(ThreadDrawerView, undefined, { key: 'thread-drawer', name: 'Threads' })
