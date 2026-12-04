@@ -6,6 +6,7 @@
     Either way it's capped at half the list and never taller than its contents.
   - Double-click the handle (or Home on it) to go back to auto. Arrow keys resize.
   - Right-click (long-press on touch) the bar or an archived thread for a menu.
+    On touch, swipe an archived thread right to delete it or left to unarchive it (ThreadCard).
  Renders as two rows of the parent grid (bar, list) via a display:contents wrapper.
 -->
 <template>

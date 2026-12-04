@@ -2,6 +2,7 @@
  Mobile thread drawer. A scene view pushed from ChatPage with threadDrawerOpen.
   - The panel covers the left of the screen; the chat stays visible (inert) beside it.
   - Swipe left anywhere, tap the exposed chat, or pick a thread to close.
+    (Except on an archived thread, where a swipe left unarchives it: see SwipeActions.)
  The chat isn't interactive while exposed, so the transparent button over it
  is what makes tapping it close the drawer.
 -->
