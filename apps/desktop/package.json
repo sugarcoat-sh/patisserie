@@ -1,7 +1,7 @@
 {
   "name": "@patisserie/desktop",
   "productName": "Patisserie",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Patisserie on the desktop: the hosted web app in a Tauri window, plus a local environment, downloaded when wanted, for servers on this computer",
   "scripts": {
