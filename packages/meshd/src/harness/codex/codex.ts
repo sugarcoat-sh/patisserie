@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import type { ApprovalPolicy, Decision, HarnessInfo, Item, LimitWindow, ModelInfo, Usage, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../../async-queue'
+import { agentHome } from '../../thread-user'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions } from '../harness'
 import type { Installer } from '../installer'
 import { JsonlProcess } from '../jsonl-process'
@@ -119,7 +119,7 @@ const PACKAGE = '@openai/codex'
 const MODELS_TTL_MS = 5 * 60_000
 
 /** Where Codex keeps its sign-in: $CODEX_HOME, as Codex itself reads it, or ~/.codex */
-export const codexHome = () => process.env.CODEX_HOME || join(homedir(), '.codex')
+export const codexHome = () => process.env.CODEX_HOME || join(agentHome(), '.codex')
 
 export class CodexHarness implements HarnessAdapter {
   public readonly id = 'codex'
@@ -151,7 +151,7 @@ export class CodexHarness implements HarnessAdapter {
       return { unavailable: env.OPENAI_API_KEY || env.CODEX_API_KEY ? 'An API key has no plan limits' : 'Codex isn’t signed in' }
     }
     if (!this.installer.has('codex')) return { unavailable: 'Codex isn’t installed yet' }
-    const server = await AppServer.start(await this.installer.command('codex', PACKAGE), { cwd: homedir(), env: { ...process.env, ...env } })
+    const server = await AppServer.start(await this.installer.command('codex', PACKAGE), { cwd: agentHome(), env: { ...process.env, ...env } })
     try {
       // Whose account it is only groups the reading with others, so not knowing doesn't fail it
       const [limits, account] = await Promise.all([
@@ -170,7 +170,7 @@ export class CodexHarness implements HarnessAdapter {
 
   private async listModels(env: Record<string, string>): Promise<ModelInfo[]> {
     if (this.models && Date.now() - this.models.at < MODELS_TTL_MS) return this.models.list
-    const server = await AppServer.start(await this.installer.command('codex', PACKAGE), { cwd: homedir(), env: { ...process.env, ...env } })
+    const server = await AppServer.start(await this.installer.command('codex', PACKAGE), { cwd: agentHome(), env: { ...process.env, ...env } })
     try {
       const { data } = await server.request('model/list', {})
       const list = data.filter((model) => !model.hidden).map((model): ModelInfo => ({

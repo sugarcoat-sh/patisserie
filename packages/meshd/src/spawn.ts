@@ -2,8 +2,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
-  generateKeypair, matchesScope, now, RpcError, secretsFor, toHex,
-  type Api, type HarnessId, type Secret, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type ThreadMeta,
+  forFolder, generateKeypair, matchesScope, now, RpcError, secretsFor, toHex,
+  type Api, type HarnessId, type HomeFile, type Secret, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type ThreadMeta,
 } from '@patisserie/core'
 
 import type { MeshdConfig } from './config'
@@ -28,6 +28,11 @@ export type ChildSpec = {
  * process. A strategy behind an interface, so a warm pool later
  */
 export interface ContainerRuntime {
+  /**
+   * Its children run in containers of their own, each with its own home folder (Docker, Apple's), so
+   * they get the vault's home files. Not the host runtime: its children run as the user, at home
+   */
+  readonly isolated?: boolean
   run(child: ChildSpec): Promise<void>
   /** Stop a child for good and remove it */
   stop(node: Pubkey): Promise<void>
@@ -212,6 +217,7 @@ export class Spawner {
         ...(config.harnesses ? { MESHD_HARNESSES: config.harnesses.join(',') } : {}),
         MESHD_NAME: name,
         MESHD_PARENT: me.pubkey,
+        ...(runtime.isolated ? { MESHD_ISOLATED: '1' } : {}),
         MESHD_NODE_KEY: toHex(child.secret),
         MESHD_MESH_KEY: mesh.meshKeys.map(toHex).join(','),
         ...await this.boot(child.pubkey, thread),
@@ -274,27 +280,32 @@ export class Spawner {
   }
 
   /**
-   * `creds.pull`: a child of ours starting up, asking for its credentials and the secrets for its
-   * folder. They come this way rather than in its environment, where its agent would see them
+   * `creds.pull`: a child of ours starting up, asking for its credentials, and the secrets and home
+   * files for its folder. They come this way rather than in its environment, where its agent would see them
    */
-  public async credentialsFor(child: Pubkey): Promise<{ env: Record<string, string>; secrets: Secret[] }> {
+  public async credentialsFor(child: Pubkey): Promise<{ env: Record<string, string>; secrets: Secret[]; files: HomeFile[] }> {
     const { me, mesh, credentials } = this.deps
     if (mesh.view.nodes.get(child)?.parent !== me.pubkey) throw RpcError.forbidden('Only a thread container of this server can ask')
     const folder = await this.folderOf(child)
-    return { env: credentials.env, secrets: folder ? secretsFor(credentials.secrets, folder) : [] }
+    return {
+      env: credentials.env,
+      secrets: folder ? secretsFor(credentials.secrets, folder) : [],
+      files: folder ? forFolder(credentials.files, folder) : [],
+    }
   }
 
   /**
    * Children get credentials when they start; this hands running ones whatever was pushed since, and
-   * each the secrets for its folder (`secrets` absent: an app from before secrets pushed, and they stay)
+   * each the secrets and home files for its folder (absent: an app from before them pushed, and they stay)
    */
-  public async shareCredentials(env: Record<string, string>, secrets?: Secret[]): Promise<void> {
+  public async shareCredentials(env: Record<string, string>, secrets?: Secret[], files?: HomeFile[]): Promise<void> {
     const running = (await this.deps.runtime.list()).filter((child) => child.state !== 'exited')
     await Promise.all(running.map(async ({ node, folder }) => {
       try {
         const rpc = await this.deps.rpc(node)
         const theirs = secrets && (folder ? secretsFor(secrets, folder) : [])
-        await rpc.call('creds.push', { env, ...(theirs ? { secrets: theirs } : {}) }).finally(() => rpc.close())
+        const theirFiles = files && (folder ? forFolder(files, folder) : [])
+        await rpc.call('creds.push', { env, ...(theirs ? { secrets: theirs } : {}), ...(theirFiles ? { files: theirFiles } : {}) }).finally(() => rpc.close())
       } catch (error) {
         console.warn(`Couldn’t pass credentials to ${node}: ${error instanceof Error ? error.message : error}`)
       }

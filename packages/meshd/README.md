@@ -27,6 +27,11 @@ answer, and prints the file). Each thread has a folder of its own in the run dir
 get theirs from the server (`creds.pull`, picked by the folder on the server) rather than in their
 environment. See `src/secrets.ts`.
 
+The vault's home files (config at `~/…` paths, for any harness) come the same way, and are written over
+the home folder before each harness starts, removing ones taken out of the vault since. Only a node in a
+container of its own does this (`MESHD_ISOLATED=1`, set by a server whose runtime is Docker or Apple's):
+anywhere else the home folder is the user's. See `src/home-files.ts`.
+
 The app shows how much of each subscription is used, its 5-hour and weekly windows, by asking a server
 (`harness.limits`, the `limits` capability). The server reads it with the credentials it holds,
 starting each harness just to ask: Claude Code's `/usage` through the SDK, or Codex's

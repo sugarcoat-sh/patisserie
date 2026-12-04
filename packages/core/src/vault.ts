@@ -13,6 +13,8 @@ export type Vault = {
   env: Record<string, string>
   /** Secrets for agents to use without them being in their environment (see Secret). Absent from vaults from before them */
   secrets?: Secret[]
+  /** Files put in thread containers' home folders (see HomeFile). Absent from vaults from before them */
+  files?: HomeFile[]
 }
 
 /**
@@ -37,11 +39,42 @@ export type Secret = {
   folders?: string[]
 }
 
+/**
+ * A file put in the home folder of a thread's container before its harness starts, whatever the
+ * harness: `~/.claude/settings.json` for Claude Code, `~/.codex/config.toml` for Codex, or a homemade
+ * harness's own. meshd doesn't read it, only writes it, in place of whatever was there.
+ *
+ * Only in containers (Docker, Apple's): a thread running on the machine itself (the host runtime, or
+ * a plain meshd) runs as the user, in their real home folder, so it never gets these. Agents can read
+ * them: what they shouldn't see goes in Secrets
+ */
+export type HomeFile = {
+  /** Where, in the home folder: `~/` and then a relative path, with no `.` or `..` in it */
+  path: string
+  content: string
+  /** The folders (on the server) whose threads get it, as for Secret. Absent: every thread */
+  folders?: string[]
+}
+
 export const SECRET_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/
 
+/**
+ * A home file's path, without its `~/`, if it's one: it stays inside the home folder, so a file can't
+ * land anywhere surprising
+ */
+export const homeFilePath = (path: string): string | undefined => {
+  if (!path.startsWith('~/') || path.length > 256) return undefined
+  const segments = path.slice(2).split('/')
+  const fine = segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..' && !/[\\\0]/.test(segment))
+  return fine ? segments.join('/') : undefined
+}
+
+/** Of things limited to folders (secrets, home files), those a thread working in `folder` gets */
+export const forFolder = <T extends { folders?: string[] }>(items: T[], folder: string): T[] =>
+  items.filter((item) => matchesScope(folder, item.folders?.length ? item.folders.flatMap(withSubfolders) : undefined))
+
 /** The secrets a thread working in `folder` gets */
-export const secretsFor = (secrets: Secret[], folder: string): Secret[] =>
-  secrets.filter((secret) => matchesScope(folder, secret.folders?.length ? secret.folders.flatMap(withSubfolders) : undefined))
+export const secretsFor = (secrets: Secret[], folder: string): Secret[] => forFolder(secrets, folder)
 
 /** A folder pattern covers the folder and everything in it: `/code/app` matches `/code/app/web` too */
 const withSubfolders = (pattern: string): string[] => {

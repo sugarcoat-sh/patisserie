@@ -2,34 +2,39 @@ import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import type { Secret } from '@patisserie/core'
+import type { HomeFile, Secret } from '@patisserie/core'
 
 /** Variables worth picking up from meshd's own environment, so `docker run -e ANTHROPIC_API_KEY=…` just works */
 const KNOWN = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY']
 
 /**
- * Credentials, as environment variables for harnesses and child containers, and the vault's secrets
- * (see Secrets). An admin pushes them; they live in the run dir (tmpfs in a container), so they
+ * Credentials, as environment variables for harnesses and child containers, the vault's secrets
+ * (see Secrets) and its home files (see HomeFiles). An admin pushes them; they live in the run dir (tmpfs in a container), so they
  * survive a meshd restart but not the container.
  */
 export class Credentials {
   public env: Record<string, string>
   /** Every secret pushed to this node; which a thread gets depends on its folder (see Secrets) */
   public secrets: Secret[]
+  /** Every home file pushed to this node; which a container gets depends on its folder (see HomeFiles) */
+  public files: HomeFile[]
   /** Bumped on every change, so a harness started with older ones is started again for its next turn */
   public generation = 0
 
   private readonly file: string
   private readonly secretsFile: string
+  private readonly filesFile: string
   /** What meshd was started with. Pushed credentials go on top */
   private readonly own: Record<string, string>
 
-  private constructor(runDir: string, own: Record<string, string>, pushed: Record<string, string>, secrets: Secret[]) {
+  private constructor(runDir: string, own: Record<string, string>, pushed: Record<string, string>, secrets: Secret[], files: HomeFile[]) {
     this.file = join(runDir, 'credentials.json')
     this.secretsFile = join(runDir, 'secrets.json')
+    this.filesFile = join(runDir, 'files.json')
     this.own = own
     this.env = { ...own, ...pushed }
     this.secrets = secrets
+    this.files = files
   }
 
   static async load(runDir: string): Promise<Credentials> {
@@ -38,16 +43,23 @@ export class Credentials {
       const file = join(runDir, name)
       return existsSync(file) ? JSON.parse(await readFile(file, 'utf8')) as T : fallback
     }
-    return new Credentials(runDir, own, await read('credentials.json', {}), await read('secrets.json', []))
+    return new Credentials(runDir, own, await read('credentials.json', {}), await read('secrets.json', []), await read('files.json', []))
   }
 
-  /** Take an admin's credentials, in place of any pushed before. Secrets only when given: an app from before them sends none */
-  public async replace(pushed: Record<string, string>, secrets?: Secret[]): Promise<void> {
+  /**
+   * Take an admin's credentials, in place of any pushed before. Secrets and files only when given: an
+   * app (or a server) from before them sends none, and those held stay
+   */
+  public async replace(pushed: Record<string, string>, secrets?: Secret[], files?: HomeFile[]): Promise<void> {
     this.env = { ...this.own, ...pushed }
     await writeFile(this.file, JSON.stringify(pushed), { mode: 0o600 })
     if (secrets) {
       this.secrets = secrets
       await writeFile(this.secretsFile, JSON.stringify(secrets), { mode: 0o600 })
+    }
+    if (files) {
+      this.files = files
+      await writeFile(this.filesFile, JSON.stringify(files), { mode: 0o600 })
     }
     this.generation++
   }

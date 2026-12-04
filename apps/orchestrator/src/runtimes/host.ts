@@ -31,6 +31,8 @@ const HEALTHY_AFTER_MS = 60_000
  * listed in a file, so they start again with the orchestrator, and stop when it does.
  */
 export class HostRuntime implements ContainerRuntime {
+  /** Its children run as this user, in their home folder: the vault's home files never go there */
+  public readonly isolated = false
   private readonly deps: HostRuntimeDeps
   private readonly processes = new Map<Pubkey, { child: ChildProcess; startedAt: number; failures: number }>()
   private readonly stopping = new Set<Pubkey>()

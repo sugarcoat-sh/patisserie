@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 
+import { asThreadUser } from '../thread-user'
+
 const STDERR_LINES = 20
 
 /**
@@ -15,7 +17,8 @@ export class JsonlProcess {
 
   public constructor(argv: string[], options: { cwd: string; env: Record<string, string | undefined> }) {
     const [program, ...args] = argv as [string, ...string[]]
-    this.child = spawn(program, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] })
+    // A harness: as the thread user, when there is one, since what its agent writes is the user's
+    this.child = spawn(program, args, { ...asThreadUser(options), stdio: ['pipe', 'pipe', 'pipe'] })
 
     let buffered = ''
     this.child.stdout.setEncoding('utf8').on('data', (chunk: string) => {

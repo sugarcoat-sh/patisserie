@@ -219,8 +219,17 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
 
   // Secrets, from the vault: one for the folder threads work in, one for somewhere else
   expect((await rpc.call('peer.info')).capabilities).toContain('secrets')
-  await rpc.call('creds.push', { env: {}, secrets: [{ name: 'DEPLOY_TOKEN', value: 'deploy_value', folders: [workspace] }, { name: 'ELSEWHERE', value: 'elsewhere_value', folders: ['/nowhere'] }] })
-  expect((await rpc.call('peer.info')).secrets).toEqual(['DEPLOY_TOKEN', 'ELSEWHERE'])
+  // …and home files the same way
+  await rpc.call('creds.push', {
+    env: {},
+    secrets: [{ name: 'DEPLOY_TOKEN', value: 'deploy_value', folders: [workspace] }, { name: 'ELSEWHERE', value: 'elsewhere_value', folders: ['/nowhere'] }],
+    files: [{ path: '~/.claude/settings.json', content: '{}', folders: [workspace] }, { path: '~/.elsewhere', content: 'x', folders: ['/nowhere'] }],
+  })
+  const withSecrets = await rpc.call('peer.info')
+  expect(withSecrets.secrets).toEqual(['DEPLOY_TOKEN', 'ELSEWHERE'])
+  expect(withSecrets.files).toEqual(['~/.claude/settings.json', '~/.elsewhere'])
+  // Its "containers" are processes on this machine: they never write home files
+  expect(withSecrets.isolated).toBe(false)
 
   // A thread in its own container. The node answers for it: it's listed as soon as it's spawned
   expect((await rpc.call('peer.info')).capabilities).toContain('children')
@@ -243,6 +252,9 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   const childSocket = join(childRunDirs[0]!, 'meshd.sock')
   const tokenFile = await callLocal(childSocket, 'request-secret', [childThread, 'DEPLOY_TOKEN', 'deploying'])
   expect(readFileSync(tokenFile, 'utf8')).toBe('deploy_value')
+  // Home files for its folder too, kept to write if it were in a container of its own (it isn't, so it doesn't)
+  expect(JSON.parse(readFileSync(join(childRunDirs[0]!, 'files.json'), 'utf8'))).toEqual([{ path: '~/.claude/settings.json', content: '{}', folders: [workspace] }])
+  expect(childEnvs[0]).not.toHaveProperty('MESHD_ISOLATED')
 
   // Its agent asks for one it doesn't have: the request reaches the device through the node, and the answer goes back the same way
   const asking = callLocal(childSocket, 'request-secret', [childThread, 'ELSEWHERE', 'to reach the other place'])

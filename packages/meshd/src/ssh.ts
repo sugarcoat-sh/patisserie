@@ -2,13 +2,13 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:net'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 
 import type { Channel, MeshView, NodeRecord, Pubkey } from '@patisserie/core'
 
 import type { SshKey } from './identity'
+import { agentHome, giveToThreadUser, threadUser } from './thread-user'
 
 export type SshBridgeDeps = {
   me: Pubkey
@@ -43,6 +43,9 @@ export class SshBridge {
 
   public async start(): Promise<void> {
     await mkdir(this.path('peers'), { recursive: true })
+    await mkdir(this.path('control'), { recursive: true, mode: 0o700 })
+    // The agent's ssh, when it runs as another user, needs the key, and somewhere to keep its connections
+    giveToThreadUser(this.deps.key.path, this.path('control'))
     await mkdir('/run/sshd', { recursive: true }).catch(() => {})
     await writeFile(this.path('sshd_config'), [
       `HostKey ${this.deps.key.path}`,
@@ -119,9 +122,11 @@ export class SshBridge {
       '  StrictHostKeyChecking yes',
       `  IdentityFile ${this.deps.key.path}`,
       '  IdentitiesOnly yes',
+      // As root, as before, when the agent runs as the folder's owner: the other end may not know that user
+      ...(threadUser() ? ['  User root'] : []),
       // One SSH session serves the many short commands an agent runs
       '  ControlMaster auto',
-      `  ControlPath ${this.path('cm-%C')}`,
+      `  ControlPath ${this.path('control/cm-%C')}`,
       '  ControlPersist 10m',
     ].join('\n') + '\n'
   }
@@ -144,6 +149,7 @@ export class SshBridge {
     return new Promise((resolve, reject) => {
       server.once('error', reject)
       server.listen(socketPath, () => {
+        giveToThreadUser(socketPath)
         server.off('error', reject).on('error', (error) => console.warn(`ssh socket for ${alias}.mesh: ${error.message}`))
         resolve(server)
       })
@@ -191,12 +197,17 @@ function withAliases(nodes: NodeRecord[]): { node: NodeRecord; alias: string }[]
 /** known_hosts wants "type base64", without the key's comment */
 const hostKey = (sshKey: string) => sshKey.split(' ').slice(0, 2).join(' ')
 
+/** In the agent's own ssh config: the thread user's, when it runs as one */
 async function includeInUserSshConfig(path: string): Promise<void> {
-  const config = join(homedir(), '.ssh', 'config')
+  const folder = join(agentHome(), '.ssh')
+  const config = join(folder, 'config')
   const include = `Include ${path}`
   const current = existsSync(config) ? await readFile(config, 'utf8') : ''
-  if (current.includes(include)) return
-  await mkdir(join(homedir(), '.ssh'), { recursive: true, mode: 0o700 })
-  // Include must come before any Host block to apply everywhere
-  await writeFile(config, `${include}\n\n${current}`, { mode: 0o600 })
+  if (!current.includes(include)) {
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+    // Include must come before any Host block to apply everywhere
+    await writeFile(config, `${include}\n\n${current}`, { mode: 0o600 })
+  }
+  // ssh refuses a config that isn't its user's
+  giveToThreadUser(folder, config)
 }

@@ -7,8 +7,8 @@
  * for the first turn to end, and stops the child. HOME is a scratch folder, so the harnesses find
  * no sign-in and the turn fails straight away: nothing is spent, and the whole path still runs.
  */
-import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -28,6 +28,8 @@ const home = join(scratch, 'home')
 const project = join(scratch, 'project')
 mkdirSync(home)
 mkdirSync(project)
+// A repository, so the thread's checkpoints write into it: what they write must be ours, not root's
+execFileSync('git', ['init', '-q', project])
 
 const step = (text: string) => console.log(`\n▸ ${text}`)
 const waitFor = async <T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 60_000): Promise<T> => {
@@ -150,6 +152,14 @@ try {
   await channel.send(JSON.stringify({ sinceSeq: 0 }))
   const ended = await waitFor('the first turn to end', () => events.find((event) => event.type === 'turn.completed'), 120_000)
   console.log(`  turn ${ended.type === 'turn.completed' ? `${ended.status}${ended.error ? `: ${ended.error.split('\n')[0]}` : ''}` : ''}`)
+
+  // Everything the thread wrote in the folder (its checkpoints' objects and refs) is ours, as on any runtime
+  const owned = (path: string): string[] => [path, ...(statSync(path).isDirectory() ? readdirSync(path).flatMap((name) => owned(join(path, name))) : [])]
+  const files = owned(project)
+  const notOurs = files.filter((path) => statSync(path).uid !== process.getuid?.())
+  if (!files.some((path) => path.includes(join('refs', 'meshd')))) throw new Error('The thread made no checkpoint in the folder')
+  if (notOurs.length > 0) throw new Error(`The thread left files that aren’t ours: ${notOurs.slice(0, 5).join(', ')}`)
+  console.log(`  its ${files.length} files in the folder are all ours`)
 
   const listed = await rpc.call('spawn.list')
   console.log(`  listed: ${listed.map((entry) => `${entry.node.slice(0, 8)} ${entry.state}`).join(', ')}`)

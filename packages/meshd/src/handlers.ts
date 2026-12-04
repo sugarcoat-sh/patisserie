@@ -15,6 +15,7 @@ import type { Logins } from './logins'
 import type { Spawner } from './spawn'
 import type { Threads } from './threads/threads'
 import type { Updater } from './updates'
+import { giveToThreadUser } from './thread-user'
 
 /** Who is calling. `admin` is read at call time, so a revocation applies to connections already open */
 export type Caller = { pubkey: Pubkey; readonly admin: boolean }
@@ -104,10 +105,10 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
     'thread.message': (params, caller) => delegation.message(params, caller.pubkey, caller.admin),
     'thread.childDone': (params, caller) => delegation.childDone(params, caller.pubkey),
     'thread.boot': (_, caller) => spawn().bootThread(caller.pubkey),
-    'creds.push': async ({ env, secrets }, caller) => {
+    'creds.push': async ({ env, secrets, files }, caller) => {
       if (!caller.admin && caller.pubkey !== parent) throw RpcError.forbidden()
-      await credentials.replace(env, secrets)
-      await spawner?.shareCredentials(env, secrets)
+      await credentials.replace(env, secrets, files)
+      await spawner?.shareCredentials(env, secrets, files)
     },
     // Only a child of ours: the spawner checks
     'creds.pull': (_, caller) => spawn().credentialsFor(caller.pubkey),
@@ -243,5 +244,7 @@ async function makeFolder(path: string): Promise<{ path: string }> {
   if (existsSync(folder)) throw RpcError.invalid(`${name} already exists`)
   if (!existsSync(dirname(folder))) throw RpcError.notFound(`Can’t open ${dirname(folder)}`)
   await mkdir(folder)
+  // In a thread's container, the folder is its user's, like everything else the agent makes
+  giveToThreadUser(folder)
   return { path: folder }
 }

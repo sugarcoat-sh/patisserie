@@ -1,11 +1,11 @@
 import { mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
 
 import type { AgentSessionEvent, RpcCommand, RpcResponse } from '@mariozechner/pi-coding-agent'
 
 import type { Decision, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
+import { agentHome, giveToThreadUser } from '../thread-user'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, StartOptions } from './harness'
 import type { Installer } from './installer'
 import { imagesIn, isImagePath } from './images'
@@ -56,12 +56,14 @@ export class PiHarness implements HarnessAdapter {
 
   public start(options: StartOptions): HarnessSession {
     mkdirSync(this.sessionDir, { recursive: true })
+    // pi writes its sessions here, as the thread user when there is one
+    giveToThreadUser(this.sessionDir)
     return new PiSession(this.installer.command('pi', PACKAGE), this.sessionDir, options)
   }
 
   private async listModels(env: Record<string, string>): Promise<ModelInfo[]> {
     if (this.models && Date.now() - this.models.at < MODELS_TTL_MS) return this.models.list
-    const process = new JsonlProcess([...await this.installer.command('pi', PACKAGE), '--mode', 'rpc', '--no-session'], { cwd: homedir(), env: { ...globalThis.process.env, ...env } })
+    const process = new JsonlProcess([...await this.installer.command('pi', PACKAGE), '--mode', 'rpc', '--no-session'], { cwd: agentHome(), env: { ...globalThis.process.env, ...env } })
     try {
       const response = await command(process, { type: 'get_available_models' })
       const list = response.success && response.command === 'get_available_models' ? response.data.models.map(toModelInfo) : []

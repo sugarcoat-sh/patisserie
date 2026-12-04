@@ -34,6 +34,8 @@ An npm workspace with one lockfile at the root. Everything is TypeScript run as 
 
 **Secrets** (`Secret` in `core/src/vault.ts`, `meshd/src/secrets.ts`). Vault secrets, optionally limited to folders, reach a thread as files in `$MESHD_SECRETS`, never in its environment. SSH keys among them are handed to git through `GIT_SSH_COMMAND`. Containers get theirs from their server with `creds.pull`, never in their container environment. An agent asks for a missing secret with `meshd request-secret`, which records `secret.requested` and waits. The app answers with `secret.provide`, and only `secret.resolved` (given or declined) is recorded, never the value. This hides secrets from transcripts and the model; it isn't a boundary against the agent.
 
+**Home files** (`HomeFile` in `core/src/vault.ts`, `meshd/src/home-files.ts`). Vault files at `~/…` paths (harness config such as `~/.claude/settings.json`), optionally limited to folders, travel like secrets (`creds.push`, `creds.pull`). A node writes them over its home folder before each harness starts, but only when `MESHD_ISOLATED=1`. A spawner sets that only for runtimes with `isolated` (Docker and Apple, not host), so a node running as the user never touches the user's own home folder.
+
 **Connections.** `Peers` keeps one long-lived WebRTC connection per pair of peers, with labelled channels on top:
 - `control`: JSON-RPC typed by `Api` in `core/src/api.ts`
 - `events:<threadId>`: a thread's stream. The subscriber sends `{ sinceSeq }`, then gets a replay of durable events, then a `snapshot` of in-progress items, then live events.
@@ -77,7 +79,7 @@ meshd's tests (`mesh.integration.test.ts`, `children.test.ts`, …) spin up a wh
 - **Duplicated type:** `apps/web/src/services/desktop.ts` copies `apps/desktop/src/shared/api.ts`. Change both together.
 - **Generated code:** `packages/meshd/src/harness/codex/protocol/**` comes from `npm run codex-types -w @patisserie/meshd`. Don't edit it by hand.
 - One meshd per machine (it's guarded by `meshd.sock`). State goes in `$XDG_DATA_HOME/meshd` and runtime files in `$XDG_RUNTIME_DIR/meshd`.
-- Containers run as root over host-owned folders. Git needs `safe.directory`, which is already set in the container env.
+- **Who runs as whom in a container.** meshd in a thread container is root, but on Docker (unless it's rootless or remaps users) the agent and the checkpoints' git run as the owner of the thread's folder (`MESHD_RUN_AS`, `meshd/src/thread-user.ts`), so what they write on the host is the user's. Anything meshd starts or writes for the agent goes through `asThreadUser` or `giveToThreadUser`; use `agentHome()`, not `homedir()`, for the agent's home. The Apple runtime and older images still run everything as root, which is why git's `safe.directory` stays set in the container env.
 - **Code style:** strict TS (`noUncheckedIndexedAccess`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, so no enums or parameter properties). There's no linter or formatter config, so match the surrounding file: core, meshd and orchestrator use single quotes and no semicolons; web services mostly use double quotes and semicolons. Dependencies are injected through `*Deps` constructor objects.
 - **Comments** are plain-English prose explaining *why*, in the existing voice. Doc-comment exported types and fields. Keep the READMEs accurate when behaviour they describe changes.
 - **Commit messages** are one or two sentences describing the user-visible behaviour change and why (see `git log`), with no `feat:` prefixes.

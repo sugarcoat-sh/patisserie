@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 
 import type Docker from 'dockerode'
@@ -38,9 +39,12 @@ const STATES: Record<string, SpawnedChild['state']> = { created: 'starting', res
 
 /** One Docker container per thread */
 export class DockerRuntime implements ContainerRuntime {
+  /** Each thread in a container of its own, with its own home folder: it gets the vault's home files */
+  public readonly isolated = true
   private readonly deps: DockerRuntimeDeps
   private readonly images: ImageBuilder
   private self?: Promise<Self | null>
+  private sharesUsers?: Promise<boolean>
 
   public constructor(deps: DockerRuntimeDeps) {
     this.deps = deps
@@ -76,7 +80,7 @@ export class DockerRuntime implements ContainerRuntime {
     const container = await this.deps.docker.createContainer({
       name: `patisserie-thread-${threadId.slice(0, 8)}-${node.slice(0, 6)}`,
       Image: image,
-      Env: Object.entries(env).map(([name, value]) => `${name}=${value}`),
+      Env: Object.entries({ ...env, ...await this.runAs(folder) }).map(([name, value]) => `${name}=${value}`),
       Labels: { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, [LABEL_FOLDER]: folder, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) },
       HostConfig: {
         // The folder and nothing else from the host: no ~/.ssh, no host secrets
@@ -87,6 +91,30 @@ export class DockerRuntime implements ContainerRuntime {
       },
     })
     await container.start()
+  }
+
+  /**
+   * The agent runs as the folder's owner (see thread-user.ts in meshd): in a container root is the
+   * host's root, and everything it wrote in the folder came out root's. Not for a root-owned folder,
+   * nor when the container's users aren't the host's (see sameUsers)
+   */
+  private async runAs(folder: string): Promise<Record<string, string>> {
+    const owner = await stat(folder).catch(() => undefined)
+    if (!owner || owner.uid === 0 || !await this.sameUsers()) return {}
+    return { MESHD_RUN_AS: `${owner.uid}:${owner.gid}` }
+  }
+
+  /**
+   * Whether a user id in a container is the same user on the host. Not under rootless Docker, where
+   * the container's root already is the user (and any other id maps to one of theirs that isn't), nor
+   * with user namespaces remapped. Not knowing, the container runs as before
+   */
+  private sameUsers(): Promise<boolean> {
+    this.sharesUsers ??= this.deps.docker.info().then(
+      (info: { SecurityOptions?: string[] }) => !(info.SecurityOptions ?? []).some((option) => /name=(rootless|userns)/.test(option)),
+      () => false,
+    )
+    return this.sharesUsers
   }
 
   public async stop(node: Pubkey): Promise<void> {

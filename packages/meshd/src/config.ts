@@ -4,6 +4,8 @@ import { join } from 'node:path'
 
 import { parsePubkey, type HarnessId, type NewThread, type Pubkey } from '@patisserie/core'
 
+import { parseRunAs } from './thread-user'
+
 /** Set when bundled (tools/bundle.mjs): the release this is */
 declare const __MESHD_VERSION__: string | undefined
 /** The release this is, as updates compare it; 0.0.0-dev unbundled */
@@ -41,6 +43,17 @@ export type MeshdConfig = {
 
   /* Set by a spawner for the containers it creates; absent for nodes that wait to be adopted */
   parent?: Pubkey
+  /**
+   * In a container of its own (MESHD_ISOLATED=1, set by a server whose runtime is Docker or Apple's):
+   * its home folder is the container's, so the vault's home files are written there (see HomeFiles).
+   * Never set for a node running on the machine itself, whose home folder is the user's
+   */
+  isolated?: boolean
+  /**
+   * Run the agent as this user (MESHD_RUN_AS=<uid>:<gid>, set by a server whose containers share the
+   * host's users: the thread folder's owner), so what it writes there is theirs, not root's. See thread-user.ts
+   */
+  runAs?: { uid: number; gid: number }
   nodeKey?: string
   /** Hex, newest first */
   meshKeys?: string[]
@@ -83,6 +96,8 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     bridge: env.MESHD_BRIDGE === '1',
     childIdleMinutes: minutes(env.MESHD_CHILD_IDLE_MINUTES, 30),
     parent: env.MESHD_PARENT ? parsePubkey(env.MESHD_PARENT) : undefined,
+    isolated: env.MESHD_ISOLATED === '1',
+    runAs: parseRunAs(env.MESHD_RUN_AS),
     nodeKey: env.MESHD_NODE_KEY,
     meshKeys: env.MESHD_MESH_KEY ? list(env.MESHD_MESH_KEY) : undefined,
     sshKey: env.MESHD_SSH_KEY,

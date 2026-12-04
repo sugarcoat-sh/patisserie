@@ -1,7 +1,7 @@
 import { ref, shallowRef, watch, type Ref, type ShallowRef } from "vue";
 import {
   KIND, now, openWithKeys, randomKey, sealWithKey, unwrapKeys, VAULT_TAG, vaultKeysTag, wrapKeys,
-  type Event, type HarnessId, type HarnessLogin, type Pubkey, type Relays, type Secret, type Vault as VaultContents,
+  type Event, type HarnessId, type HarnessLogin, type HomeFile, type Pubkey, type Relays, type Secret, type Vault as VaultContents,
 } from "@patisserie/core";
 
 import type { Connections } from "./connections";
@@ -36,6 +36,8 @@ export class Vault {
   public env: Ref<Record<string, string>> = ref({});
   /** Secrets agents use without seeing them in their environment (see Secret in @patisserie/core) */
   public secrets: Ref<Secret[]> = ref([]);
+  /** Files put in thread containers' home folders, such as harness config (see HomeFile in @patisserie/core) */
+  public files: Ref<HomeFile[]> = ref([]);
 
   private key: ShallowRef<Uint8Array | null> = shallowRef(null);
   /** The newest vault record and key wraps for us, per author; which count depends on who is an admin */
@@ -55,6 +57,7 @@ export class Vault {
       this.key.value = null;
       this.env.value = {};
       this.secrets.value = [];
+      this.files.value = [];
       if (keys) this.start(keys);
     }, { immediate: true });
 
@@ -62,18 +65,19 @@ export class Vault {
     watch([this.events, this.mesh.view], () => this.read());
 
     // A server missing any of the vault's credentials gets them as soon as it's connected. Not a bridge: it runs nothing
-    watch(() => this.servers.workspaces.value.map((server) => `${server.id}:${server.state}:${server.info?.credentials.join()}:${server.info?.secrets?.join()}`).join(), () => {
+    watch(() => this.servers.workspaces.value.map((server) => `${server.id}:${server.state}:${server.info?.credentials.join()}:${server.info?.secrets?.join()}:${server.info?.files?.join()}`).join(), () => {
       for (const server of this.servers.workspaces.value) if (this.lacksCredentials(server)) void this.push(server.id);
     });
   }
 
-  /** Save the credentials (and secrets, when given; otherwise they stay as they are) and push them to every server */
-  public async save(env: Record<string, string>, secrets: Secret[] = this.secrets.value): Promise<void> {
+  /** Save the credentials (and secrets and files, when given; otherwise they stay as they are) and push them to every server */
+  public async save(env: Record<string, string>, secrets: Secret[] = this.secrets.value, files: HomeFile[] = this.files.value): Promise<void> {
     const keys = this.requireKeys();
     if (!this.key.value) await this.newKey(keys);
-    await this.publish(sealWithKey(VAULT_TAG, { env, secrets } satisfies VaultContents, keys.device, keys.account, this.key.value!, this.stamp(keys.device.pubkey, VAULT_TAG)));
+    await this.publish(sealWithKey(VAULT_TAG, { env, secrets, files } satisfies VaultContents, keys.device, keys.account, this.key.value!, this.stamp(keys.device.pubkey, VAULT_TAG)));
     this.env.value = env;
     this.secrets.value = secrets;
+    this.files.value = files;
     await Promise.all(this.servers.workspaces.value.filter((server) => server.state === 'connected').map((server) => this.push(server.id)));
   }
 
@@ -135,24 +139,25 @@ export class Vault {
     const keys = this.requireKeys();
     if (!this.key.value) return;
     await this.newKey(keys);
-    await this.publish(sealWithKey(VAULT_TAG, { env: this.env.value, secrets: this.secrets.value } satisfies VaultContents, keys.device, keys.account, this.key.value, this.stamp(keys.device.pubkey, VAULT_TAG)));
+    await this.publish(sealWithKey(VAULT_TAG, { env: this.env.value, secrets: this.secrets.value, files: this.files.value } satisfies VaultContents, keys.device, keys.account, this.key.value, this.stamp(keys.device.pubkey, VAULT_TAG)));
   }
 
   public async push(serverId: Pubkey): Promise<void> {
     try {
-      await (await this.connections.rpc(serverId)).call('creds.push', { env: this.env.value, secrets: this.secrets.value });
+      await (await this.connections.rpc(serverId)).call('creds.push', { env: this.env.value, secrets: this.secrets.value, files: this.files.value });
       await this.servers.refresh(serverId);
     } catch {
       // Offline; it gets them when it next connects
     }
   }
 
-  /** A server from before secrets (no `secrets` in its info) can't take them, so isn't counted as lacking them */
+  /** A server from before secrets or files (none in its info) can't take them, so isn't counted as lacking them */
   private lacksCredentials(server: Server): boolean {
     const info = server.info;
     if (server.state !== 'connected' || !info) return false;
     return Object.keys(this.env.value).some((name) => !info.credentials.includes(name))
-      || (info.secrets !== undefined && this.secrets.value.some((secret) => !info.secrets!.includes(secret.name)));
+      || (info.secrets !== undefined && this.secrets.value.some((secret) => !info.secrets!.includes(secret.name)))
+      || (info.files !== undefined && this.files.value.some((file) => !info.files!.includes(file.path)));
   }
 
   /** A new vault key, wrapped for every admin device and for the account (so its 24 words can recover it) */
@@ -204,6 +209,7 @@ export class Vault {
       if (opened) {
         this.env.value = opened.payload.env;
         this.secrets.value = opened.payload.secrets ?? [];
+        this.files.value = opened.payload.files ?? [];
         return;
       }
     }

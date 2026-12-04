@@ -9,6 +9,7 @@ import {
 
 import type { Credentials } from '../credentials'
 import type { HarnessAdapter, HarnessEvent, HarnessSession } from '../harness/harness'
+import type { HomeFiles } from '../home-files'
 import type { Secrets } from '../secrets'
 import type { Checkpoints } from './checkpoints'
 import type { EventLog } from './event-log'
@@ -28,6 +29,8 @@ export type ThreadsDeps = {
   imageDir?: string
   /** The secrets each thread's agent gets, and asks for */
   secrets?: Secrets
+  /** The vault's home files, written before each harness starts: only in a container of its own */
+  files?: HomeFiles
 }
 
 /** How long `meshd request-secret` waits for the user before saying it's still waiting: inside a harness's usual command timeout (Claude Code's is 2 minutes) */
@@ -399,6 +402,8 @@ export class Threads {
     thread.sessionGeneration = this.deps.credentials.generation
     // Its secrets, as files: named in its environment, never in it
     const secrets = this.deps.secrets?.prepare(id, cwd)
+    // Its config, whatever the harness: the vault's files, in this container's home folder
+    this.deps.files?.write()
     thread.session = this.adapter(harness).start({
       cwd, model, effort, approval,
       resume: this.deps.log.resumeToken(id),

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { isSshKey, secretsFor, type Secret } from '@patisserie/core'
 
 import type { Credentials } from './credentials'
+import { giveToThreadUser } from './thread-user'
 
 /*
  * Secrets, as a thread's agent gets them: one file each, in a folder of the thread's own in the run
@@ -123,10 +124,14 @@ export class Secrets {
   /** One secret's file, readable by this user only */
   private write(threadId: string, name: string, value: string): string {
     const dir = this.dir(threadId)
+    // Each thread's folder is its own; the one they're in only lets the agent through to it
+    mkdirSync(this.root, { recursive: true, mode: 0o711 })
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const path = join(dir, name)
     // ssh refuses a key without its final newline, or with Windows line endings (a paste)
     writeFileSync(path, isSshKey(value) ? `${value.replace(/\r\n/g, '\n').trimEnd()}\n` : value, { mode: 0o600 })
+    // The agent's, when it runs as another user (ssh won't take a key that isn't)
+    giveToThreadUser(dir, path)
     return path
   }
 

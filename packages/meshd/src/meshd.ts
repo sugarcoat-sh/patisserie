@@ -1,4 +1,6 @@
+import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
@@ -32,7 +34,9 @@ import { Checkpoints } from './threads/checkpoints'
 import { ChildLog, ChildThreads } from './threads/children'
 import { EventLog } from './threads/event-log'
 import { reportToParent, ThreadFeed } from './threads/feed'
+import { HomeFiles } from './home-files'
 import { Secrets } from './secrets'
+import { adoptThreadUser, agentHome, claudeDir, giveToThreadUser, giveTreeToThreadUser, letThreadUserThrough } from './thread-user'
 import type { Updater } from './updates'
 import { Threads } from './threads/threads'
 
@@ -74,6 +78,22 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     : { runtime: options.runtime, harnesses: options.harnesses ?? defaultHarnesses(config) }
   await mkdir(config.stateDir, { recursive: true, mode: 0o700 })
   await mkdir(config.runDir, { recursive: true, mode: 0o700 })
+  // The agent runs as the folder's owner, when the server asked: it needs a way to what's handed to it
+  const user = config.runAs && !config.bridge ? adoptThreadUser(config.runAs) : undefined
+  if (user) {
+    letThreadUserThrough(config.runDir)
+    letThreadUserThrough(config.stateDir)
+    // Where its Claude Code keeps sessions, for reading their titles here
+    process.env.CLAUDE_CONFIG_DIR ??= claudeDir(user)
+    // Servers share Codex's ChatGPT sign-in with their containers in root's home (it refreshes itself): the agent's Codex uses it there
+    const codex = join(homedir(), '.codex')
+    if (!process.env.CODEX_HOME && existsSync(codex)) {
+      letThreadUserThrough(homedir())
+      giveTreeToThreadUser(codex)
+      process.env.CODEX_HOME = codex
+    }
+    console.log(`Agents here run as ${user.name} (${user.uid}:${user.gid}), the owner of the thread’s folder`)
+  }
 
   const me = await loadNodeKey(config)
   const relays = new RelayPool(config.relays)
@@ -137,9 +157,13 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       return threads.requestSecret(from, name, reason.join(' '))
     },
   })
+  // The agent's `meshd …` commands come from the thread user
+  giveToThreadUser(socket)
   const cli = which('meshd') ? 'meshd' : nodeCommand(process.argv[1]!).join(' ')
   // A server's container gets the secrets its server picked for its folder: they aren't picked again by /workspace
   const secrets = config.bridge ? undefined : new Secrets({ credentials, runDir: config.runDir, scoped: !config.parent, cli })
+  // Home files go only into a container of our own: anywhere else, the home folder is the user's
+  const files = config.isolated && !config.bridge ? new HomeFiles({ credentials, home: agentHome(), manifest: join(config.stateDir, 'home-files.json') }) : undefined
   const context = () => [
     ssh && [ssh.context(), `To reach another node over ssh, run \`${cli} request-link <node name> "<why>"\`; once linked, its host is \`<node name>.mesh\`.`].filter(Boolean).join('\n'),
     config.bridge ? '' : spawnContext(cli, delegation?.candidates().map((node) => node.name) ?? []),
@@ -155,6 +179,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     onTurnEnded: (meta, status, turnId) => delegation?.turnEnded(meta, status, turnId),
     imageDir: join(config.stateDir, 'images'),
     secrets,
+    files,
   })
 
   const spawner: Spawner | undefined = runtime && new Spawner({
@@ -212,7 +237,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(ssh ? ['ssh' as const] : []),
     ...(spawner ? ['spawn' as const, 'children' as const] : []),
     ...(updater ? ['update' as const] : []),
-    ...(secrets ? ['secrets' as const] : []),
+    ...(secrets ? ['secrets' as const, 'files' as const] : []),
     ...(harnesses.some((harness) => harness.limits) ? ['limits' as const] : []),
   ]
   const info = async (): Promise<PeerInfo> => ({
@@ -222,6 +247,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     workspace: config.workspace,
     credentials: Object.keys(credentials.env),
     secrets: credentials.secrets.map((secret) => secret.name),
+    files: credentials.files.map((file) => file.path),
+    isolated: runtime?.isolated === true,
     harnesses: await Promise.all(harnesses.map(async (harness) => ({ ...await harness.probe(credentials.env), canLogin: Boolean(harness.login) }))),
   })
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
@@ -316,7 +343,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   }
 
   /**
-   * `creds.pull` from the server that started us: its credentials and the secrets for our folder.
+   * `creds.pull` from the server that started us: its credentials, and the secrets and home files for our folder.
    * Tried for a while (the connection may take a moment); a server from before secrets has no such call
    */
   async function pullCredentials(parent: Pubkey): Promise<void> {
@@ -324,8 +351,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     for (let attempt = 0; !stopped && Date.now() < deadline; attempt++) {
       try {
         const client = await rpc(parent)
-        const { env, secrets } = await client.call('creds.pull', {}).finally(() => client.close())
-        await credentials.replace(env, secrets)
+        const { env, secrets, files } = await client.call('creds.pull', {}).finally(() => client.close())
+        await credentials.replace(env, secrets, files)
         return
       } catch (error) {
         if (error instanceof RpcError && error.code === RpcError.METHOD_NOT_FOUND) return

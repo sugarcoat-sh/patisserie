@@ -10,6 +10,15 @@ meshd that starts a child node for each new thread. Where the child runs is the 
 
 It uses `@patisserie/core` and `@patisserie/meshd` from the workspace (`npm install` at the repository root). `npm run build` bundles it, with meshd beside it (the host runtime runs that), into `dist/`.
 
+### Whose files a thread writes
+
+In a Docker container, root is the host's root. So with the `docker` runtime, the agent (and the
+checkpoints' git) runs as the owner of the thread's folder (`MESHD_RUN_AS=<uid>:<gid>`), and what it
+writes there is yours, not root's. meshd inside stays root, for sshd and its own state. The orchestrator
+skips this for a folder owned by root, and when the container's user ids aren't the host's: rootless
+Docker (where container root already is you) or remapped user namespaces. The `apple` runtime and
+older thread images run everything as root, as before. The `host` runtime runs as you anyway.
+
 ### The orchestrator answers for its threads
 
 Devices only ever talk to the orchestrator, never to its children. Each child reports its threads up

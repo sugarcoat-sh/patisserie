@@ -38,6 +38,8 @@ type Listed = {
  * a small VM of its own, driven through the `container` CLI.
  */
 export class AppleRuntime implements ContainerRuntime {
+  /** Each thread in a container of its own, with its own home folder: it gets the vault's home files */
+  public readonly isolated = true
   private readonly deps: AppleRuntimeDeps
   private readonly images: ImageBuilder
   private readonly command: string

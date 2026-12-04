@@ -1,7 +1,7 @@
 import type { Pubkey } from './keys'
 import type { Capability, Delegation, HarnessId } from './mesh'
 import type { ApprovalPolicy, Decision, FileChange, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
-import type { Secret } from './vault'
+import type { HomeFile, Secret } from './vault'
 
 /*
  * The RPC surface a node serves on its `control` channel. A method is only served when the
@@ -39,6 +39,13 @@ export type PeerInfo = {
   credentials: string[]
   /** The names of the vault secrets it holds (`secrets` capability); absent from nodes from before them */
   secrets?: string[]
+  /** The paths of the vault's home files it holds (`files` capability); absent from nodes from before them */
+  files?: string[]
+  /**
+   * The threads it starts run in containers of their own (Docker, Apple's), so they get the vault's
+   * home files. False or absent: they run on the machine itself, as the user, and never do
+   */
+  isolated?: boolean
 }
 
 /**
@@ -225,12 +232,12 @@ export type Api = {
    * Admins, or a child's own parent: replace the credentials (environment variables) this node hands
    * to harnesses and children. A node passes them on to the children it spawned
    */
-  'creds.push': (params: { env: Record<string, string>; secrets?: Secret[] }) => void
+  'creds.push': (params: { env: Record<string, string>; secrets?: Secret[]; files?: HomeFile[] }) => void
   /**
-   * A child of ours, starting up: the credentials and secrets it should have, which it gets from us
+   * A child of ours, starting up: the credentials, secrets and home files it should have, which it gets from us
    * rather than in its container's environment (where its agent would see them)
    */
-  'creds.pull': (params: Record<string, never>) => { env: Record<string, string>; secrets: Secret[] }
+  'creds.pull': (params: Record<string, never>) => { env: Record<string, string>; secrets: Secret[]; files?: HomeFile[] }
   /**
    * Admins: answer a thread's agent asking for a secret (`secret.requested`). `value` absent declines.
    * The secret goes to the thread's node only: not into its log, nor to other devices

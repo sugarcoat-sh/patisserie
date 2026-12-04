@@ -1,8 +1,7 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -15,6 +14,7 @@ import { addUsage, type Activity, type ApprovalPolicy, type BackgroundTask, type
 
 import { AsyncQueue } from '../async-queue'
 import { sleep, which } from '../platform'
+import { agentHome, asThreadUser, threadUser } from '../thread-user'
 import { startClaudeLogin } from './claude-login'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions } from './harness'
 import { imagesIn, isImagePath } from './images'
@@ -120,7 +120,7 @@ function withoutCredentials(env: Record<string, string | undefined>): Record<str
 /** `/usage`, from a Claude Code started just to ask it, with the environment `env` */
 async function askUsage(sdk: ClaudeSdk, env: Record<string, string | undefined>): Promise<LimitsReading> {
   const input = new AsyncQueue<SDKUserMessage>()
-  const query = sdk.query({ prompt: input, options: { cwd: homedir(), env, settingSources: [] } })
+  const query = sdk.query({ prompt: input, options: { cwd: agentHome(), env, settingSources: [], ...spawnAsThreadUser() } })
   try {
     // The SDK says this may change; one without it just can't say
     if (typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== 'function') return { unavailable: 'This Claude Code can’t report plan usage' }
@@ -156,7 +156,7 @@ const PERMISSION_MODES = { auto: 'bypassPermissions', risky: 'acceptEdits', ask:
 function signedInHere(): boolean {
   const runtime = process.env.MESHD_RUNTIME
   if (runtime === 'docker' || runtime === 'apple') return false
-  if (existsSync(join(homedir(), '.claude', '.credentials.json'))) return true
+  if (existsSync(join(agentHome(), '.claude', '.credentials.json'))) return true
   if (process.platform !== 'darwin') return false
   const now = Date.now()
   if (keychainChecked && now - keychainChecked.at < KEYCHAIN_CHECK_MS) return keychainChecked.found
@@ -281,6 +281,18 @@ function claudeExecutable(harnessDir: string | undefined): string {
   return onPath
 }
 
+/**
+ * Claude Code as the thread user (see thread-user.ts), when there is one: the SDK starts it, so
+ * through its hook. Without one, the SDK starts it as usual
+ */
+function spawnAsThreadUser(): Pick<Options, 'spawnClaudeCodeProcess'> {
+  if (!threadUser()) return {}
+  return {
+    spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) =>
+      spawn(command, args, { ...asThreadUser({ cwd, env }), signal, stdio: ['pipe', 'pipe', 'ignore'] }) as ReturnType<NonNullable<Options['spawnClaudeCodeProcess']>>,
+  }
+}
+
 /** When to look for Claude Code's title after a turn ends: at once, then while it may still be writing it */
 const TITLE_LOOKUPS_MS = [500, 5_000, 20_000]
 
@@ -338,6 +350,7 @@ class ClaudeSession implements HarnessSession {
       resume,
       // Turns can start and end without us (a background task wakes the agent); this has Claude Code say when
       env: { ...process.env, ...env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
+      ...spawnAsThreadUser(),
       includePartialMessages: true,
       settingSources: ['user', 'project', 'local'],
       systemPrompt: { type: 'preset', preset: 'claude_code', append: context || undefined },
