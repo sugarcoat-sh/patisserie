@@ -291,6 +291,15 @@ export class ChildThreads {
     return this.view(held)
   }
 
+  /**
+   * Hold the threads of a child that never reported them: one started before servers kept their
+   * children's threads, and asleep ever since. From now on they're answered for here like any other
+   */
+  public adopt(node: Pubkey, folder: string | undefined, metas: ThreadMeta[]): void {
+    this.child(node, folder ? { folder } : {})
+    for (const meta of metas) this.take(node, meta)
+  }
+
   /** A summary a child sent back (from a call passed on to it): kept like one it reported */
   public report(node: Pubkey, meta: ThreadMeta): ThreadMeta | undefined {
     this.take(node, meta)

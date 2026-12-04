@@ -19,7 +19,10 @@ and its live stream from the orchestrator, whether or not its container is up:
 
 - A thread is listed from the moment its container is spawned, before the child says anything
 - Archiving (or unarchiving) is kept by the orchestrator, for every device now, and passed on to the
-  child next time it's up. Archiving never wakes a container
+  child next time it's up. Archiving never wakes a container, except one whose threads the
+  orchestrator doesn't hold yet: a container started before it kept them, and asleep since, never
+  reported them. Anything a device asks about such a thread (archiving it, deleting it, a message)
+  wakes it once to take its threads on, and from then on they're answered for like any other
 - Deleting a thread (`thread.delete`) removes its container and its history, and keeps only a record
   that it was deleted, for good: every device following the orchestrator is told, now or whenever
   it next connects, so none keeps a stale copy. The same goes for threads on the orchestrator itself

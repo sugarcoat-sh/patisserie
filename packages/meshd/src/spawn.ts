@@ -261,6 +261,13 @@ export class Spawner {
     return this.deps.runtime.list()
   }
 
+  /** The container of ours that was started for a thread, if there is one, whether or not its threads are held here */
+  public async childFor(threadId: string): Promise<SpawnedChild | undefined> {
+    const { me, mesh, runtime } = this.deps
+    // Ours only: another server on the same Docker daemon lists its containers too
+    return (await runtime.list()).find((child) => child.threadId === threadId && mesh.view.nodes.get(child.node)?.parent === me.pubkey)
+  }
+
   /** The host folder a child works in, when the runtime knows */
   public async folderOf(node: Pubkey): Promise<string | undefined> {
     return (await this.deps.runtime.list()).find((child) => child.node === node)?.folder

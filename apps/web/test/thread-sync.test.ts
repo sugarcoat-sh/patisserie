@@ -182,6 +182,27 @@ describe('archiving', () => {
     }
   })
 
+  test('a container its server can’t wake just now is out of reach: asked again, not given up on', async () => {
+    vi.useFakeTimers()
+    try {
+      let attempts = 0
+      const { deps, push } = setUp(async () => {
+        if (++attempts < 3) throw new RpcError(RpcError.UNREACHABLE, 'Couldn’t reach the thread’s container')
+        return { ...meta('t', 200), headSeq: 2, archived: true }
+      })
+      const threads = await Threads.from(deps)
+      await vi.advanceTimersByTimeAsync(0)
+      push({ type: 'thread', node: 'child', meta: meta('t', 100) })
+      threads.archive('t')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(attempts).toBe(3)
+      expect(threads.get('t')!.archiving).toBeUndefined()
+      expect(threads.get('t')!.meta!.archived).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test('a node that can’t (it doesn’t know the thread) isn’t asked again, and the thread stays archived here', async () => {
     let attempts = 0
     const { deps, push } = setUp(async () => {
@@ -263,6 +284,25 @@ describe('deleting', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(calls).toEqual(['thread.delete'])
       expect(reloaded.deleted.value.t!.pending).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a container its server can’t wake just now is asked again, not given up on', async () => {
+    vi.useFakeTimers()
+    try {
+      let attempts = 0
+      const { deps, push } = setUp(async () => {
+        if (++attempts < 3) throw new RpcError(RpcError.UNREACHABLE, 'Couldn’t reach the thread’s container')
+      })
+      const threads = await Threads.from(deps)
+      await vi.advanceTimersByTimeAsync(0)
+      push({ type: 'threads', node: 'child', threads: [meta('t', 100)] })
+      threads.remove('t')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(attempts).toBe(3)
+      expect(threads.deleted.value.t!.pending).toBeUndefined()
     } finally {
       vi.useRealTimers()
     }

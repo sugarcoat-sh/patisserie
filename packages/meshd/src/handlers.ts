@@ -73,10 +73,24 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
   /** The child a thread runs on, when it's one of our children's rather than ours: calls about it go there */
   const childOf = (threadId: string | undefined): Pubkey | undefined =>
     threadId && callChild && !threads.has(threadId) ? children?.nodeOf(threadId) : undefined
+  /**
+   * `childOf`, after holding the thread if it's in a container of ours whose threads aren't held here:
+   * one started before servers kept their children's threads, and asleep since, never reported them.
+   * Without this a call about it fell through to this node, which doesn't have it, and the app kept
+   * an archive (or a deletion) on the one device that asked. Asking the child wakes it
+   */
+  const childOrAdopt = async (threadId: string, caller: Pubkey): Promise<Pubkey | undefined> => {
+    const known = childOf(threadId)
+    if (known || !spawner || !children || !callChild || threads.has(threadId) || children.wasDeleted(threadId)) return known
+    const container = await spawner.childFor(threadId)
+    if (!container) return undefined
+    children.adopt(container.node, container.folder, await callChild(container.node, caller, 'thread.list', {}))
+    return childOf(threadId)
+  }
   /** A thread method: ours handles it here, a child's is passed on to the child */
   const onThread = <M extends 'thread.diff' | 'turn.send' | 'turn.interrupt' | 'approval.respond' | 'secret.provide'>(method: M, here: Handlers<Api, Caller>[M]) =>
-    ((params: Parameters<Api[M]>[0], caller: Caller) => {
-      const child = childOf(params.threadId)
+    (async (params: Parameters<Api[M]>[0], caller: Caller) => {
+      const child = await childOrAdopt(params.threadId, caller.pubkey)
       return child ? callChild!(child, caller.pubkey, method, params) : here(params as never, caller)
     }) as Handlers<Api, Caller>[M]
 
@@ -111,7 +125,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       'thread.list': ({ updatedSince }) => threads.list(updatedSince),
       'thread.create': (request, caller) => threads.create(request, caller.pubkey),
       'thread.update': async ({ threadId, title, archived }, caller) => {
-        const child = childOf(threadId)
+        const child = await childOrAdopt(threadId, caller.pubkey)
         if (!child) return threads.update(threadId, { title, archived })
         // A new title is the child's to record. An archive is kept here, for every client now, and the child hears when it's up
         if (title !== undefined) children!.report(child, await callChild!(child, caller.pubkey, 'thread.update', { threadId, title }))
@@ -119,7 +133,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
         return children!.meta(threadId)!
       },
       'thread.delete': async ({ threadId }, caller) => {
-        const child = childOf(threadId)
+        const child = await childOrAdopt(threadId, caller.pubkey)
         if (!child) {
           // Deleted already: done
           if (children?.wasDeleted(threadId)) return

@@ -342,7 +342,8 @@ export class Threads {
           this.apply(thread, meta);
           return;
         } catch (error) {
-          if (error instanceof RpcError) {
+          // Out of reach for now (a container that couldn't be woken, say) is asked again like any other
+          if (error instanceof RpcError && error.code !== RpcError.UNREACHABLE) {
             console.warn(`Couldn’t ${archived ? 'archive' : 'unarchive'} thread ${threadId} on its node: ${error.message}`);
             if (thread.archiving === archived) thread.archiving = undefined;
             return;
@@ -393,7 +394,7 @@ export class Threads {
           try {
             await rpc.call('thread.delete', { threadId });
           } catch (error) {
-            if (!(error instanceof RpcError)) throw error;
+            if (!(error instanceof RpcError) || error.code === RpcError.UNREACHABLE) throw error;
             if (error.code === METHOD_NOT_FOUND && deletion.nodeId !== deletion.serverId) {
               await rpc.call('spawn.stop', { node: deletion.nodeId }).catch(() => {});
             } else if (error.code !== METHOD_NOT_FOUND) {
