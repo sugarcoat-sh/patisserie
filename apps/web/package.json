@@ -11,8 +11,8 @@
     "test": "vitest run --configLoader runner"
   },
   "dependencies": {
+    "@native-vue-router/core": "^0.1.0-experimental.0.dev.20261204155532148",
     "@patisserie/core": "*",
-    "@native-vue-router/core": "^0.1.0-experimental.0.dev.20261008050949226",
     "@remixicon/vue": "^4.9.0",
     "@scure/bip39": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
