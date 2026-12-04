@@ -75,6 +75,12 @@ export type HarnessLimits = {
   at: number
   /** The plan, when the provider says: "max", "pro", "plus"… */
   plan?: string
+  /**
+   * Who the plan belongs to, as an opaque id that's the same on every server signed in to that
+   * account, so their readings are shown as one. Absent when the provider doesn't say, and from
+   * nodes from before it
+   */
+  account?: string
   session?: LimitWindow
   weekly?: LimitWindow
   /** Why there are no windows: not signed in with a subscription, or they couldn't be read */

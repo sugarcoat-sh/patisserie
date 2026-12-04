@@ -1,7 +1,8 @@
 <!--
  Plan limits, on the Usage page: how much of each harness's subscription is used, per account.
   - A card per harness account: its 5-hour and weekly windows as meters, paced against the time left
-  - Servers holding the same sign-in share a card; one that can't read a harness's limits says why
+  - Servers signed in to the same account share a card (by the account they report; where they
+    disagree, the reading with less left); one that can't read a harness's limits says why
   - Claude's vault token can't read usage: a server can be signed in just for that (LimitsSignIn)
   - Asked for on opening, every minute while open, and on Refresh
  The servers read it with the credentials they hold (`harness.limits`); servers from before it aren't asked.

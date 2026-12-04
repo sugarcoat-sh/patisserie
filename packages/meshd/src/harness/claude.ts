@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -6,7 +7,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type {
-  CanUseTool, Options, PermissionMode, Query,
+  AccountInfo, CanUseTool, Options, PermissionMode, Query,
   SDKAssistantMessage, SDKMessage, SDKPartialAssistantMessage, SDKResultMessage, SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
@@ -100,6 +101,16 @@ export function claudeLimits(report: UsageReport): LimitsReading {
   return { ...(plan ? { plan } : {}), ...(session ? { session } : {}), ...(weekly ? { weekly } : {}) }
 }
 
+/**
+ * Who a sign-in belongs to, for telling servers on one account from others: the claude.ai account
+ * (its email) and organization, hashed, since the app only needs to compare them. Absent when Claude
+ * doesn't say, as for a token that can only run the model
+ */
+export function claudeAccount(info: AccountInfo | undefined): string | undefined {
+  if (!info?.email) return undefined
+  return createHash('sha256').update(`${info.email.toLowerCase()}\n${info.organization ?? ''}`).digest('hex').slice(0, 32)
+}
+
 /** Every way Claude might be signed in through the environment, so a reading uses only the one it's given */
 function withoutCredentials(env: Record<string, string | undefined>): Record<string, string | undefined> {
   const { CLAUDE_CODE_OAUTH_TOKEN: _token, ANTHROPIC_API_KEY: _key, ANTHROPIC_AUTH_TOKEN: _auth, CLAUDECODE: _nested, ...rest } = env
@@ -118,7 +129,13 @@ async function askUsage(sdk: ClaudeSdk, env: Record<string, string | undefined>)
       timer = setTimeout(() => reject(new Error('Claude Code took too long to report plan usage')), LIMITS_TIMEOUT_MS)
     })
     try {
-      return claudeLimits(await Promise.race([query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), timeout]))
+      // Whose account it is only groups the reading with others, so not knowing doesn't fail it
+      const [report, info] = await Promise.race([Promise.all([
+        query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+        query.accountInfo().catch(() => undefined),
+      ]), timeout])
+      const account = claudeAccount(info)
+      return { ...claudeLimits(report), ...(account ? { account } : {}) }
     } finally {
       clearTimeout(timer)
     }

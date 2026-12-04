@@ -20,6 +20,7 @@ import type { CommandExecutionRequestApprovalResponse } from './protocol/v2/Comm
 import type { FileChangeRequestApprovalParams } from './protocol/v2/FileChangeRequestApprovalParams'
 import type { FileChangeRequestApprovalResponse } from './protocol/v2/FileChangeRequestApprovalResponse'
 import type { GetAccountRateLimitsResponse } from './protocol/v2/GetAccountRateLimitsResponse'
+import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
 import type { ItemCompletedNotification } from './protocol/v2/ItemCompletedNotification'
 import type { ItemStartedNotification } from './protocol/v2/ItemStartedNotification'
 import type { ModelListParams } from './protocol/v2/ModelListParams'
@@ -59,6 +60,7 @@ type Requests = {
   'turn/interrupt': [TurnInterruptParams, unknown]
   'model/list': [ModelListParams, ModelListResponse]
   'account/rateLimits/read': [undefined, GetAccountRateLimitsResponse]
+  'account/read': [{ refreshToken: boolean }, GetAccountResponse]
 }
 
 type Notifications = {
@@ -143,7 +145,7 @@ export class CodexHarness implements HarnessAdapter {
     return startCodexLogin(await this.installer.command('codex', PACKAGE))
   }
 
-  /** The ChatGPT plan's usage, from an app-server started just to ask */
+  /** The ChatGPT plan's usage and whose account it is, from an app-server started just to ask */
   public async limits(env: Record<string, string>): Promise<LimitsReading> {
     if (!existsSync(join(codexHome(), 'auth.json'))) {
       return { unavailable: env.OPENAI_API_KEY || env.CODEX_API_KEY ? 'An API key has no plan limits' : 'Codex isn’t signed in' }
@@ -151,7 +153,12 @@ export class CodexHarness implements HarnessAdapter {
     if (!this.installer.has('codex')) return { unavailable: 'Codex isn’t installed yet' }
     const server = await AppServer.start(await this.installer.command('codex', PACKAGE), { cwd: homedir(), env: { ...process.env, ...env } })
     try {
-      return codexLimits(await server.request('account/rateLimits/read', undefined))
+      // Whose account it is only groups the reading with others, so not knowing doesn't fail it
+      const [limits, account] = await Promise.all([
+        server.request('account/rateLimits/read', undefined),
+        server.request('account/read', { refreshToken: false }).catch(() => undefined),
+      ])
+      return { ...codexLimits(limits), ...(account?.userId ? { account: account.userId } : {}) }
     } finally {
       server.close()
     }

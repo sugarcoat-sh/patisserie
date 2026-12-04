@@ -62,9 +62,37 @@ export type LimitsCard = { key: string; limits: HarnessLimits; serverIds: string
 const windowKey = (window?: LimitWindow) => (window ? `${window.usedPercent}@${window.resetsAt ?? ''}` : '')
 
 /**
- * Servers' readings as cards, one per account: servers holding the same sign-in report the same
- * windows and share a card (the latest reading). A harness that no server could read shows once,
- * with why, only while none could
+ * A window's reset moving later by more than this means it has started over since the other
+ * reading. Less is a reading's own drift: Codex counts a window that hasn't started from now
+ */
+const STARTED_OVER_MS = 10 * 60_000
+
+/**
+ * Two readings of one account's window: the newer window once it has started over, otherwise the one
+ * with less left, as it's the safer one to go by
+ */
+function mergeWindow(a?: LimitWindow, b?: LimitWindow): LimitWindow | undefined {
+  if (!a || !b) return a ?? b
+  if (a.resetsAt !== undefined && b.resetsAt !== undefined && Math.abs(b.resetsAt - a.resetsAt) > STARTED_OVER_MS) {
+    return b.resetsAt > a.resetsAt ? b : a
+  }
+  return b.usedPercent > a.usedPercent ? b : a
+}
+
+/** Another server's reading of the same account, folded into what the card shows */
+function mergeLimits(card: HarnessLimits, limits: HarnessLimits): HarnessLimits {
+  const latest = limits.at > card.at ? limits : card
+  const session = mergeWindow(card.session, limits.session)
+  const weekly = mergeWindow(card.weekly, limits.weekly)
+  const { session: _session, weekly: _weekly, ...rest } = latest
+  return { ...rest, ...(session ? { session } : {}), ...(weekly ? { weekly } : {}) }
+}
+
+/**
+ * Servers' readings as cards, one per account. Servers say whose account they read (`account`), and
+ * those on the same one share a card; where they disagree, each window shows the reading with less
+ * left. Servers from before they said are matched by reporting the same windows instead. A harness
+ * that no server could read shows once, with why, only while none could
  */
 export function limitsCards(readings: { serverId: string; limits: HarnessLimits }[]): LimitsCard[] {
   const cards = new Map<string, LimitsCard>()
@@ -72,14 +100,16 @@ export function limitsCards(readings: { serverId: string; limits: HarnessLimits 
   for (const { serverId, limits } of readings) {
     const available = Boolean(limits.session || limits.weekly)
     if (!available && read.has(limits.harness)) continue
-    const key = available
-      ? `${limits.harness}|${limits.plan ?? ''}|${windowKey(limits.session)}|${windowKey(limits.weekly)}`
-      : `${limits.harness}|unavailable`
+    const key = !available
+      ? `${limits.harness}|unavailable`
+      : limits.account
+        ? `${limits.harness}|account|${limits.account}`
+        : `${limits.harness}|${limits.plan ?? ''}|${windowKey(limits.session)}|${windowKey(limits.weekly)}`
     const card = cards.get(key)
     if (!card) cards.set(key, { key, limits, serverIds: [serverId] })
     else {
       card.serverIds.push(serverId)
-      if (limits.at > card.limits.at) card.limits = limits
+      card.limits = limits.account && available ? mergeLimits(card.limits, limits) : limits.at > card.limits.at ? limits : card.limits
     }
   }
   const order = (card: LimitsCard) => (card.limits.session || card.limits.weekly ? 0 : 1)

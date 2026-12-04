@@ -66,6 +66,28 @@ describe('limitsCards', () => {
     expect(cards.map((card) => [card.serverIds, card.limits.at])).toEqual([[['a', 'b'], 2], [['c'], 3]])
   })
 
+  test('servers signed in to one account share a card even when their readings differ, showing the one with less left', () => {
+    const weekly = { usedPercent: 40, windowMinutes: WEEK, resetsAt: 9 * DAY }
+    const cards = limitsCards([
+      { serverId: 'a', limits: { harness: 'claude', at: 1, plan: 'pro', account: 'x', session: window, weekly } },
+      // Read a moment later: the 5-hour window has moved on, the weekly one not yet
+      { serverId: 'b', limits: { harness: 'claude', at: 2, plan: 'pro', account: 'x', session: { ...window, usedPercent: 45, resetsAt: 5_000 + 60_000 }, weekly: { ...weekly, usedPercent: 38 } } },
+      { serverId: 'c', limits: { harness: 'claude', at: 3, plan: 'pro', account: 'y', session: window } },
+    ])
+    expect(cards.map((card) => [card.key, card.serverIds])).toEqual([['claude|account|x', ['a', 'b']], ['claude|account|y', ['c']]])
+    expect(cards[0]!.limits).toMatchObject({ at: 2, session: { usedPercent: 45 }, weekly: { usedPercent: 40 } })
+  })
+
+  test('a window that has started over since another reading of it shows the new one', () => {
+    const old = { usedPercent: 90, windowMinutes: 300, resetsAt: HOUR }
+    const fresh = { usedPercent: 3, windowMinutes: 300, resetsAt: 6 * HOUR }
+    const [card] = limitsCards([
+      { serverId: 'a', limits: { harness: 'codex', at: 1, account: 'x', session: old } },
+      { serverId: 'b', limits: { harness: 'codex', at: 2, account: 'x', session: fresh } },
+    ])
+    expect(card!.limits.session).toEqual(fresh)
+  })
+
   test('says why a harness has no limits only while no server could read them', () => {
     const unavailable = { serverId: 'a', limits: { harness: 'claude' as const, at: 1, unavailable: 'An API key has no plan limits' } }
     expect(limitsCards([unavailable]).map((card) => card.limits.unavailable)).toEqual(['An API key has no plan limits'])

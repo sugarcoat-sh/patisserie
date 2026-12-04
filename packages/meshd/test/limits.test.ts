@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { claudeLimits } from '../src/harness/claude'
+import { claudeAccount, claudeLimits } from '../src/harness/claude'
 import { codexLimits } from '../src/harness/codex/codex'
 import type { GetAccountRateLimitsResponse } from '../src/harness/codex/protocol/v2/GetAccountRateLimitsResponse'
 import type { HarnessAdapter, LimitsReading } from '../src/harness/harness'
@@ -28,6 +28,20 @@ describe('claudeLimits', () => {
   it('says why when the sign-in has no plan limits', () => {
     const report = { subscription_type: null, rate_limits_available: false, rate_limits: null } as unknown as ClaudeReport
     expect(claudeLimits(report)).toEqual({ unavailable: expect.any(String) })
+  })
+})
+
+describe('claudeAccount', () => {
+  it('is the same for one account however its email is written, and differs by organization', () => {
+    const account = claudeAccount({ email: 'Someone@example.test', organization: 'Personal' })
+    expect(account).toMatch(/^[0-9a-f]{32}$/)
+    expect(claudeAccount({ email: 'someone@example.test', organization: 'Personal' })).toBe(account)
+    expect(claudeAccount({ email: 'someone@example.test', organization: 'Team' })).not.toBe(account)
+  })
+
+  it('is absent when Claude doesn’t say whose sign-in it is', () => {
+    expect(claudeAccount({ tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN' })).toBeUndefined()
+    expect(claudeAccount(undefined)).toBeUndefined()
   })
 })
 
