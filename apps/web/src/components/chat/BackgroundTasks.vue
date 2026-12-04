@@ -1,5 +1,5 @@
 <!--
- One line under the conversation while nothing else is: what the agent left running in the
+ One line under the conversation, below any turn in progress: what the agent left running in the
  background (a monitor, a background command or subagent). Any of them may wake it to start a turn
  of its own, so the thread isn't quite done while they run.
 -->

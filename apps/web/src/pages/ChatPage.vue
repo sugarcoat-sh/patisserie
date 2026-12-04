@@ -128,8 +128,8 @@
               <li v-if="progress">
                 <TurnProgress :progress="progress" :harness="thread.meta?.harness" />
               </li>
-              <!-- Otherwise, what the agent left running, which may wake it -->
-              <li v-else-if="thread.meta?.background?.length">
+              <!-- What the agent left running, which may wake it: still running while it works on something else -->
+              <li v-if="thread.meta?.background?.length">
                 <BackgroundTasks :tasks="thread.meta.background" />
               </li>
             </ol>
