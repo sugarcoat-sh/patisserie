@@ -10,16 +10,19 @@
  swipe it keeps it, and the click a swipe ends with doesn't select the row.
 -->
 <template>
-  <!-- Folds shut (0fr row) once an action is on its way -->
+  <!--
+    Folds shut (0fr row) once an action is on its way. The column is sized to the row's container,
+    never its contents, so long text still truncates rather than widening the row
+  -->
   <div
     :class="cn(
-      'grid',
+      'grid grid-cols-1',
       phase === 'folding' ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]',
       phase === 'folding' && 'transition-[grid-template-rows] duration-200 ease-smooth',
     )"
   >
     <div
-      :class="cn('relative min-h-0 touch-pan-y', phase !== 'idle' && 'overflow-hidden rounded-lg')"
+      :class="cn('relative min-h-0 min-w-0 touch-pan-y', phase !== 'idle' && 'overflow-hidden rounded-lg')"
       :data-origin-gesture="end ? 'ignore' : undefined"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
