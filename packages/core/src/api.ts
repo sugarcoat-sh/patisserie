@@ -1,6 +1,7 @@
 import type { Pubkey } from './keys'
 import type { Capability, Delegation, HarnessId } from './mesh'
 import type { ApprovalPolicy, Decision, FileChange, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
+import type { TurnUsage } from './usage'
 import type { HomeFile, Secret } from './vault'
 
 /*
@@ -98,6 +99,13 @@ export type HarnessLimits = {
    */
   canSignIn?: boolean
 }
+
+/**
+ * Turns a node has recorded, oldest first, from `usage.turns`. `cursor` is where the next call picks up;
+ * one lower than the `after` asked for means the node started over (its state was reset), and
+ * everything is to be asked for again
+ */
+export type UsageTurns = { turns: TurnUsage[]; cursor: number }
 
 export type FsEntry = { name: string; kind: 'dir' | 'file'; isGitRepo?: boolean }
 
@@ -257,6 +265,12 @@ export type Api = {
    * `fresh`; `harness` narrows it to one
    */
   'harness.limits': (params: { harness?: HarnessId; fresh?: boolean }) => HarnessLimits[]
+  /**
+   * Admins only, on a node with the `usage` capability: what every turn of the threads it answers for
+   * (its own and its children's) used, kept by the node so every device sees the same, and kept after
+   * a thread is deleted. Only those recorded after `after`, a cursor from an earlier answer
+   */
+  'usage.turns': (params: { after?: number }) => UsageTurns
   /** Admins only: re-read the mesh from the relays */
   'mesh.refresh': () => void
 

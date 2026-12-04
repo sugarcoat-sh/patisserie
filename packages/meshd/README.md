@@ -42,6 +42,13 @@ auth login`, kept in `<state>/claude-limits` (its own `CLAUDE_CONFIG_DIR`, so on
 keychain item) and used for nothing else. Threads keep the vault's token. Each server signed in this
 way has its own sign-in, so any number can be.
 
+The Usage page's tokens, cost and time come from the servers too (`usage.turns`, the `usage`
+capability), so every device shows the same. A server records what each turn of the threads it answers
+for used, its own and its children's, as the turn ends, in `meshd.db` beside their events
+(`src/threads/usage-log.ts`), and keeps it when the thread is deleted. Threads from before it did are
+recorded from their history once, in the background. The app asks each server for what it has recorded
+since it last asked, and adds them up; for a server from before this, it counts the turns it has seen.
+
 Needs Node 22.13 or later (it uses `node:sqlite`; Alpine is fine); `sshd` and `socat` for the SSH bridge; `script` (util-linux, or BSD's on macOS) for signing Claude Code in from the app.
 
 `npm install` at the repository root installs it with the rest of the workspace; run the commands below in this folder.

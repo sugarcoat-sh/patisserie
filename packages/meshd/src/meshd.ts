@@ -39,6 +39,7 @@ import { Secrets } from './secrets'
 import { adoptThreadUser, agentHome, claudeDir, giveToThreadUser, giveTreeToThreadUser, letThreadUserThrough } from './thread-user'
 import type { Updater } from './updates'
 import { Threads } from './threads/threads'
+import { UsageLog } from './threads/usage-log'
 
 export type MeshdOptions = {
   /** Gives this node the `spawn` capability: one container per thread */
@@ -169,14 +170,20 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     config.bridge ? '' : spawnContext(cli, delegation?.candidates().map((node) => node.name) ?? []),
   ].filter(Boolean).join('\n\n')
 
+  const eventLog = new EventLog(join(config.stateDir, 'meshd.db'))
+  const childLog = new ChildLog(join(config.stateDir, 'meshd.db'))
+  // What every turn here used, its own threads' and its children's, kept so every device sees the same
+  const usage = new UsageLog(join(config.stateDir, 'meshd.db'))
+
   const threads = Threads.open({
-    log: new EventLog(join(config.stateDir, 'meshd.db')),
+    log: eventLog,
     checkpoints: new Checkpoints(),
     harnesses,
     credentials,
     node: me.pubkey,
     context,
     onTurnEnded: (meta, status, turnId) => delegation?.turnEnded(meta, status, turnId),
+    onRecorded: usage.recorder(eventLog),
     imageDir: join(config.stateDir, 'images'),
     secrets,
     files,
@@ -223,10 +230,16 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   }
   // What this server holds of its children's threads, so clients ask it, never the children
   const children: ChildThreads = new ChildThreads({
-    store: new ChildLog(join(config.stateDir, 'meshd.db')),
+    store: childLog,
     folderOf: async (child): Promise<string | undefined> => spawner?.folderOf(child),
     archive: (child, by, threadId, archived) => callChild(child, by, 'thread.update', { threadId, archived }),
+    onRecorded: usage.recorder(childLog),
     warn: (message) => console.warn(message),
+  })
+  // Threads from before usage was kept here: recorded from their history, once
+  void usage.backfill(function* () {
+    for (const meta of eventLog.threads()) yield { meta, events: () => eventLog.since(meta.id, 0) }
+    for (const { meta } of childLog.threads()) yield { meta, events: () => childLog.since(meta.id, 0) }
   })
 
   delegation = new Delegation({ me: me.pubkey, config, mesh, threads, spawner, rpc })
@@ -239,6 +252,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(updater ? ['update' as const] : []),
     ...(secrets ? ['secrets' as const, 'files' as const] : []),
     ...(harnesses.some((harness) => harness.limits) ? ['limits' as const] : []),
+    ...(config.bridge ? [] : ['usage' as const]),
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,
@@ -255,7 +269,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
 
   const feed = new ThreadFeed(me.pubkey, threads, children)
   const handlers = createHandlers({
-    hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits: new PlanLimits({ harnesses, env: () => credentials.env }), spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
+    hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits: new PlanLimits({ harnesses, env: () => credentials.env }), usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
     children, callChild,
   })
   const route = createChannelRouter({

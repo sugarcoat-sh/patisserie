@@ -1,13 +1,14 @@
 <!--
- Usage, pushed over the chat: what your agents used, from the turns this device has seen.
+ Usage, pushed over the chat: what your agents used, as your servers recorded it.
   - Plan limits: how much of each subscription's 5-hour and weekly windows is left, paced (see PlanLimits)
   - A period (7 days, 30 days, everything)
   - Headline numbers: cost, tokens in and out, turns, time spent working
   - Per day: one bar per day (cost, or tokens when nothing was priced), hover for the day's numbers
   - By model, by server, and the threads that used the most
- Worked out on this device from each thread's events (see Messages.usageRecords), so it needs no
- server to be reachable. Cost is what the harness reported: Claude and pi price their turns; Codex
- reports tokens only.
+ Each server keeps what the turns of its threads used, deleted threads' too, so every device shows
+ the same (see UsageStats); one from before that, or that hasn't answered yet, counts what this device
+ has seen of its threads. Asked for on opening and every minute while open. Cost is what the harness
+ reported: Claude and pi price their turns; Codex reports tokens only.
 -->
 <template>
   <PageShell title="Usage">
@@ -15,7 +16,7 @@
 
     <div class="flex flex-wrap items-center gap-3">
       <SegmentedControl v-model="period" :options="periods" label="Period" />
-      <p class="text-xs text-muted-foreground">From the turns this device has seen.</p>
+      <p class="text-xs text-muted-foreground">{{ source }}</p>
     </div>
 
     <div v-if="!records.length" class="flex flex-col items-center gap-3 px-6 py-16 text-center">
@@ -108,7 +109,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RiBarChartBoxLine } from '@remixicon/vue'
 
 import { formatDuration } from '@/lib/format'
@@ -130,7 +131,27 @@ const periods = [
 const period = ref('30')
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const all = computed(() => app.messages.usageRecords())
+const all = computed(() => app.usage.records.value)
+
+/** Where the numbers come from, naming any server only this device's count stands in for */
+const source = computed(() => {
+  const missing = app.usage.fromDevice.value.map((server) => server.name)
+  if (!missing.length) return 'As your servers recorded it.'
+  if (missing.length === app.servers.workspaces.value.length) return 'From the turns this device has seen.'
+  return `As your servers recorded it; for ${missing.join(', ')}, from the turns this device has seen.`
+})
+
+const REFRESH_MS = 60_000
+let refresher: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  void app.usage.refresh()
+  refresher = setInterval(() => void app.usage.refresh(), REFRESH_MS)
+})
+onBeforeUnmount(() => clearInterval(refresher))
+// A server that connects while the page is open is asked straight away
+watch(() => app.usage.asking.value.map((server) => server.id).join(), (ids, previous) => {
+  if (ids && ids !== previous) void app.usage.refresh()
+})
 const from = computed(() => {
   if (period.value !== 'all') return startOfDay(Date.now() - (Number(period.value) - 1) * DAY_MS)
   return startOfDay(all.value[0]?.at ?? Date.now())
@@ -187,6 +208,8 @@ const tooltipLeft = computed(() => {
 })
 
 const openThread = (threadId: string) => {
+  // A deleted thread's usage is still counted, but there's nothing to open
+  if (!app.threads.get(threadId)) return
   app.threads.select(threadId)
   app.navigation.back()
 }

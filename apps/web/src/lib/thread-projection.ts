@@ -1,7 +1,6 @@
-import type { Envelope, Item, ThreadMeta, TurnStatus, UserInput } from '@patisserie/core'
+import { turnTimings, workedMs, type Envelope, type Item, type ThreadMeta, type TurnTiming, type UserInput } from '@patisserie/core'
 
 import type { Message, MessagePart, SecretPart, ToolKind, ToolState } from '@/services/messages'
-import type { Usage } from '@patisserie/core'
 import type { ThreadStatus } from '@/services/threads'
 
 /*
@@ -15,77 +14,6 @@ import type { ThreadStatus } from '@/services/threads'
 
 /** Approvals waiting on the user, by the item (tool call) they're about */
 export type PendingApprovals = Map<string, string>
-
-/**
- * How long each turn has taken, not counting time the agent spent waiting on the user (approvals).
- * Overlapping approvals count once
- */
-export type TurnTiming = {
-  startedAt: number
-  /** Time spent waiting on the user so far, closed periods only */
-  waitedMs: number
-  /** While an approval is open: since when the agent has been waiting */
-  waitingSince?: number
-  ended?: { status: TurnStatus; at: number; error?: string; usage?: Usage }
-}
-
-export function turnTimings(events: Envelope[]): Map<string, TurnTiming> {
-  const turns = new Map<string, TurnTiming>()
-  /** Open approvals, and the turn each belongs to (resolutions don't say) */
-  const open = new Map<string, TurnTiming>()
-  for (const event of events) {
-    switch (event.type) {
-      case 'turn.started':
-        turns.set(event.turnId, { startedAt: event.ts, waitedMs: 0 })
-        break
-      case 'approval.requested': {
-        const turn = turns.get(event.turnId)
-        if (!turn) break
-        turn.waitingSince ??= event.ts
-        open.set(event.approvalId, turn)
-        break
-      }
-      case 'approval.resolved': {
-        const turn = open.get(event.approvalId)
-        open.delete(event.approvalId)
-        if (turn) settle(turn, event.ts, [...open.values()].includes(turn))
-        break
-      }
-      // The agent waits for a secret as it waits for an approval
-      case 'secret.requested': {
-        const turn = event.turnId ? turns.get(event.turnId) : undefined
-        if (!turn || turn.ended) break
-        turn.waitingSince ??= event.ts
-        open.set(event.requestId, turn)
-        break
-      }
-      case 'secret.resolved': {
-        const turn = open.get(event.requestId)
-        open.delete(event.requestId)
-        if (turn) settle(turn, event.ts, [...open.values()].includes(turn))
-        break
-      }
-      case 'turn.completed': {
-        const turn = turns.get(event.turnId)
-        if (!turn) break
-        settle(turn, event.ts, false)
-        turn.ended = { status: event.status, at: event.ts, error: event.error, usage: event.usage }
-        break
-      }
-    }
-  }
-  return turns
-}
-
-/** A waiting period ends at `at`, unless another approval of the same turn is still open */
-function settle(turn: TurnTiming, at: number, stillWaiting: boolean): void {
-  if (turn.waitingSince === undefined || stillWaiting) return
-  turn.waitedMs += Math.max(0, at - turn.waitingSince)
-  turn.waitingSince = undefined
-}
-
-/** The time a finished turn spent working */
-const workedMs = ({ startedAt, waitedMs, ended }: TurnTiming) => Math.max(0, (ended?.at ?? startedAt) - startedAt - waitedMs)
 
 /** What goes in the conversation, in order: the agent's items, and its requests for secrets */
 type Entry =

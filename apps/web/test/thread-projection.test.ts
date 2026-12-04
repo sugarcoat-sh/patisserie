@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
-import type { Envelope, Item } from '@patisserie/core'
+import { turnTimings, type Envelope, type Item } from '@patisserie/core'
 
-import { projectMessages, turnTimings } from '@/lib/thread-projection'
+import { projectMessages } from '@/lib/thread-projection'
 
 let seq = 0
 const at = (ts: number, event: object) => ({ seq: ++seq, threadId: 't', ts, ...event }) as Envelope

@@ -1,8 +1,8 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { ref, watch, type Ref } from "vue";
-import { eventsChannel, RpcError, type Channel, type Envelope, type FileChange, type Item, type NewThread, type StreamMessage, type TurnStatus, type Usage, type UserInput } from "@patisserie/core";
+import { eventsChannel, RpcError, turnTimings, turnUsage, type Channel, type Envelope, type FileChange, type Item, type NewThread, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput } from "@patisserie/core";
 
-import { projectMessages, turnTimings, type PendingApprovals } from "@/lib/thread-projection";
+import { projectMessages, type PendingApprovals } from "@/lib/thread-projection";
 import type { ComposerOptions } from "./composer";
 import { withTimeout, type Connections } from "./connections";
 import type { Servers } from "./servers";
@@ -110,22 +110,8 @@ export type Unsent = {
   reason: 'stale' | 'turn_ended' | 'failed';
 }
 
-/** One finished turn and what it used (see `usageRecords`) */
-export type UsageRecord = {
-  threadId: string;
-  title: string;
-  serverId: string;
-  harness?: string;
-  model?: string;
-  /** Epoch ms it ended */
-  at: number;
-  /** Time spent working (not waiting on the user) */
-  durationMs: number;
-  status: TurnStatus;
-  usage?: Usage;
-  /** Tool calls and commands it ran */
-  tools: number;
-}
+/** One finished turn and what it used, and the server it was on (see `usageRecords`, and the Usage service) */
+export type UsageRecord = TurnUsage & { serverId: string };
 
 /** A message on its way: shown straight away, until the node echoes it back as part of the thread */
 /** `first`: the message that starts the thread. Kept on this device until the thread shows it, so a reload while its environment is set up still shows what was asked */
@@ -579,8 +565,8 @@ export class Messages {
   }
 
   /**
-   * Every finished turn this device has seen, with what it used: for the Usage page. Worked out from
-   * the events each thread's stream left here, so it needs no node to be reachable (or woken)
+   * Every finished turn this device has seen, with what it used. Worked out from the events each
+   * thread's stream left here: for the Usage page, for a server that can't say itself (`usage.turns`)
    */
   public usageRecords(): UsageRecord[] {
     void this.revision.value;
@@ -588,29 +574,8 @@ export class Messages {
     for (const [threadId, stream] of this.streams) {
       const thread = this.threads.get(threadId);
       if (!thread) continue;
-      const timings = turnTimings(stream.events);
-      const tools = new Map<string, number>();
-      for (const event of stream.events) {
-        if (event.type === 'item.started' && event.item.kind !== 'user_message' && event.item.kind !== 'assistant_message' && event.item.kind !== 'reasoning' && event.item.kind !== 'notice') {
-          tools.set(event.turnId, (tools.get(event.turnId) ?? 0) + 1);
-        }
-      }
-      for (const event of stream.events) {
-        if (event.type !== 'turn.completed') continue;
-        const timing = timings.get(event.turnId);
-        records.push({
-          threadId,
-          title: thread.name,
-          serverId: thread.serverId,
-          harness: thread.meta?.harness,
-          model: thread.meta?.model,
-          at: event.ts,
-          durationMs: timing ? Math.max(0, event.ts - timing.startedAt - timing.waitedMs) : 0,
-          status: event.status,
-          usage: event.usage,
-          tools: tools.get(event.turnId) ?? 0,
-        });
-      }
+      const turns = turnUsage(stream.events, { title: thread.name, harness: thread.meta?.harness, model: thread.meta?.model });
+      for (const turn of turns) records.push({ ...turn, serverId: thread.serverId });
     }
     return records.sort((a, b) => a.at - b.at);
   }

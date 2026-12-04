@@ -5,7 +5,7 @@ import type { UsageRecord } from '@/services/messages'
 
 const day = startOfDay(Date.UTC(2026, 10, 10, 12))
 const record = (at: number, model: string, usage: UsageRecord['usage'], extra: Partial<UsageRecord> = {}): UsageRecord => ({
-  threadId: 't', title: 'T', serverId: 's', model, at, durationMs: 1_000, status: 'completed', usage, tools: 2, ...extra,
+  threadId: 't', turnId: 'u', title: 'T', serverId: 's', model, at, durationMs: 1_000, status: 'completed', usage, tools: 2, ...extra,
 })
 
 const records = [

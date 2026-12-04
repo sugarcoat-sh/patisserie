@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import {
   RpcError, SECRET_NAME, summarize,
-  type BackgroundTask, type Channel, type ChildMessage, type Decision, type DeletedThread, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
+  type BackgroundTask, type Channel, type ChildMessage, type Decision, type DeletedThread, type Envelope, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
   type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
@@ -25,6 +25,8 @@ export type ThreadsDeps = {
   context: () => string
   /** A turn ended (after it's recorded): for a thread another thread started, to report back */
   onTurnEnded?: (meta: ThreadMeta, status: TurnStatus, turnId: string) => void
+  /** Every durable event, once it's recorded, with the thread's summary after it */
+  onRecorded?: (meta: ThreadMeta, event: Envelope) => void
   /** Where images a harness passed inline are saved, one folder per thread, so the log holds their path */
   imageDir?: string
   /** The secrets each thread's agent gets, and asks for */
@@ -497,6 +499,7 @@ export class Threads {
     if (event.type === 'item.completed') thread.inProgress.delete(event.item.id)
     this.broadcast(thread, envelope)
     for (const follower of this.followers) follower({ type: 'event', event: envelope })
+    this.deps.onRecorded?.(thread.meta, envelope)
   }
 
   private live(thread: Thread, event: LiveEvent): void {

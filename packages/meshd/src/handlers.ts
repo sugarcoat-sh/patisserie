@@ -14,6 +14,7 @@ import type { Links } from './links'
 import type { Logins } from './logins'
 import type { Spawner } from './spawn'
 import type { Threads } from './threads/threads'
+import type { UsageLog } from './threads/usage-log'
 import type { Updater } from './updates'
 import { giveToThreadUser } from './thread-user'
 
@@ -30,6 +31,8 @@ export type HandlersDeps = {
   logins: Logins
   /** The subscription usage of the harnesses here (`harness.limits`) */
   limits?: PlanLimits
+  /** What the turns of the threads here (and children's) used (`usage.turns`) */
+  usage?: UsageLog
   spawner?: Spawner
   delegation: Delegation
   /** The node that spawned this one, if any: it may push credentials too */
@@ -62,7 +65,7 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, spawner, delegation, parent, updater, children, callChild }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, children, callChild }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
@@ -166,6 +169,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       'harness.login.finish': ({ loginId, code }) => logins.finish(loginId, code),
       'harness.login.cancel': ({ loginId }) => logins.cancel(loginId),
       'harness.limits': (params) => limits?.read(params ?? {}) ?? [],
+      'usage.turns': ({ after } = {}) => usage?.read(after) ?? { turns: [], cursor: 0 },
       'mesh.refresh': () => mesh.refresh(),
 
       'update.status': () => updating().status(),

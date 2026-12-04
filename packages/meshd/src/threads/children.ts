@@ -117,6 +117,13 @@ export class ChildLog {
       .map(({ body }) => JSON.parse(body) as Envelope)
   }
 
+  /** A turn's events, from its start; none when its start isn't kept */
+  public turn(threadId: string, turnId: string): Envelope[] {
+    return this.rows<{ body: string }>(`SELECT body FROM child_events WHERE thread_id = ? AND seq >= (
+      SELECT MAX(seq) FROM child_events WHERE thread_id = ? AND json_extract(body, '$.type') = 'turn.started' AND json_extract(body, '$.turnId') = ?
+    ) ORDER BY seq`, threadId, threadId, turnId).map(({ body }) => JSON.parse(body) as Envelope)
+  }
+
   /** Forget a thread's history, keeping a record that it was deleted */
   public deleteThread({ id, node, deletedAt }: Deleted): void {
     this.query('DELETE FROM child_events WHERE thread_id = ?').run(id)
@@ -154,6 +161,8 @@ export type ChildThreadsDeps = {
    * Only while the child is connected: one that's asleep hears when it's next up
    */
   archive?: (child: Pubkey, by: Pubkey, threadId: string, archived: boolean) => Promise<ThreadMeta>
+  /** A child's event, once it's kept here (and the thread's summary taken from it) */
+  onRecorded?: (meta: ThreadMeta, event: Envelope) => void
   warn?: (message: string) => void
 }
 
@@ -406,6 +415,7 @@ export class ChildThreads {
     // The summary follows the events, between the child's own reports of it (which also carry what it's doing now)
     if (event.seq > held.meta.headSeq) this.take(child, summarize(held.meta, event))
     this.broadcast(held, event)
+    this.deps.onRecorded?.(this.threads.get(event.threadId)?.meta ?? held.meta, event)
   }
 
   /** Tell a connected child about an archive it doesn't have yet */

@@ -50,6 +50,13 @@ export class EventLog {
       .map(({ body }) => JSON.parse(body))
   }
 
+  /** A turn's events, from its start; none when its start isn't kept */
+  public turn(threadId: string, turnId: string): Envelope[] {
+    return this.rows<{ body: string }>(`SELECT body FROM events WHERE thread_id = ? AND seq >= (
+      SELECT MAX(seq) FROM events WHERE thread_id = ? AND type = 'turn.started' AND json_extract(body, '$.turnId') = ?
+    ) ORDER BY seq`, threadId, threadId, turnId).map(({ body }) => JSON.parse(body))
+  }
+
   /** The turn that started but never completed, if meshd stopped in the middle of one */
   public unfinishedTurn(threadId: string): string | undefined {
     const [last] = this.rows<{ body: string }>(
