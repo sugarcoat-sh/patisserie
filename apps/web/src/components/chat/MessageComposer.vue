@@ -11,15 +11,28 @@
 <template>
   <div
     :class="cn(
-      '@container rounded-2xl border bg-card shadow-sm transition-[border-color,box-shadow]',
+      '@container relative rounded-2xl border bg-card shadow-sm transition-[border-color,box-shadow]',
       'focus-within:border-ring/50 focus-within:ring-4 focus-within:ring-ring/10',
-      dragOver && 'border-ring ring-4 ring-ring/20',
+      dragOver && 'border-ring ring-4 ring-ring/25',
     )"
     @dragenter.prevent="onDragEnter"
-    @dragover.prevent
+    @dragover.prevent="onDragOver"
     @dragleave="onDragLeave"
     @drop.prevent="onDrop"
   >
+    <!-- Files dragged over the window: show that the composer takes them, and over it, that letting go attaches them -->
+    <div
+      v-if="draggingFiles"
+      aria-hidden="true"
+      :class="cn(
+        'pointer-events-none absolute -inset-px z-10 flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed text-sm font-medium backdrop-blur-sm transition-colors',
+        dragOver ? 'border-ring bg-card/90 text-ring' : 'border-ring/50 bg-card/80 text-muted-foreground',
+      )"
+    >
+      <RiAttachment2 size="18" :class="cn('transition-transform', dragOver && '-translate-y-0.5 scale-110')" />
+      {{ dragOver ? 'Drop to attach' : 'Drop files here to attach' }}
+    </div>
+
     <!-- Attachments -->
     <ul v-if="state.attachments.length" class="flex flex-wrap gap-2 px-3 pt-3">
       <li
@@ -246,13 +259,50 @@ const onPaste = (event: ClipboardEvent) => {
   if (files?.length) app.composer.addFiles(props.thread.id, files)
 }
 
-// Drag-and-drop: dragenter/leave fire for every child, so count them
+// Drag-and-drop. While files are dragged anywhere over the window, the composer shows it takes them,
+// so there's somewhere to aim; over the composer itself, it shows that letting go attaches them.
+// dragenter/leave fire for every element crossed, so each counts them to know when the drag has left
+const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false
+
+const draggingFiles = ref(false)
+let windowDepth = 0
+const onWindowDragEnter = (event: DragEvent) => {
+  if (!hasFiles(event)) return
+  windowDepth += 1
+  draggingFiles.value = true
+}
+const onWindowDragLeave = () => {
+  windowDepth = Math.max(0, windowDepth - 1)
+  if (windowDepth === 0) draggingFiles.value = false
+}
+// Dropped anywhere (here or elsewhere on the page), or the drag ended: it's over
+const onWindowDragDone = () => {
+  windowDepth = 0
+  draggingFiles.value = false
+}
+onMounted(() => {
+  window.addEventListener('dragenter', onWindowDragEnter)
+  window.addEventListener('dragleave', onWindowDragLeave)
+  window.addEventListener('drop', onWindowDragDone)
+  window.addEventListener('dragend', onWindowDragDone)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('dragenter', onWindowDragEnter)
+  window.removeEventListener('dragleave', onWindowDragLeave)
+  window.removeEventListener('drop', onWindowDragDone)
+  window.removeEventListener('dragend', onWindowDragDone)
+})
+
 const dragOver = ref(false)
 let dragDepth = 0
 const onDragEnter = (event: DragEvent) => {
-  if (!event.dataTransfer?.types.includes('Files')) return
+  if (!hasFiles(event)) return
   dragDepth += 1
   dragOver.value = true
+}
+// Say it's a copy, so the cursor shows the + of something being added rather than moved
+const onDragOver = (event: DragEvent) => {
+  if (hasFiles(event) && event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
 const onDragLeave = () => {
   dragDepth = Math.max(0, dragDepth - 1)
@@ -261,6 +311,7 @@ const onDragLeave = () => {
 const onDrop = (event: DragEvent) => {
   dragDepth = 0
   dragOver.value = false
+  onWindowDragDone()
   if (event.dataTransfer?.files.length) app.composer.addFiles(props.thread.id, event.dataTransfer.files)
 }
 
