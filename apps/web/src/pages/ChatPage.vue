@@ -128,10 +128,6 @@
               <li v-if="progress">
                 <TurnProgress :progress="progress" :harness="thread.meta?.harness" />
               </li>
-              <!-- What the agent left running, which may wake it: still running while it works on something else -->
-              <li v-if="thread.meta?.background?.length">
-                <BackgroundTasks :tasks="thread.meta.background" />
-              </li>
             </ol>
           </div>
         </div>
@@ -196,7 +192,6 @@ import MessageComposer from '@/components/chat/MessageComposer.vue'
 import TextMessagePart from '@/components/chat/message-parts/TextMessagePart.vue'
 import MediaMessagePart from '@/components/chat/message-parts/MediaMessagePart.vue'
 import AssistantMessage from '@/components/chat/AssistantMessage.vue'
-import BackgroundTasks from '@/components/chat/BackgroundTasks.vue'
 import SubagentDock from '@/components/chat/SubagentDock.vue'
 import TurnProgress from '@/components/chat/TurnProgress.vue'
 import ThreadDrawerView from '@/pages/ThreadDrawerView.vue'
