@@ -76,8 +76,8 @@
               </button>
             </div>
 
-            <!-- Messages -->
-            <ol v-else class="mx-auto flex max-w-3xl flex-col gap-8 px-4 pt-[calc(4.5rem+env(safe-area-inset-top))] pb-8 md:px-8 md:pt-10">
+            <!-- Messages: full width up to the column (a flex item with auto margins would size to its content, and a wide table would push it off screen) -->
+            <ol v-else class="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 pt-[calc(4.5rem+env(safe-area-inset-top))] pb-8 md:px-8 md:pt-10">
               <!-- Started by another thread's agent: the way back to it -->
               <li v-if="parent" class="-mb-4">
                 <button
