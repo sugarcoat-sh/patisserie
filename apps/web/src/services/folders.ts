@@ -107,9 +107,12 @@ export class Folders {
     return path;
   }
 
-  /** The server can start a thread with no folder of the user's: a server from before that can't */
+  /**
+   * The server can start a thread with no folder of the user's: a server from before that can't. As
+   * it says itself once connected (`peer.info`), since its record in the mesh is as it was when adopted
+   */
   public canGoWithoutFolder(serverId: string): boolean {
-    return this.servers.get(serverId)?.capabilities.includes('scratch') ?? false;
+    return this.servers.get(serverId)?.info?.capabilities.includes('scratch') ?? false;
   }
 
   /** Folders threads on this server worked in, most recent first */

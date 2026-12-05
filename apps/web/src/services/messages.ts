@@ -419,12 +419,16 @@ export class Messages {
   private async create(thread: Thread, input: UserInput[], { model, harness, effort, approval }: ComposerOptions): Promise<void> {
     const server = this.servers.get(thread.serverId);
     if (!server) throw new Error('Pick a server to run this thread on.');
-    if (thread.scratch && !server.capabilities.includes('scratch')) throw new Error(`${server.name} runs a version from before threads without a folder: update it, or pick a folder.`);
     if (!thread.scratch && !thread.folder) throw new Error('Pick a folder to work in.');
 
     const where = thread.scratch ? { cwd: '', scratch: true } : { cwd: thread.folder };
     const request: NewThread = { threadId: thread.id, ...where, harness, model, effort, approval, input };
     const rpc = await this.reach(server.id);
+    // What the server runs now, as it says itself: its record in the mesh is as it was when adopted
+    if (thread.scratch) {
+      const info = this.servers.get(server.id)?.info ?? await rpc.call('peer.info');
+      if (!info.capabilities.includes('scratch')) throw new Error(`${server.name} runs a version from before threads without a folder: update it, or pick a folder.`);
+    }
     if (server.capabilities.includes('spawn')) {
       const child = await rpc.call('spawn.thread', request);
       this.threads.created(thread.id, child.node, draftMeta(thread, request, child.node));
