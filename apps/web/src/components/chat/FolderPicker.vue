@@ -4,8 +4,9 @@
   - A path input that completes like a shell: what's after the last "/" filters the folders listed
   - ↑/↓ to move, Enter or Tab to go into the highlighted folder, Enter on a finished path to start there,
   - Recent folders on that server as one-tap shortcuts
-  - "No folder": the thread works in an empty folder of its own (nothing of the user's mounted), to answer
-    questions or work through linked nodes. Only for servers that can (the `scratch` capability)
+  - "No folder", first in the list and set apart from the folders: the thread works in an empty folder of
+    its own (nothing of the user's mounted), to answer questions or work through linked nodes. Only for
+    servers that can (the `scratch` capability)
  Folders come from the server itself (fs.list), so paths are the server's own.
 -->
 <template>
@@ -41,18 +42,7 @@
             />
           </div>
 
-          <div v-if="recent.length || canGoWithoutFolder" class="flex flex-wrap gap-1.5">
-            <!-- No folder: an empty one of its own, for questions, or for work done on linked machines -->
-            <button
-              v-if="canGoWithoutFolder"
-              type="button"
-              title="Start with no folder of yours: the agent gets an empty one of its own, to answer questions or work on the machines it's linked to"
-              class="flex max-w-full items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              @click="startWithoutFolder"
-            >
-              <RiFolderForbidLine size="12" class="shrink-0" />
-              <span class="truncate">No folder</span>
-            </button>
+          <div v-if="recent.length" class="flex flex-wrap gap-1.5">
             <button
               v-for="folder in recent"
               :key="folder"
@@ -69,6 +59,28 @@
 
         <!-- Folders in the current one -->
         <ul ref="listEl" class="min-h-24 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="Folders">
+          <!-- No folder: an empty one of its own, for questions or work done on linked machines. Not a folder, so set apart -->
+          <template v-if="canGoWithoutFolder">
+            <li
+              role="option"
+              :aria-selected="false"
+              title="The agent gets an empty folder of its own, with nothing of yours in it"
+              class="group flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm hover:bg-brand-soft/60"
+              @click="startWithoutFolder"
+            >
+              <span class="grid size-8 shrink-0 place-items-center rounded-md bg-brand-soft text-brand">
+                <RiFolderForbidLine size="16" />
+              </span>
+              <span class="flex min-w-0 flex-1 flex-col">
+                <span class="font-medium">No folder</span>
+                <span class="truncate text-xs text-muted-foreground">For questions, or work on the machines it’s linked to</span>
+              </span>
+              <span class="rounded-md px-2 py-0.5 text-xs text-muted-foreground opacity-0 ring-1 ring-border transition-opacity group-hover:opacity-100">
+                Start
+              </span>
+            </li>
+            <li role="separator" aria-hidden="true" class="mx-2 my-1.5 h-px bg-border" />
+          </template>
           <!-- New folder: named here, made in the folder being listed -->
           <li v-if="creating && listing" class="flex h-10 items-center gap-2.5 rounded-lg bg-accent/60 px-3">
             <RiFolderAddLine size="16" class="shrink-0 text-muted-foreground" />
