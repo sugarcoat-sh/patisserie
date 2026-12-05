@@ -185,6 +185,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     onTurnEnded: (meta, status, turnId) => delegation?.turnEnded(meta, status, turnId),
     onRecorded: usage.recorder(eventLog),
     imageDir: join(config.stateDir, 'images'),
+    scratchDir: join(config.stateDir, 'scratch'),
     secrets,
     files,
   })
@@ -252,7 +253,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(updater ? ['update' as const] : []),
     ...(secrets ? ['secrets' as const, 'files' as const] : []),
     ...(harnesses.some((harness) => harness.limits) ? ['limits' as const] : []),
-    ...(config.bridge ? [] : ['usage' as const]),
+    ...(config.bridge ? [] : ['usage' as const, 'scratch' as const]),
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,

@@ -45,6 +45,9 @@ type GroupInfo = Pick<ThreadGroup, 'label' | 'detail' | 'title'> & { key: string
 /** Last segment of a working directory: ~/code/patisserie -> patisserie */
 export const folderName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
 
+/** What a thread's folder is called: its name, or for a thread with none of the user's, that */
+export const threadFolderName = (thread: Pick<Thread, 'folder' | 'scratch'>) => (thread.scratch ? 'No folder' : folderName(thread.folder))
+
 const DAY = 24 * 60 * 60 * 1000
 
 const startOfDay = (timestamp: number) => {
@@ -79,14 +82,17 @@ const dimensions: Record<
   },
 
   // The same path on two servers is two folders, unless we're already inside a server group
+  // Threads with no folder of the user's are grouped together, each server's apart
   folder: (thread, { servers }, outer) => {
-    if (outer.has('server')) return { key: thread.folder, label: folderName(thread.folder), title: thread.folder }
+    const key = thread.scratch ? '\0scratch' : thread.folder
+    const title = thread.scratch ? 'Threads with no folder' : thread.folder
+    if (outer.has('server')) return { key, label: threadFolderName(thread), title }
     const serverName = servers.get(thread.serverId)?.name ?? 'Unknown server'
     return {
-      key: `${thread.serverId}:${thread.folder}`,
-      label: folderName(thread.folder),
+      key: `${thread.serverId}:${key}`,
+      label: threadFolderName(thread),
       detail: serverName,
-      title: `${thread.folder} on ${serverName}`,
+      title: `${title} on ${serverName}`,
     }
   },
 

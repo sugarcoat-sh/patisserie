@@ -69,12 +69,15 @@ export const homeFilePath = (path: string): string | undefined => {
   return fine ? segments.join('/') : undefined
 }
 
-/** Of things limited to folders (secrets, home files), those a thread working in `folder` gets */
-export const forFolder = <T extends { folders?: string[] }>(items: T[], folder: string): T[] =>
-  items.filter((item) => matchesScope(folder, item.folders?.length ? item.folders.flatMap(withSubfolders) : undefined))
+/**
+ * Of things limited to folders (secrets, home files), those a thread working in `folder` gets. A
+ * thread with no folder of the user's (`scratch`, folder undefined) gets only those for every thread
+ */
+export const forFolder = <T extends { folders?: string[] }>(items: T[], folder: string | undefined): T[] =>
+  items.filter((item) => (folder === undefined ? !item.folders?.length : matchesScope(folder, item.folders?.length ? item.folders.flatMap(withSubfolders) : undefined)))
 
 /** The secrets a thread working in `folder` gets */
-export const secretsFor = (secrets: Secret[], folder: string): Secret[] => forFolder(secrets, folder)
+export const secretsFor = (secrets: Secret[], folder: string | undefined): Secret[] => forFolder(secrets, folder)
 
 /** A folder pattern covers the folder and everything in it: `/code/app` matches `/code/app/web` too */
 const withSubfolders = (pattern: string): string[] => {

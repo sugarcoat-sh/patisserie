@@ -34,6 +34,8 @@ const LABEL_THREAD = 'patisserie.thread'
 const LABEL_OWNER = 'patisserie.owner'
 /** The host folder it works in */
 const LABEL_FOLDER = 'patisserie.folder'
+/** It has no host folder (a scratch thread): its /workspace is its own */
+const LABEL_SCRATCH = 'patisserie.scratch'
 
 const STATES: Record<string, SpawnedChild['state']> = { created: 'starting', restarting: 'starting', running: 'running' }
 
@@ -67,24 +69,30 @@ export class DockerRuntime implements ContainerRuntime {
 
   public async run({ node, threadId, folder, image = this.deps.image, env }: ChildSpec): Promise<void> {
     // Bind mounts name host paths. When the orchestrator runs in a container, mount host folders at the same path in it
-    if (!isAbsolute(folder)) throw new Error(`Thread folders must be absolute paths, not ${folder}`)
+    if (folder !== undefined && !isAbsolute(folder)) throw new Error(`Thread folders must be absolute paths, not ${folder}`)
     // In a container, the folder and shared volumes as the host names them, and the orchestrator's network
     this.self ??= inspectSelf(this.deps.docker)
     const self = await this.self
-    const source = self ? hostPath(self.mounts, folder) : folder
+    const source = folder === undefined ? undefined : self ? hostPath(self.mounts, folder) : folder
     // Docker would make an empty folder on the host, and the thread would see nothing
-    if (!source) throw new Error(`${folder} isn’t mounted into this server’s container, so a thread can’t have it: mount the host folder, at the same path is simplest`)
+    if (folder !== undefined && !source) throw new Error(`${folder} isn’t mounted into this server’s container, so a thread can’t have it: mount the host folder, at the same path is simplest`)
     const volumes = (this.deps.volumes ?? []).map((volume) => (self ? childVolume(self.mounts, volume) : volume))
     await this.images.ensure(image)
 
     const container = await this.deps.docker.createContainer({
       name: `patisserie-thread-${threadId.slice(0, 8)}-${node.slice(0, 6)}`,
       Image: image,
-      Env: Object.entries({ ...env, ...await this.runAs(folder) }).map(([name, value]) => `${name}=${value}`),
-      Labels: { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, [LABEL_FOLDER]: folder, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) },
+      // With no host folder, nothing it writes reaches the host, so it stays root in its container
+      Env: Object.entries({ ...env, ...(folder === undefined ? {} : await this.runAs(folder)) }).map(([name, value]) => `${name}=${value}`),
+      Labels: {
+        [LABEL_NODE]: node, [LABEL_THREAD]: threadId,
+        ...(folder === undefined ? { [LABEL_SCRATCH]: '1' } : { [LABEL_FOLDER]: folder }),
+        ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}),
+      },
       HostConfig: {
-        // The folder and nothing else from the host: no ~/.ssh, no host secrets
-        Binds: [`${source}:/workspace`, ...volumes],
+        // The folder and nothing else from the host: no ~/.ssh, no host secrets. With no folder, its
+        // /workspace is the container's own, kept while it's suspended and gone with it
+        Binds: [...(source ? [`${source}:/workspace`] : []), ...volumes],
         Tmpfs: { '/run/meshd': 'mode=0700' },
         NetworkMode: this.deps.network ?? self?.network,
         RestartPolicy: { Name: 'unless-stopped' },
@@ -129,6 +137,7 @@ export class DockerRuntime implements ContainerRuntime {
       threadId: container.Labels[LABEL_THREAD]!,
       state: STATES[container.State] ?? 'exited',
       folder: container.Labels[LABEL_FOLDER],
+      ...(container.Labels[LABEL_SCRATCH] ? { scratch: true } : {}),
     }))
   }
 

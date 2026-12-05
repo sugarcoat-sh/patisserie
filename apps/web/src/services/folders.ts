@@ -56,8 +56,11 @@ export class Folders {
     this.picker.value = null;
   }
 
-  /** Start the thread there (or move the draft there) and close the picker */
-  public choose(serverId: string, folder: string): void {
+  /**
+   * Start the thread there (or move the draft there) and close the picker. `null`: no folder of the
+   * user's, an empty one of the thread's own (see `canGoWithoutFolder`)
+   */
+  public choose(serverId: string, folder: string | null): void {
     const threadId = this.picker.value?.threadId ?? null;
     const draft = threadId ? this.threads.get(threadId) : undefined;
     if (draft) {
@@ -65,7 +68,7 @@ export class Folders {
       this.threads.setFolder(draft.id, folder);
       this.threads.select(draft.id);
     } else {
-      this.threads.newDraft({ serverId, folder });
+      this.threads.newDraft(folder === null ? { serverId, scratch: true } : { serverId, folder });
       this.settings.lastThreadServer.value = serverId;
     }
     this.closePicker();
@@ -102,6 +105,11 @@ export class Folders {
     // The folder it went in has changed
     for (const key of this.listings.keys()) if (key.startsWith(`${serverId}:`)) this.listings.delete(key);
     return path;
+  }
+
+  /** The server can start a thread with no folder of the user's: a server from before that can't */
+  public canGoWithoutFolder(serverId: string): boolean {
+    return this.servers.get(serverId)?.capabilities.includes('scratch') ?? false;
   }
 
   /** Folders threads on this server worked in, most recent first */

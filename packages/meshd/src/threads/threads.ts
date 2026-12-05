@@ -8,6 +8,7 @@ import {
 } from '@patisserie/core'
 
 import type { Credentials } from '../credentials'
+import { giveToThreadUser } from '../thread-user'
 import type { HarnessAdapter, HarnessEvent, HarnessSession } from '../harness/harness'
 import type { HomeFiles } from '../home-files'
 import type { Secrets } from '../secrets'
@@ -29,6 +30,11 @@ export type ThreadsDeps = {
   onRecorded?: (meta: ThreadMeta, event: Envelope) => void
   /** Where images a harness passed inline are saved, one folder per thread, so the log holds their path */
   imageDir?: string
+  /**
+   * Where a thread with no folder of the user's (`scratch`) works when it isn't told where: a folder
+   * of its own in here, removed with the thread
+   */
+  scratchDir?: string
   /** The secrets each thread's agent gets, and asks for */
   secrets?: Secrets
   /** The vault's home files, written before each harness starts: only in a container of its own */
@@ -39,6 +45,16 @@ export type ThreadsDeps = {
 export const SECRET_WAIT_MS = 100_000
 
 type Turn = { turnId: string; input: UserInput[]; by: Pubkey }
+
+/** What the agent of a thread with no folder of the user's is told about where it is */
+const SCRATCH_CONTEXT = [
+  'This thread has no project folder: your working directory is an empty folder of your own, kept with the thread and not shared with anyone.',
+  'Answer from what you know, or do the work where it lives, on the machines you can reach (over ssh, or by starting threads there).',
+  'Clone or download what you need into your folder when it helps.',
+].join(' ')
+
+/** The folder a thread's vault secrets are picked by: none for a scratch folder, which is no folder of the user's */
+const folderOf = (meta: ThreadMeta): string | undefined => (meta.scratch ? undefined : meta.cwd)
 
 /** A thread as meshd holds it in memory */
 type Thread = {
@@ -104,13 +120,16 @@ export class Threads {
     if (existing) return existing.meta
     if (this.deletedThreads.has(request.threadId)) throw RpcError.invalid('That thread was deleted')
     this.adapter(request.harness)
+    const cwd = request.scratch && !request.cwd ? this.scratchFolder(request.threadId) : request.cwd
+    if (!cwd) throw RpcError.invalid('Pick a folder for the thread to work in')
 
     const now = Date.now()
     const thread = this.hold({
       id: request.threadId,
       title: titleFrom(request.input),
       titleSource: 'prompt',
-      cwd: request.cwd,
+      cwd,
+      ...(request.scratch ? { scratch: true } : {}),
       harness: request.harness,
       model: request.model,
       effort: request.effort,
@@ -157,6 +176,9 @@ export class Threads {
     this.deps.log.deleteThread(threadId, deleted.deletedAt)
     this.deletedThreads.set(threadId, deleted)
     if (this.deps.imageDir) rmSync(join(this.deps.imageDir, threadId), { recursive: true, force: true })
+    // Its scratch folder is the thread's alone, so it goes with it (one it was given, a container's
+    // /workspace, stays). Only ever one made by scratchFolder, whose id was checked
+    if (thread.meta.scratch && this.deps.scratchDir && thread.meta.cwd === join(this.deps.scratchDir, threadId)) rmSync(thread.meta.cwd, { recursive: true, force: true })
     this.deps.secrets?.forget(threadId)
     for (const watcher of this.deletionWatchers) watcher(deleted)
   }
@@ -249,7 +271,7 @@ export class Threads {
     if (!secrets) throw new Error('This node doesn’t take secrets')
     if (!SECRET_NAME.test(name)) throw new Error(`${JSON.stringify(name)} can’t be a secret’s name: use letters, digits, _, . and -`)
     const thread = this.get(threadId)
-    const path = secrets.pathOf(threadId, thread.meta.cwd, name)
+    const path = secrets.pathOf(threadId, folderOf(thread.meta), name)
     if (path) return path
     if (!this.openRequests(threadId).some((request) => request.name === name)) {
       this.append(thread, { type: 'secret.requested', requestId: crypto.randomUUID(), name, reason, ...(thread.turn ? { turnId: thread.turn.id } : {}) })
@@ -402,8 +424,13 @@ export class Threads {
     const { id, harness, cwd, model, effort, approval } = thread.meta
     thread.sessionEnv = this.deps.credentials.env
     thread.sessionGeneration = this.deps.credentials.generation
+    // A scratch folder exists from the first time it's needed, and again if something removed it
+    if (thread.meta.scratch) {
+      mkdirSync(cwd, { recursive: true })
+      giveToThreadUser(cwd)
+    }
     // Its secrets, as files: named in its environment, never in it
-    const secrets = this.deps.secrets?.prepare(id, cwd)
+    const secrets = this.deps.secrets?.prepare(id, folderOf(thread.meta))
     // Its config, whatever the harness: the vault's files, in this container's home folder
     this.deps.files?.write()
     thread.session = this.adapter(harness).start({
@@ -411,7 +438,7 @@ export class Threads {
       resume: this.deps.log.resumeToken(id),
       // The thread's id, so the commands its agent runs (`meshd spawn-thread`) know which thread asks
       env: { ...thread.sessionEnv, ...secrets?.env, MESHD_THREAD_ID: id },
-      context: [this.deps.context(), secrets?.context].filter(Boolean).join('\n\n'),
+      context: [this.deps.context(), thread.meta.scratch ? SCRATCH_CONTEXT : '', secrets?.context].filter(Boolean).join('\n\n'),
     })
     void this.pump(thread, thread.session)
     return thread.session
@@ -534,6 +561,16 @@ export class Threads {
     if (thread.session) this.setBackground(thread, [])
     thread.session?.close()
     thread.session = null
+  }
+
+  /**
+   * Where a scratch thread works when it wasn't told where. Its id names the folder, so it has to be
+   * one name (ids come from clients, and the folder is removed with the thread)
+   */
+  private scratchFolder(threadId: string): string {
+    if (!this.deps.scratchDir) throw RpcError.invalid('This node can’t start a thread without a folder')
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(threadId)) throw RpcError.invalid('A thread with no folder needs an id of letters, digits, _ and -')
+    return join(this.deps.scratchDir, threadId)
   }
 
   private hold(meta: ThreadMeta): Thread {

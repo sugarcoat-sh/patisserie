@@ -52,7 +52,7 @@ export class Secrets {
   }
 
   /** Write a thread's secrets out, for a harness about to start: the environment and context it starts with */
-  public prepare(threadId: string, folder: string): Prepared {
+  public prepare(threadId: string, folder: string | undefined): Prepared {
     const dir = this.dir(threadId)
     rmSync(dir, { recursive: true, force: true })
     const secrets = this.available(threadId, folder)
@@ -66,7 +66,7 @@ export class Secrets {
   }
 
   /** The file a thread's secret is in, if the thread has it */
-  public pathOf(threadId: string, folder: string, name: string): string | undefined {
+  public pathOf(threadId: string, folder: string | undefined, name: string): string | undefined {
     const secret = this.available(threadId, folder).find((candidate) => candidate.name === name)
     return secret && this.write(threadId, secret.name, secret.value)
   }
@@ -109,8 +109,11 @@ export class Secrets {
     rmSync(this.dir(threadId), { recursive: true, force: true })
   }
 
-  /** The vault's secrets for the thread's folder, with what it was given on top */
-  private available(threadId: string, folder: string): Secret[] {
+  /**
+   * The vault's secrets for the thread's folder, with what it was given on top. No folder (a thread
+   * in a folder of its own, `scratch`): only the secrets for every thread
+   */
+  private available(threadId: string, folder: string | undefined): Secret[] {
     const { credentials, scoped } = this.deps
     const fromVault = scoped ? secretsFor(credentials.secrets, folder) : credentials.secrets
     const given = [...this.given.get(threadId) ?? []].map(([name, value]): Secret => ({ name, value, description: 'Given by the user when you asked' }))

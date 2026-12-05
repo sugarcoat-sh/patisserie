@@ -419,9 +419,11 @@ export class Messages {
   private async create(thread: Thread, input: UserInput[], { model, harness, effort, approval }: ComposerOptions): Promise<void> {
     const server = this.servers.get(thread.serverId);
     if (!server) throw new Error('Pick a server to run this thread on.');
-    if (!thread.folder) throw new Error('Pick a folder to work in.');
+    if (thread.scratch && !server.capabilities.includes('scratch')) throw new Error(`${server.name} runs a version from before threads without a folder: update it, or pick a folder.`);
+    if (!thread.scratch && !thread.folder) throw new Error('Pick a folder to work in.');
 
-    const request: NewThread = { threadId: thread.id, cwd: thread.folder, harness, model, effort, approval, input };
+    const where = thread.scratch ? { cwd: '', scratch: true } : { cwd: thread.folder };
+    const request: NewThread = { threadId: thread.id, ...where, harness, model, effort, approval, input };
     const rpc = await this.reach(server.id);
     if (server.capabilities.includes('spawn')) {
       const child = await rpc.call('spawn.thread', request);
@@ -666,7 +668,7 @@ function inlineImages(parts: MessagePart[], input: UserInput[]): MessagePart[] {
 function draftMeta(thread: Thread, request: NewThread, node: string) {
   const now = Date.now();
   return {
-    id: thread.id, title: thread.name, cwd: request.cwd, harness: request.harness, model: request.model, effort: request.effort,
+    id: thread.id, title: thread.name, cwd: request.cwd, ...(request.scratch ? { scratch: true } : {}), harness: request.harness, model: request.model, effort: request.effort,
     approval: request.approval, node, createdAt: now, updatedAt: now, headSeq: 0, activity: 'starting' as const,
     preview: 'Starting environment…', archived: false,
   };

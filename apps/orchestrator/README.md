@@ -8,6 +8,12 @@ meshd that starts a child node for each new thread. Where the child runs is the 
 | `apple`  | in its own Apple container (macOS 26+ on Apple silicon, through the `container` CLI)  |
 | `host`   | as a plain meshd process on this machine, in its folder, with the user's full access  |
 
+A thread can also have no folder (`scratch`, "No folder" in the app). Then nothing from the host is
+mounted, and it works in the container's own `/workspace`, which is kept while the container is
+suspended and removed with it. With the `host` runtime it works in a folder in the child's state, which
+is removed with the child. Such a thread suits questions, or work done on linked nodes over SSH or
+`meshd spawn-thread`. A spawn grant limited to some paths still allows it, since it gets none of them.
+
 It uses `@patisserie/core` and `@patisserie/meshd` from the workspace (`npm install` at the repository root). `npm run build` bundles it, with meshd beside it (the host runtime runs that), into `dist/`.
 
 ### Whose files a thread writes

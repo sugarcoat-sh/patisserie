@@ -73,9 +73,10 @@
                       <RiServerLine size="12" class="shrink-0" />
                       <span class="truncate">{{ server?.name ?? 'Unknown server' }}</span>
                     </span>
-                    <span v-if="showFolder" class="flex min-w-0 items-center gap-1" :title="thread.folder">
-                      <RiFolder3Line size="12" class="shrink-0" />
-                      <span class="truncate">{{ folderName(thread.folder) }}</span>
+                    <span v-if="showFolder" class="flex min-w-0 items-center gap-1" :title="thread.scratch ? 'No folder' : thread.folder">
+                      <RiFolderForbidLine v-if="thread.scratch" size="12" class="shrink-0" />
+                      <RiFolder3Line v-else size="12" class="shrink-0" />
+                      <span class="truncate">{{ threadFolderName(thread) }}</span>
                     </span>
                   </span>
                 </span>
@@ -86,7 +87,7 @@
         <TooltipContent side="right" :side-offset="16">
           <p class="font-medium">{{ thread.name }}</p>
           <p class="opacity-70">{{ threadStatusLabel(thread, server, waitingBelow) }}</p>
-          <p class="opacity-70">{{ server?.name ?? 'Unknown server' }} · {{ folderName(thread.folder) }}</p>
+          <p class="opacity-70">{{ server?.name ?? 'Unknown server' }} · {{ threadFolderName(thread) }}</p>
         </TooltipContent>
       </Tooltip>
 
@@ -133,12 +134,12 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RiArchiveLine, RiDeleteBinLine, RiFolder3Line, RiInboxUnarchiveLine, RiServerLine } from '@remixicon/vue'
+import { RiArchiveLine, RiDeleteBinLine, RiFolder3Line, RiFolderForbidLine, RiInboxUnarchiveLine, RiServerLine } from '@remixicon/vue'
 
 import { cn } from '@/lib/utils'
 import { formatRelativeTime } from '@/lib/format'
 import { threadStatusLabel } from '@/lib/thread-status'
-import { folderName } from '@/lib/thread-grouping'
+import { threadFolderName } from '@/lib/thread-grouping'
 import { useAppService } from '@/services/app'
 import type { Thread } from '@/services/threads'
 

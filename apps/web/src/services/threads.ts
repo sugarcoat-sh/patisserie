@@ -26,8 +26,13 @@ export type Thread = {
   serverId: string;
   /** Where the thread actually runs: the server itself, or a container it spawned */
   nodeId: string;
-  /** Working directory on that server, e.g. /home/me/code/patisserie */
+  /** Working directory on that server, e.g. /home/me/code/patisserie. Empty with `scratch` */
   folder: string;
+  /**
+   * No folder of the user's: the thread works in an empty one of its own (see NewThread's
+   * `scratch`), to answer questions or work through the nodes it's linked to
+   */
+  scratch?: boolean;
   /** Epoch ms of the last activity */
   updatedAt: number;
   /** Epoch ms the user last opened the thread, null if never */
@@ -207,7 +212,7 @@ export class Threads {
   }
 
   /** Start a thread locally. It exists only here until its first message creates it on a server */
-  public newDraft(where: { serverId?: string; folder?: string } = {}): Thread {
+  public newDraft(where: { serverId?: string; folder?: string; scratch?: boolean } = {}): Thread {
     const server = (where.serverId ? this.servers.get(where.serverId) : undefined)
       ?? this.servers.workspaces.value.find((candidate) => candidate.state === 'connected')
       ?? this.servers.workspaces.value[0];
@@ -218,7 +223,8 @@ export class Threads {
       status: 'idle',
       serverId: server?.id ?? where.serverId ?? '',
       nodeId: server?.id ?? where.serverId ?? '',
-      folder: where.folder ?? server?.info?.workspace ?? '',
+      folder: where.scratch ? '' : where.folder ?? server?.info?.workspace ?? '',
+      ...(where.scratch ? { scratch: true } : {}),
       updatedAt: Date.now(),
       seenAt: Date.now(),
       archivedAt: null,
@@ -257,12 +263,16 @@ export class Threads {
     if (!thread || !isDraft(thread)) return;
     thread.serverId = serverId;
     thread.nodeId = serverId;
-    thread.folder = this.servers.get(serverId)?.info?.workspace ?? thread.folder;
+    if (!thread.scratch) thread.folder = this.servers.get(serverId)?.info?.workspace ?? thread.folder;
   }
 
-  public setFolder(threadId: string, folder: string): void {
+  /** Where a draft works: a folder, or (null) none of the user's */
+  public setFolder(threadId: string, folder: string | null): void {
     const thread = this.get(threadId);
-    if (thread && isDraft(thread)) thread.folder = folder;
+    if (!thread || !isDraft(thread)) return;
+    thread.folder = folder ?? '';
+    if (folder === null) thread.scratch = true;
+    else delete thread.scratch;
   }
 
   /** Archive a thread, and the threads its agent started with it (their containers are suspended too) */
@@ -500,14 +510,18 @@ export class Threads {
     if (thread.meta && meta.headSeq < thread.meta.headSeq) return thread;
     // Archived or unarchived here: that stands until the node has taken it
     const archived = thread.archiving ?? meta.archived;
+    // Kept once known: a container from before scratch threads doesn't say so itself
+    const scratch = thread.scratch || meta.scratch === true;
     Object.assign(thread, {
       meta,
       name: meta.title,
       description: meta.preview || describe(meta.activity),
       status: threadStatus(meta),
       // On the server itself, where it works is the folder. In a container it works in /workspace, so
-      // the folder is the server's, as the server said or as the thread was started with
-      folder: thread.nodeId === thread.serverId ? meta.cwd : thread.folder || meta.cwd,
+      // the folder is the server's, as the server said or as the thread was started with. A scratch
+      // thread's is its own, no folder of the user's
+      folder: scratch ? '' : thread.nodeId === thread.serverId ? meta.cwd : thread.folder || meta.cwd,
+      ...(scratch ? { scratch: true } : {}),
       updatedAt: meta.updatedAt,
       archivedAt: archived ? (thread.archivedAt ?? meta.updatedAt) : null,
     });

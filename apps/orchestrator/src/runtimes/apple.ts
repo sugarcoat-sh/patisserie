@@ -25,6 +25,8 @@ const LABEL_THREAD = 'patisserie.thread'
 const LABEL_OWNER = 'patisserie.owner'
 /** The host folder it works in */
 const LABEL_FOLDER = 'patisserie.folder'
+/** It has no host folder (a scratch thread): its /workspace is its own */
+const LABEL_SCRATCH = 'patisserie.scratch'
 
 /** What `container list --format json` says about one container (only the parts used here) */
 type Listed = {
@@ -60,7 +62,7 @@ export class AppleRuntime implements ContainerRuntime {
   }
 
   public async run({ node, threadId, folder, image = this.deps.image, env }: ChildSpec): Promise<void> {
-    if (!isAbsolute(folder)) throw new Error(`Thread folders must be absolute paths, not ${folder}`)
+    if (folder !== undefined && !isAbsolute(folder)) throw new Error(`Thread folders must be absolute paths, not ${folder}`)
     await this.start()
     await this.images.ensure(image)
 
@@ -69,14 +71,18 @@ export class AppleRuntime implements ContainerRuntime {
     const envFile = join(dir, 'env')
     writeFileSync(envFile, Object.entries(env).map(([name, value]) => `${name}=${value.replace(/\n/g, '\\n')}`).join('\n') + '\n', { mode: 0o600 })
     try {
-      const labels = { [LABEL_NODE]: node, [LABEL_THREAD]: threadId, [LABEL_FOLDER]: folder, ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}) }
+      const labels = {
+        [LABEL_NODE]: node, [LABEL_THREAD]: threadId,
+        ...(folder === undefined ? { [LABEL_SCRATCH]: '1' } : { [LABEL_FOLDER]: folder }),
+        ...(this.deps.owner ? { [LABEL_OWNER]: this.deps.owner } : {}),
+      }
       await this.cli([
         'run', '--detach',
         '--name', `patisserie-thread-${threadId.slice(0, 8)}-${node.slice(0, 6)}`,
         '--env-file', envFile,
         ...Object.entries(labels).flatMap(([name, value]) => ['--label', `${name}=${value}`]),
-        // The folder and nothing else from the host
-        '--volume', `${folder}:/workspace`,
+        // The folder and nothing else from the host. With no folder, its /workspace is its own
+        ...(folder === undefined ? [] : ['--volume', `${folder}:/workspace`]),
         ...(this.deps.volumes ?? []).flatMap((volume) => ['--volume', volume]),
         '--tmpfs', '/run/meshd',
         image,
@@ -98,6 +104,7 @@ export class AppleRuntime implements ContainerRuntime {
       threadId: container.labels[LABEL_THREAD]!,
       state: container.status === 'running' ? 'running' : 'exited',
       folder: container.labels[LABEL_FOLDER],
+      ...(container.labels[LABEL_SCRATCH] ? { scratch: true } : {}),
     }))
   }
 

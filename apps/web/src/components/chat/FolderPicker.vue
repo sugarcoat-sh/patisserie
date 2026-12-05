@@ -4,6 +4,8 @@
   - A path input that completes like a shell: what's after the last "/" filters the folders listed
   - ↑/↓ to move, Enter or Tab to go into the highlighted folder, Enter on a finished path to start there,
   - Recent folders on that server as one-tap shortcuts
+  - "No folder": the thread works in an empty folder of its own (nothing of the user's mounted), to answer
+    questions or work through linked nodes. Only for servers that can (the `scratch` capability)
  Folders come from the server itself (fs.list), so paths are the server's own.
 -->
 <template>
@@ -17,7 +19,9 @@
         <div class="flex flex-col gap-3 border-b p-4">
           <div>
             <DialogTitle class="text-base font-semibold">{{ folders.pickingFor.value ? 'Change folder' : 'New thread' }}</DialogTitle>
-            <DialogDescription class="text-sm text-muted-foreground">Pick the folder the agent works in.</DialogDescription>
+            <DialogDescription class="text-sm text-muted-foreground">
+              {{ canGoWithoutFolder ? 'Pick the folder the agent works in, or start with none.' : 'Pick the folder the agent works in.' }}
+            </DialogDescription>
           </div>
 
           <!-- Where it runs: a list to search, however many servers there are -->
@@ -37,7 +41,18 @@
             />
           </div>
 
-          <div v-if="recent.length" class="flex flex-wrap gap-1.5">
+          <div v-if="recent.length || canGoWithoutFolder" class="flex flex-wrap gap-1.5">
+            <!-- No folder: an empty one of its own, for questions, or for work done on linked machines -->
+            <button
+              v-if="canGoWithoutFolder"
+              type="button"
+              title="Start with no folder of yours: the agent gets an empty one of its own, to answer questions or work on the machines it's linked to"
+              class="flex max-w-full items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              @click="startWithoutFolder"
+            >
+              <RiFolderForbidLine size="12" class="shrink-0" />
+              <span class="truncate">No folder</span>
+            </button>
             <button
               v-for="folder in recent"
               :key="folder"
@@ -143,7 +158,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-import { RiCornerLeftUpLine, RiFolder3Line, RiFolderAddLine, RiGitRepositoryLine, RiHistoryLine } from '@remixicon/vue'
+import { RiCornerLeftUpLine, RiFolder3Line, RiFolderAddLine, RiFolderForbidLine, RiGitRepositoryLine, RiHistoryLine } from '@remixicon/vue'
 
 import { cn } from '@/lib/utils'
 import { folderName } from '@/lib/thread-grouping'
@@ -164,6 +179,7 @@ const serverId = ref('')
 const server = computed(() => app.servers.get(serverId.value))
 const online = computed(() => server.value?.state === 'connected')
 const recent = computed(() => (serverId.value ? folders.recent(serverId.value) : []))
+const canGoWithoutFolder = computed(() => Boolean(serverId.value) && folders.canGoWithoutFolder(serverId.value))
 
 const input = ref('')
 const split = computed(() => splitPath(input.value))
@@ -300,6 +316,10 @@ const go = (path: string) => {
 const start = (folder: string) => {
   if (!serverId.value) return
   folders.choose(serverId.value, folder)
+}
+
+const startWithoutFolder = () => {
+  if (serverId.value) folders.choose(serverId.value, null)
 }
 
 const move = async (step: number) => {

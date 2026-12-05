@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
-  forFolder, generateKeypair, matchesScope, now, RpcError, secretsFor, toHex,
+  forFolder, generateKeypair, matchesScope, now, RpcError, toHex,
   type Api, type HarnessId, type HomeFile, type Secret, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type ThreadMeta,
 } from '@patisserie/core'
 
@@ -17,8 +17,12 @@ export const BOOT_ENV_LIMIT = 64 * 1024
 export type ChildSpec = {
   node: Pubkey
   threadId: string
-  /** A folder on the host: mounted as the child's /workspace, or (unisolated) where it works */
-  folder: string
+  /**
+   * A folder on the host: mounted as the child's /workspace, or (unisolated) where it works. Absent
+   * for a thread with no folder of the user's (`scratch`): a container's /workspace is then its own
+   * and starts empty, and a child that isn't in one makes a folder for it in its own state
+   */
+  folder?: string
   image?: string
   env: Record<string, string>
 }
@@ -68,11 +72,20 @@ export type SpawnerDeps = {
   /**
    * A thread's container was started: from now on its server lists the thread, whether or not the
    * child ever reports in. `thread.cwd` is its folder as the child sees it; `folder`, the server's
+   * (none for a scratch thread)
    */
-  onspawned?: (node: Pubkey, thread: NewThread, folder: string) => void
+  onspawned?: (node: Pubkey, thread: NewThread, folder: string | undefined) => void
   /** A child was removed for good: whatever was kept of its threads goes too */
   onremoved?: (node: Pubkey) => void
 }
+
+/**
+ * Of the secrets or home files limited to folders, those a child gets: by its host folder, or for a
+ * scratch thread (no folder of the user's) only those for every thread. A child whose folder isn't
+ * known gets none
+ */
+const forChild = <T extends { folders?: string[] }>(items: T[], child: SpawnedChild): T[] =>
+  (child.scratch ? forFolder(items, undefined) : child.folder ? forFolder(items, child.folder) : [])
 
 /** A week: children re-registered by a long-lived spawner never need it, and dead ones fall out */
 /**
@@ -177,7 +190,9 @@ export class Spawner {
     const { me, config, mesh, credentials, runtime, harnesses } = this.deps
     const grant = mesh.view.spawners.get(me.pubkey)
     if (!grant) throw RpcError.forbidden('This node has no spawn grant. Allow it to start thread containers in Settings.')
-    if (!matchesScope(request.cwd, grant.scope?.paths)) throw RpcError.forbidden(`${request.cwd} is outside this node’s spawn grant`)
+    // A scratch thread is given no host folder, so a grant limited to some has nothing to limit
+    const folder = request.scratch ? undefined : request.cwd
+    if (folder !== undefined && !matchesScope(folder, grant.scope?.paths)) throw RpcError.forbidden(`${folder} is outside this node’s spawn grant`)
 
     const child = generateKeypair()
     const name = `thread-${request.threadId.slice(0, 8)}`
@@ -200,13 +215,17 @@ export class Spawner {
       if (target.subject !== child.pubkey) await mesh.publish({ type: 'link', from: child.pubkey, to: target.subject })
     }
 
-    // The first thread, as the child runs it: in its folder as it sees it
+    // The first thread, as the child runs it: in its folder as it sees it. A scratch thread in a
+    // container works in its /workspace, which has nothing mounted on it (and is where an image from
+    // before scratch threads works too); one not in a container is left to the child to place
     const { image, ...first } = request
-    const thread: NewThread = { ...first, cwd: runtime.workspaceFor?.(request.cwd) ?? '/workspace' }
+    const thread: NewThread = folder === undefined
+      ? { ...first, cwd: runtime.workspaceFor ? '' : '/workspace', scratch: true }
+      : { ...first, cwd: runtime.workspaceFor?.(folder) ?? '/workspace' }
     await runtime.run({
       node: child.pubkey,
       threadId: request.threadId,
-      folder: request.cwd,
+      folder,
       image,
       env: {
         ...credentials.env,
@@ -224,8 +243,8 @@ export class Spawner {
         ...(sshKey ? { MESHD_SSH: '1', MESHD_SSH_KEY: sshKey.privateKey } : { MESHD_SSH: '0' }),
       },
     })
-    this.deps.onspawned?.(child.pubkey, thread, request.cwd)
-    return { node: child.pubkey, threadId: request.threadId, state: 'starting', folder: request.cwd }
+    this.deps.onspawned?.(child.pubkey, thread, folder)
+    return { node: child.pubkey, threadId: request.threadId, state: 'starting', ...(folder === undefined ? { scratch: true } : { folder }) }
   }
 
   /**
@@ -276,7 +295,12 @@ export class Spawner {
 
   /** The host folder a child works in, when the runtime knows */
   public async folderOf(node: Pubkey): Promise<string | undefined> {
-    return (await this.deps.runtime.list()).find((child) => child.node === node)?.folder
+    return (await this.childOf(node))?.folder
+  }
+
+  /** A child of ours, as its runtime lists it */
+  public async childOf(node: Pubkey): Promise<SpawnedChild | undefined> {
+    return (await this.deps.runtime.list()).find((child) => child.node === node)
   }
 
   /**
@@ -286,11 +310,11 @@ export class Spawner {
   public async credentialsFor(child: Pubkey): Promise<{ env: Record<string, string>; secrets: Secret[]; files: HomeFile[] }> {
     const { me, mesh, credentials } = this.deps
     if (mesh.view.nodes.get(child)?.parent !== me.pubkey) throw RpcError.forbidden('Only a thread container of this server can ask')
-    const folder = await this.folderOf(child)
+    const spawned = await this.childOf(child)
     return {
       env: credentials.env,
-      secrets: folder ? secretsFor(credentials.secrets, folder) : [],
-      files: folder ? forFolder(credentials.files, folder) : [],
+      secrets: spawned ? forChild(credentials.secrets, spawned) : [],
+      files: spawned ? forChild(credentials.files, spawned) : [],
     }
   }
 
@@ -300,11 +324,12 @@ export class Spawner {
    */
   public async shareCredentials(env: Record<string, string>, secrets?: Secret[], files?: HomeFile[]): Promise<void> {
     const running = (await this.deps.runtime.list()).filter((child) => child.state !== 'exited')
-    await Promise.all(running.map(async ({ node, folder }) => {
+    await Promise.all(running.map(async (child) => {
+      const { node } = child
       try {
         const rpc = await this.deps.rpc(node)
-        const theirs = secrets && (folder ? secretsFor(secrets, folder) : [])
-        const theirFiles = files && (folder ? forFolder(files, folder) : [])
+        const theirs = secrets && forChild(secrets, child)
+        const theirFiles = files && forChild(files, child)
         await rpc.call('creds.push', { env, ...(theirs ? { secrets: theirs } : {}), ...(theirFiles ? { files: theirFiles } : {}) }).finally(() => rpc.close())
       } catch (error) {
         console.warn(`Couldn’t pass credentials to ${node}: ${error instanceof Error ? error.message : error}`)

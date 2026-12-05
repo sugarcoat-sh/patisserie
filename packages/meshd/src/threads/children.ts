@@ -236,12 +236,12 @@ export class ChildThreads {
    * A container was started for a thread: list it now, as it will be, so every client hears of it
    * whether or not the child ever reports in. `cwd` is the folder as the child sees it, `folder` the server's
    */
-  public spawned(node: Pubkey, request: NewThread, folder: string): void {
-    this.child(node, { folder })
+  public spawned(node: Pubkey, request: NewThread, folder: string | undefined): void {
+    if (folder) this.child(node, { folder })
     if (this.threads.has(request.threadId) || this.deletedThreads.has(request.threadId)) return
     const now = Date.now()
     const meta: ThreadMeta = {
-      id: request.threadId, title: titleFrom(request.input), titleSource: 'prompt', cwd: request.cwd, harness: request.harness,
+      id: request.threadId, title: titleFrom(request.input), titleSource: 'prompt', cwd: request.cwd, ...(request.scratch ? { scratch: true } : {}), harness: request.harness,
       model: request.model, effort: request.effort, approval: request.approval, node, createdAt: now, updatedAt: now,
       headSeq: 0, activity: 'starting', preview: '', archived: false, ...(request.parent ? { parent: request.parent } : {}),
     }

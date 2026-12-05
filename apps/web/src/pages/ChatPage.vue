@@ -67,11 +67,12 @@
                 v-if="isDraft(thread)"
                 type="button"
                 class="mt-2 flex max-w-sm min-w-0 items-center gap-2 rounded-full bg-muted px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                :title="thread.folder"
+                :title="thread.scratch ? 'No folder: an empty one of its own' : thread.folder"
                 @click="app.folders.openPicker(thread.id)"
               >
-                <RiFolder3Line size="15" class="shrink-0" />
-                <span class="truncate">{{ thread.folder ? `${folderName(thread.folder)} on ${server?.name ?? 'the server'}` : 'Pick a folder' }}</span>
+                <RiFolderForbidLine v-if="thread.scratch" size="15" class="shrink-0" />
+                <RiFolder3Line v-else size="15" class="shrink-0" />
+                <span class="truncate">{{ thread.scratch || thread.folder ? `${threadFolderName(thread)} on ${server?.name ?? 'the server'}` : 'Pick a folder' }}</span>
                 <RiArrowDownSLine size="15" class="shrink-0" />
               </button>
             </div>
@@ -177,8 +178,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { OriginGesture, forward, gesture, originView, useOrigin } from '@native-vue-router/core'
-import { RiArrowDownLine, RiArrowDownSLine, RiChat3Line, RiCornerLeftUpLine, RiFolder3Line, RiMenuLine, RiSparkling2Fill, RiTimeLine } from '@remixicon/vue'
-import { folderName } from '@/lib/thread-grouping'
+import { RiArrowDownLine, RiArrowDownSLine, RiChat3Line, RiCornerLeftUpLine, RiFolder3Line, RiFolderForbidLine, RiMenuLine, RiSparkling2Fill, RiTimeLine } from '@remixicon/vue'
+import { threadFolderName } from '@/lib/thread-grouping'
 
 import { useAppService } from '@/services/app'
 import TranscriptMenu from '@/components/chat/TranscriptMenu.vue'

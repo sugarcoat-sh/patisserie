@@ -112,7 +112,14 @@ export type FsEntry = { name: string; kind: 'dir' | 'file'; isGitRepo?: boolean 
 export type NewThread = {
   /** Client-generated, so a retried create is harmless */
   threadId: string
+  /** The folder it works in, as the node names it. Empty with `scratch`, for the node to pick */
   cwd: string
+  /**
+   * No folder of the user's: the thread works in an empty folder of its own (a container's own
+   * /workspace, nothing mounted into it), to answer questions or to work through the nodes it's
+   * linked to. Only for nodes with the `scratch` capability: one from before it uses `cwd`
+   */
+  scratch?: boolean
   harness: HarnessId
   model?: string
   effort?: string
@@ -132,6 +139,8 @@ export type SpawnedChild = {
   state: 'starting' | 'running' | 'exited'
   /** The host folder it works in, when the runtime knows */
   folder?: string
+  /** It has no host folder: it works in one of its own (see NewThread's `scratch`) */
+  scratch?: boolean
 }
 
 /** A file's contents, for the app's file viewer */

@@ -15,8 +15,8 @@ export type HostRuntimeDeps = {
   harnessDir: string
 }
 
-/** What it takes to start a child again after a restart */
-type Registered = { node: Pubkey; threadId: string; folder: string; env: Record<string, string>; suspended?: boolean }
+/** What it takes to start a child again after a restart. No folder: a scratch thread, placed by the child in its own state */
+type Registered = { node: Pubkey; threadId: string; folder?: string; env: Record<string, string>; suspended?: boolean }
 
 /** A child that won't stay up isn't started again more often than this */
 const RESTART_DELAY_MS = 5_000
@@ -47,9 +47,11 @@ export class HostRuntime implements ContainerRuntime {
   }
 
   public async run(spec: ChildSpec): Promise<void> {
-    if (!isAbsolute(spec.folder)) throw new Error(`Thread folders must be absolute paths, not ${spec.folder}`)
-    if (!existsSync(spec.folder)) throw new Error(`${spec.folder} doesn’t exist`)
-    const child = { node: spec.node, threadId: spec.threadId, folder: spec.folder, env: spec.env }
+    if (spec.folder !== undefined) {
+      if (!isAbsolute(spec.folder)) throw new Error(`Thread folders must be absolute paths, not ${spec.folder}`)
+      if (!existsSync(spec.folder)) throw new Error(`${spec.folder} doesn’t exist`)
+    }
+    const child: Registered = { node: spec.node, threadId: spec.threadId, ...(spec.folder === undefined ? {} : { folder: spec.folder }), env: spec.env }
     this.save([...this.registered().filter((entry) => entry.node !== spec.node), child])
     this.launch(child)
   }
@@ -63,7 +65,8 @@ export class HostRuntime implements ContainerRuntime {
   public async list(): Promise<SpawnedChild[]> {
     return this.registered().map(({ node, threadId, folder }) => {
       const running = this.processes.get(node)
-      return { node, threadId, folder, state: running ? (Date.now() - running.startedAt < 3_000 ? 'starting' : 'running') : 'exited' }
+      const where = folder === undefined ? { scratch: true } : { folder }
+      return { node, threadId, ...where, state: running ? (Date.now() - running.startedAt < 3_000 ? 'starting' : 'running') : 'exited' }
     })
   }
 
@@ -98,7 +101,7 @@ export class HostRuntime implements ContainerRuntime {
     const log = openSync(join(dir, 'meshd.log'), 'a')
     const [program, ...args] = this.deps.meshd as [string, ...string[]]
     const child = spawn(program, args, {
-      cwd: spec.folder,
+      cwd: spec.folder ?? dir,
       // stdin stays open for the child's lifetime: it exits when it closes, so it never outlives us
       stdio: ['pipe', log, log],
       env: {
@@ -106,7 +109,7 @@ export class HostRuntime implements ContainerRuntime {
         ...spec.env,
         MESHD_STATE_DIR: join(dir, 'state'),
         MESHD_RUN_DIR: runDir,
-        MESHD_WORKSPACE: spec.folder,
+        ...(spec.folder === undefined ? {} : { MESHD_WORKSPACE: spec.folder }),
         MESHD_HARNESS_DIR: this.deps.harnessDir,
         MESHD_EXIT_WITH_STDIN: '1',
       },

@@ -47,10 +47,12 @@ export const SPAWN_USAGE = `Usage: meshd spawn-thread [options] <prompt…>   (o
   --harness <id>     claude, codex or pi (default: this thread's)
   --model <id>       the model (default: this thread's, when the harness is the same)
   --cwd <path>       the folder, as that node names it (default: this thread's folder, or that node's workspace)
+  --no-folder        no folder of the user's: an empty one of its own, to answer questions or work on other nodes
+                     (the default for a thread that has none itself, unless --on names another node)
   --title <text>     what the app calls it (default: the prompt's first line)
   --wait             wait for it to finish and print its reply, instead of being told when it does`
 
-type SpawnArgs = { on?: string; harness?: HarnessId; model?: string; cwd?: string; title?: string; wait: boolean; prompt: string }
+type SpawnArgs = { on?: string; harness?: HarnessId; model?: string; cwd?: string; noFolder?: boolean; title?: string; wait: boolean; prompt: string }
 type SendArgs = { threadId: string; wait: boolean; text: string }
 
 export class Delegation {
@@ -75,12 +77,18 @@ export class Delegation {
       throw RpcError.forbidden('Only nodes linked to this one can start threads on it')
     }
     if (spawner && view.spawners.has(me)) {
-      // A host folder: the one the asking container works in, when it's one of ours
-      const cwd = request.cwd ?? (child ? await spawner.folderOf(caller) : undefined) ?? config.workspace
+      // A host folder: the one the asking container works in, when it's one of ours. One of ours
+      // with no folder (scratch) starts threads with none either, unless it names one
+      const asking = child && request.cwd === undefined ? await spawner.childOf(caller) : undefined
+      if (request.scratch || asking?.scratch) {
+        const spawned = await spawner.spawnThread({ ...request, cwd: '', scratch: true })
+        return { node: spawned.node, threadId: spawned.threadId }
+      }
+      const cwd = request.cwd ?? asking?.folder ?? config.workspace
       const spawned = await spawner.spawnThread({ ...request, cwd })
       return { node: spawned.node, threadId: spawned.threadId }
     }
-    const meta = threads.create({ ...request, cwd: request.cwd ?? config.workspace }, caller)
+    const meta = threads.create({ ...request, cwd: request.scratch ? '' : request.cwd ?? config.workspace }, caller)
     return { node: me, threadId: meta.id }
   }
 
@@ -151,6 +159,10 @@ export class Delegation {
     if (!parent) throw new Error('spawn-thread works from inside a thread: run it from the agent’s shell')
 
     const target = args.on ? this.resolve(args.on).subject : config.parent ?? me
+    if (args.noFolder && args.cwd !== undefined) throw new Error(`--no-folder and --cwd can’t go together\n\n${SPAWN_USAGE}`)
+    // A thread with no folder starts threads with none on this node (its server's containers decide
+    // that themselves), unless it names one
+    const scratch = args.noFolder || (parent.scratch === true && args.cwd === undefined && target === me)
     const harness = args.harness ?? parent.harness
     const request: DelegatedThread = {
       threadId: crypto.randomUUID(),
@@ -159,8 +171,10 @@ export class Delegation {
       effort: harness === parent.harness ? parent.effort : undefined,
       approval: parent.approval,
       input: [{ type: 'text', text: args.prompt }],
-      // On this node, the parent's folder is a path it knows; elsewhere, that node decides
-      cwd: args.cwd ?? (target === me ? parent.cwd : undefined),
+      ...(scratch
+        ? { scratch: true }
+        // On this node, the parent's folder is a path it knows; elsewhere, that node decides
+        : { cwd: args.cwd ?? (target === me ? parent.cwd : undefined) }),
       parent: { node: me, threadId: parent.id, notify: !args.wait },
     }
 
@@ -348,6 +362,7 @@ export function parseSpawnArgs(argv: string[]): SpawnArgs {
       }
       case '--model': args.model = value(); break
       case '--cwd': args.cwd = value(); break
+      case '--no-folder': args.noFolder = true; break
       case '--title': args.title = value(); break
       case '--wait': args.wait = true; break
       case '--': words.push(...argv.slice(index + 1)); index = argv.length; break

@@ -43,6 +43,8 @@ export type ThreadMeta = {
    */
   titleSource?: 'prompt' | 'harness' | 'user'
   cwd: string
+  /** `cwd` is a folder of the thread's own, not one of the user's (see NewThread's `scratch`) */
+  scratch?: boolean
   harness: HarnessId
   model?: string
   effort?: string
