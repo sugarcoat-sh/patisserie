@@ -58,7 +58,7 @@
         </div>
 
         <!-- Folders in the current one -->
-        <ul ref="listEl" class="min-h-24 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="Folders">
+        <ul ref="listEl" class="min-h-24 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="Folders" @mouseleave="mouseLeft = true">
           <!-- No folder: an empty one of its own, for questions or work done on linked machines. Not a folder, so set apart -->
           <template v-if="canGoWithoutFolder">
             <li
@@ -113,10 +113,10 @@
             :data-index="index"
             :class="cn(
               'group flex h-10 cursor-pointer items-center gap-2.5 rounded-lg px-3 text-sm',
-              index === highlight ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
+              index === highlight ? (mouseLeft ? 'bg-accent/40' : 'bg-accent text-accent-foreground') : 'hover:bg-accent/60',
             )"
             @click="go(asInput(pathOf(entry)))"
-            @mousemove="highlight = index"
+            @mousemove="point(index)"
           >
             <RiCornerLeftUpLine v-if="entry.name === UP" size="16" class="shrink-0 text-muted-foreground" />
             <RiGitRepositoryLine v-else-if="entry.isGitRepo" size="16" class="shrink-0 text-brand" />
@@ -125,7 +125,7 @@
             <button
               type="button"
               class="rounded-md px-2 py-0.5 text-xs text-muted-foreground opacity-0 ring-1 ring-border transition-opacity group-hover:opacity-100 hover:text-foreground"
-              :class="index === highlight && 'opacity-100'"
+              :class="index === highlight && !mouseLeft && 'opacity-100'"
               @click.stop="start(pathOf(entry))"
             >
               Start here
@@ -136,10 +136,10 @@
             v-if="canCreateTyped"
             :class="cn(
               'flex h-10 cursor-pointer items-center gap-2.5 rounded-lg px-3 text-sm text-muted-foreground',
-              highlight === rows.length ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
+              highlight === rows.length ? (mouseLeft ? 'bg-accent/40' : 'bg-accent text-accent-foreground') : 'hover:bg-accent/60',
             )"
             @click="create(split.filter)"
-            @mousemove="highlight = rows.length"
+            @mousemove="point(rows.length)"
           >
             <RiFolderAddLine size="16" class="shrink-0" />
             <span class="min-w-0 flex-1 truncate">New folder “{{ split.filter }}”</span>
@@ -200,6 +200,17 @@ const listing = ref<Listing | null>(null)
 const loading = ref(false)
 const error = ref('')
 const highlight = ref(-1)
+/**
+ * Whether the mouse was the last thing to move the highlight and has since left the list. The highlight stays
+ * (the keyboard still acts on it) but dims, so it doesn't look like the pointer is still on it. The keyboard or
+ * the mouse coming back brightens it again
+ */
+const mouseLeft = ref(false)
+
+const point = (index: number) => {
+  highlight.value = index
+  mouseLeft.value = false
+}
 
 const inputEl = ref<InstanceType<typeof Input> | null>(null)
 const listEl = ref<HTMLElement | null>(null)
@@ -235,6 +246,7 @@ const target = computed((): string | null => {
 // Opening: start on the draft's server (or the one the last new thread started on), in the draft's folder or the server's workspace
 watch(open, (isOpen) => {
   if (!isOpen) return
+  mouseLeft.value = false
   const draft = folders.pickingFor.value ? app.threads.get(folders.pickingFor.value) : undefined
   serverId.value = draft?.serverId || folders.defaultServer()
   input.value = asInput(draft?.folder || (serverId.value ? folders.startingFolder(serverId.value) : '/'))
@@ -343,6 +355,7 @@ const move = async (step: number) => {
 }
 
 const onKeydown = (event: KeyboardEvent) => {
+  mouseLeft.value = false
   const highlighted = rows.value[highlight.value]
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault()
