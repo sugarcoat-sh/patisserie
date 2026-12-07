@@ -27,6 +27,25 @@ answer, and prints the file). Each thread has a folder of its own in the run dir
 get theirs from the server (`creds.pull`, picked by the folder on the server) rather than in their
 environment. See `src/secrets.ts`.
 
+An agent can ask the user questions and wait for the answer: Claude through its AskUserQuestion tool
+(which comes through the SDK's `canUseTool` under every approval policy), Codex through
+`item/tool/requestUserInput` (enabled outside plan mode with `features.default_mode_request_user_input`),
+and any harness with `meshd ask-user "<question>" --option "<label>: <meaning>" …`, which prints the
+answer (agents whose harness has no question tool of its own are told about it). The question is
+recorded as `question.asked`; the app answers with `question.answer`, and `question.answered` is
+recorded, without the answer to a secret question. Who waits for an answer is kept only in memory: a
+question whose turn ends goes unanswered (`expired`), and a message from the user (or from the thread
+that started this one) while one waits answers it as `replied_in_chat`. If `ask-user` stops waiting
+before the answer comes, `--wait <id>` picks it up, and one never picked up goes to the agent as the
+next message. See `src/threads/questions.ts`.
+
+An agent shows the user a page (a chart, an interactive demo, a mockup) with `meshd show-page
+<file.html>`: one self-contained HTML file, which the command reads as the agent (never meshd, which
+may be root) and meshd copies into `<state>/pages/<thread>`, so it's shown as it was whatever happens
+to the file. It's recorded as a tool call of meshd's (`pageCall` in core), so an app from before pages
+shows it as a step, and deleted with the thread. The app reads it with `fs.read` and runs it in a
+sandboxed frame. See `src/threads/pages.ts`.
+
 The vault's home files (config at `~/…` paths, for any harness) come the same way, and are written over
 the home folder before each harness starts, removing ones taken out of the vault since. Only a node in a
 container of its own does this (`MESHD_ISOLATED=1`, set by a server whose runtime is Docker or Apple's):

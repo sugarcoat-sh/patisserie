@@ -110,7 +110,8 @@ export class Delegation {
     if (!text.trim()) throw RpcError.invalid('The message is empty')
     const headSeq = meta.headSeq
     const framed = parent && parent.node === caller ? fromParent(parent.threadId, this.nodeName(caller), text, notify) : text
-    const turnId = threads.notify(threadId, framed, caller)
+    // From the thread that started this one: it answers the agent's questions, as a message from the user would
+    const turnId = threads.notify(threadId, framed, caller, { answers: true })
     // Two messages in one turn (the second steering it): it reports back if either wants that
     this.reporting.set(turnId, notify || (this.reporting.get(turnId) ?? false))
     return { headSeq }

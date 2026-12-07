@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { ApprovalPolicy, Decision, HarnessInfo, Item, LimitWindow, ModelInfo, Usage, UserInput } from '@patisserie/core'
+import type { ApprovalPolicy, Decision, HarnessInfo, Item, LimitWindow, ModelInfo, Question, QuestionAnswers, Usage, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../../async-queue'
 import { agentHome } from '../../thread-user'
@@ -9,6 +9,7 @@ import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, Login
 import type { Installer } from '../installer'
 import { JsonlProcess } from '../jsonl-process'
 import { imagesIn, withoutImageData } from '../images'
+import { describeAnswers } from '../../threads/questions'
 import { startCodexLogin } from './codex-login'
 import type { InitializeParams } from './protocol/InitializeParams'
 import type { InitializeResponse } from './protocol/InitializeResponse'
@@ -36,6 +37,8 @@ import type { ThreadResumeResponse } from './protocol/v2/ThreadResumeResponse'
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams'
 import type { ThreadStartResponse } from './protocol/v2/ThreadStartResponse'
 import type { ThreadTokenUsageUpdatedNotification } from './protocol/v2/ThreadTokenUsageUpdatedNotification'
+import type { ToolRequestUserInputParams } from './protocol/v2/ToolRequestUserInputParams'
+import type { ToolRequestUserInputResponse } from './protocol/v2/ToolRequestUserInputResponse'
 import type { TokenUsageBreakdown } from './protocol/v2/TokenUsageBreakdown'
 import type { TurnCompletedNotification } from './protocol/v2/TurnCompletedNotification'
 import type { TurnInterruptParams } from './protocol/v2/TurnInterruptParams'
@@ -80,6 +83,7 @@ type Notifications = {
 type ServerRequests = {
   'item/commandExecution/requestApproval': [CommandExecutionRequestApprovalParams, CommandExecutionRequestApprovalResponse]
   'item/fileChange/requestApproval': [FileChangeRequestApprovalParams, FileChangeRequestApprovalResponse]
+  'item/tool/requestUserInput': [ToolRequestUserInputParams, ToolRequestUserInputResponse]
 }
 
 type Notification = { [M in keyof Notifications]: { method: M; params: Notifications[M] } }[keyof Notifications]
@@ -124,6 +128,7 @@ export const codexHome = () => process.env.CODEX_HOME || join(agentHome(), '.cod
 export class CodexHarness implements HarnessAdapter {
   public readonly id = 'codex'
   public readonly supports = { steer: true, approvals: true, resume: true }
+  public readonly asks = true
 
   private readonly installer: Installer
   private models: { at: number; list: ModelInfo[] } | null = null
@@ -253,7 +258,14 @@ class AppServer {
 const REQUEST_METHODS: Record<keyof ServerRequests, true> = {
   'item/commandExecution/requestApproval': true,
   'item/fileChange/requestApproval': true,
+  'item/tool/requestUserInput': true,
 }
+
+/**
+ * Codex offers its request_user_input tool (asking the user questions) only in plan mode unless this
+ * feature is on. Our app can answer it in any mode, so it is. A Codex that doesn't know the feature ignores it
+ */
+const CONFIG = { 'features.default_mode_request_user_input': true }
 
 class CodexSession implements HarnessSession {
   public readonly events = new AsyncQueue<HarnessEvent>()
@@ -268,6 +280,13 @@ class CodexSession implements HarnessSession {
   private total: TokenUsageBreakdown | null = null
   private plan: Item | null = null
   private readonly approvals = new Map<string, (decision: Decision) => void>()
+  /** request_user_input calls waiting on the user, by request id */
+  private readonly questions = new Map<string, (answers: QuestionAnswers) => void>()
+  /**
+   * Answers to secret questions: Codex may say them back in an item (its record of the tool's
+   * output), which would put them in the log, so they're blanked out of every item
+   */
+  private readonly secrets = new Set<string>()
 
   public constructor(command: Promise<string[]>, options: StartOptions) {
     this.options = options
@@ -297,6 +316,11 @@ class CodexSession implements HarnessSession {
     this.approvals.delete(approvalId)
   }
 
+  public answer(requestId: string, answers: QuestionAnswers): void {
+    this.questions.get(requestId)?.(answers)
+    this.questions.delete(requestId)
+  }
+
   public close(): void {
     void this.ready.then(({ server }) => server.close(), () => {})
   }
@@ -308,7 +332,7 @@ class CodexSession implements HarnessSession {
     server.onrequest = (request) => this.ask(server, request)
     void server.exited.then(() => this.events.end())
 
-    const settings = { cwd, model, ...POLICIES[approval], developerInstructions: context || null }
+    const settings = { cwd, model, ...POLICIES[approval], developerInstructions: context || null, config: CONFIG }
     const { thread } = resume
       ? await server.request('thread/resume', { threadId: resume, ...settings, excludeTurns: true })
       : await server.request('thread/start', settings)
@@ -334,14 +358,14 @@ class CodexSession implements HarnessSession {
       case 'turn/plan/updated':
         return this.updatePlan(notification.params)
       case 'item/started': {
-        const item = toItem(notification.params.item)
+        const item = this.withoutSecrets(toItem(notification.params.item))
         if (!item) return
         const working = item.kind === 'command' || item.kind === 'tool_call' ? 'running_tool' : 'thinking'
         if (item.kind !== 'user_message') this.events.push({ type: 'thread.activity', activity: working })
         return this.events.push({ type: 'item.started', item })
       }
       case 'item/completed': {
-        const item = toItem(notification.params.item)
+        const item = this.withoutSecrets(toItem(notification.params.item))
         if (item) this.events.push({ type: 'item.completed', item })
         // Images an MCP tool returned (a screenshot), shown beside the call
         const done = notification.params.item
@@ -367,6 +391,13 @@ class CodexSession implements HarnessSession {
     }
   }
 
+  private withoutSecrets(item: Item | null): Item | null {
+    if (!item || this.secrets.size === 0) return item
+    let json = JSON.stringify(item)
+    for (const secret of this.secrets) json = json.replaceAll(JSON.stringify(secret).slice(1, -1), '•••')
+    return JSON.parse(json) as Item
+  }
+
   /** Plans arrive as whole updates; they show as one plan item per turn, finished when the turn is */
   private updatePlan({ turnId, plan }: TurnPlanUpdatedNotification): void {
     const steps = plan.map(({ step, status }) => ({ text: step, status: status === 'completed' ? 'done' as const : status === 'inProgress' ? 'in_progress' as const : 'pending' as const }))
@@ -375,11 +406,24 @@ class CodexSession implements HarnessSession {
     if (first) this.events.push({ type: 'item.started', item: this.plan })
   }
 
-  /** Codex asks before a command or edit its approval policy doesn't cover; the user answers through `respond` */
+  /**
+   * Codex asks before a command or edit its approval policy doesn't cover; the user answers through
+   * `respond`. Or it asks the user questions (request_user_input), answered through `answer`
+   */
   private ask(server: AppServer, request: ServerRequest): void {
     const approvalId = crypto.randomUUID()
     const { itemId } = request.params
-    if (request.method === 'item/commandExecution/requestApproval') {
+    if (request.method === 'item/tool/requestUserInput') {
+      const questions = request.params.questions.map(codexQuestion)
+      this.questions.set(approvalId, (given) => {
+        // (Not a very short one, which would blank out every word it's part of)
+        for (const question of questions) if (question.secret) for (const value of given.answers[question.id] ?? []) if (value.length >= 4) this.secrets.add(value)
+        // No answer at all: why, in place of each answer, so Codex doesn't take it for a skip
+        const why = given.unanswered ? [describeAnswers(questions, given)] : undefined
+        server.respond(request, { answers: Object.fromEntries(questions.map((question) => [question.id, { answers: why ?? given.answers[question.id] ?? [] }])) })
+      })
+      this.events.push({ type: 'question.asked', requestId: approvalId, itemId, questions })
+    } else if (request.method === 'item/commandExecution/requestApproval') {
       const { command, cwd, reason } = request.params
       this.approvals.set(approvalId, (decision) => server.respond(request, { decision: decision === 'allow' ? 'accept' : 'decline' }))
       this.events.push({ type: 'approval.requested', approvalId, itemId, request: { tool: 'command', input: { command, cwd, reason } } })
@@ -388,6 +432,17 @@ class CodexSession implements HarnessSession {
       this.approvals.set(approvalId, (decision) => server.respond(request, { decision: decision === 'allow' ? 'accept' : 'decline' }))
       this.events.push({ type: 'approval.requested', approvalId, itemId, request: { tool: 'file_change', input: { reason } } })
     }
+  }
+}
+
+/** One of request_user_input's questions. `isOther`: Codex takes an answer of the user's own as well as its options */
+export function codexQuestion({ id, header, question, isOther, isSecret, options }: ToolRequestUserInputParams['questions'][number]): Question {
+  const choices = (options ?? []).map(({ label, description }) => ({ label, ...(description ? { description } : {}) }))
+  return {
+    id, question, options: choices,
+    ...(header ? { header } : {}),
+    ...(choices.length > 0 && !isOther ? { noOther: true } : {}),
+    ...(isSecret ? { secret: true } : {}),
   }
 }
 

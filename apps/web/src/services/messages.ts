@@ -1,6 +1,9 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { ref, watch, type Ref } from "vue";
-import { eventsChannel, RpcError, turnTimings, turnUsage, type Channel, type Envelope, type FileChange, type Item, type NewThread, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput } from "@patisserie/core";
+import {
+  eventsChannel, RpcError, turnTimings, turnUsage,
+  type Channel, type Envelope, type FileChange, type Item, type NewThread, type Question, type QuestionAnswers, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput,
+} from "@patisserie/core";
 
 import { projectMessages, type PendingApprovals } from "@/lib/thread-projection";
 import type { ComposerOptions } from "./composer";
@@ -39,7 +42,38 @@ export type MessagePart =
   | ToolPart
   | { type: 'media'; url: string; mimeType: string; alt?: string }
   | ImagePart
-  | SecretPart;
+  | SecretPart
+  | QuestionPart
+  | PagePart
+  | ArtifactPart;
+
+/**
+ * The agent asking the user something (Claude's AskUserQuestion, Codex's request_user_input, `meshd
+ * ask-user`). `waiting`: for an answer; `answered`; `unanswered`: dismissed, replied to in chat
+ * instead, or the agent stopped waiting (its turn ended)
+ */
+export type QuestionPart = {
+  type: 'question';
+  requestId: string;
+  questions: Question[];
+  state: 'waiting' | 'answered' | 'unanswered';
+  /** Once it's answered (a secret answer isn't kept) */
+  answers?: QuestionAnswers;
+};
+
+/** A page the agent showed (`meshd show-page`): an HTML file on the thread's node, run in a sandboxed frame */
+export type PagePart = {
+  type: 'page';
+  id: string;
+  /** On the thread's node, read with fs.read */
+  path?: string;
+  title?: string;
+  state: 'done' | 'error';
+  error?: string;
+};
+
+/** A page Claude published to the user's claude.ai account (Claude Code's Artifact tool): a link to it */
+export type ArtifactPart = { type: 'artifact'; id: string; url: string; title: string };
 
 /**
  * The agent asking for a secret (`meshd request-secret`): the user gives it privately, and it goes to
@@ -483,6 +517,22 @@ export class Messages {
     const thread = this.threads.get(threadId);
     if (!thread) throw new Error('That thread is gone');
     await (await this.rpc(thread)).call('secret.provide', { threadId, requestId, ...(value ? { value } : {}) });
+  }
+
+  /**
+   * Answer a question the thread's agent asked (or say it won't be: `unanswered`). Goes to the
+   * thread's node, which hands it to the agent
+   */
+  public async answerQuestion(threadId: string, requestId: string, answers: QuestionAnswers): Promise<void> {
+    const thread = this.threads.get(threadId);
+    if (!thread) throw new Error('That thread is gone');
+    try {
+      await (await this.rpc(thread)).call('question.answer', { threadId, requestId, ...answers });
+    } catch (error) {
+      // A server from before questions: its agent's questions can still be answered by writing to it
+      if (error instanceof RpcError && error.code === RpcError.METHOD_NOT_FOUND) throw new Error('This server can’t take answers yet: update it, or reply in the chat');
+      throw error;
+    }
   }
 
   /** The RPC client for where the thread is reached: its server */

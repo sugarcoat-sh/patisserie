@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { configFromEnv, runDirFromEnv } from './config'
 import { callLocal, isServing } from './local'
 import { startMeshd } from './meshd'
+import { parseShowArgs, readPage } from './threads/pages'
 import { quietExperimentalWarnings } from './platform'
 
 quietExperimentalWarnings()
@@ -25,6 +26,13 @@ const USAGE = `Usage:
   meshd request-secret <NAME> [what it's for]
                                   From an agent's shell: ask the user for a secret. Waits for
                                   their answer and prints the file it's in.
+  meshd ask-user [options] <question>
+                                  From an agent's shell: ask the user a question, with options
+                                  to pick from (--option "<label>: <meaning>"). Waits for their
+                                  answer and prints it.
+  meshd show-page [--title <text>] <file.html>
+                                  From an agent's shell: show the user a self-contained HTML
+                                  page in the conversation.
   meshd help                      Show this.
 
 Configured with MESHD_* environment variables; see the meshd README.`
@@ -39,16 +47,18 @@ if (verb === 'help' || verb === '--help' || verb === '-h') {
   process.exit(0)
 }
 
-const LOCAL_COMMANDS = ['request-link', 'spawn-thread', 'send-thread', 'thread-status', 'request-secret']
+const LOCAL_COMMANDS = ['request-link', 'spawn-thread', 'send-thread', 'thread-status', 'request-secret', 'ask-user', 'show-page']
 /** Commands about the thread an agent is in: its id goes first */
-const THREAD_COMMANDS = ['spawn-thread', 'send-thread', 'thread-status', 'request-secret']
+const THREAD_COMMANDS = ['spawn-thread', 'send-thread', 'thread-status', 'request-secret', 'ask-user', 'show-page']
 
 if (LOCAL_COMMANDS.includes(verb)) {
   const socket = process.env.MESHD_SOCKET ?? join(runDirFromEnv(), 'meshd.sock')
   try {
     // `-` for the prompt (or message): read it from stdin, which suits long ones
     const words = rest.at(-1) === '-' ? [...rest.slice(0, -1), await readStdin()] : rest
-    const args = THREAD_COMMANDS.includes(verb) ? [process.env.MESHD_THREAD_ID ?? '', ...words] : words
+    // A page is read here, as the agent, rather than by meshd (which may be root): see threads/pages.ts
+    const page = verb === 'show-page' ? showArgs(words) : words
+    const args = THREAD_COMMANDS.includes(verb) ? [process.env.MESHD_THREAD_ID ?? '', ...page] : page
     console.log(await callLocal(socket, verb, args))
     process.exit(0)
   } catch (error) {
@@ -60,6 +70,12 @@ if (LOCAL_COMMANDS.includes(verb)) {
 if (verb !== 'run' || rest.length > 0) {
   console.error(`Unknown command: ${args.join(' ')}\n\n${USAGE}`)
   process.exit(2)
+}
+
+/** `show-page`'s arguments as meshd takes them: the page's path, its title (or none), and its HTML */
+function showArgs(words: string[]): string[] {
+  const { file, title } = parseShowArgs(process.cwd(), words)
+  return [file, title ?? '', readPage(file)]
 }
 
 async function readStdin(): Promise<string> {

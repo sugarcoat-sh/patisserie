@@ -34,6 +34,8 @@ import { Checkpoints } from './threads/checkpoints'
 import { ChildLog, ChildThreads } from './threads/children'
 import { EventLog } from './threads/event-log'
 import { reportToParent, ThreadFeed } from './threads/feed'
+import { pagesContext } from './threads/pages'
+import { askContext } from './threads/questions'
 import { HomeFiles } from './home-files'
 import { Secrets } from './secrets'
 import { adoptThreadUser, agentHome, claudeDir, giveToThreadUser, giveTreeToThreadUser, letThreadUserThrough } from './thread-user'
@@ -157,6 +159,15 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       if (!name) throw new Error('Usage: meshd request-secret <NAME> "<what it’s for>"')
       return threads.requestSecret(from, name, reason.join(' '))
     },
+    'ask-user': ([from, ...args]) => {
+      if (!from) throw new Error('Run this from a thread’s agent: it needs MESHD_THREAD_ID')
+      return threads.askUser(from, args)
+    },
+    // The CLI reads the page (as the agent) and sends its path, title and HTML
+    'show-page': async ([from, file = '', title = '', html = '']) => {
+      if (!from) throw new Error('Run this from a thread’s agent: it needs MESHD_THREAD_ID')
+      return threads.showPage(from, { file, html, ...(title ? { title } : {}) })
+    },
   })
   // The agent's `meshd …` commands come from the thread user
   giveToThreadUser(socket)
@@ -168,6 +179,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const context = () => [
     ssh && [ssh.context(), `To reach another node over ssh, run \`${cli} request-link <node name> "<why>"\`; once linked, its host is \`<node name>.mesh\`.`].filter(Boolean).join('\n'),
     config.bridge ? '' : spawnContext(cli, delegation?.candidates().map((node) => node.name) ?? []),
+    config.bridge ? '' : pagesContext(cli),
   ].filter(Boolean).join('\n\n')
 
   const eventLog = new EventLog(join(config.stateDir, 'meshd.db'))
@@ -185,6 +197,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     onTurnEnded: (meta, status, turnId) => delegation?.turnEnded(meta, status, turnId),
     onRecorded: usage.recorder(eventLog),
     imageDir: join(config.stateDir, 'images'),
+    pageDir: join(config.stateDir, 'pages'),
+    askContext: askContext(cli),
     scratchDir: join(config.stateDir, 'scratch'),
     secrets,
     files,

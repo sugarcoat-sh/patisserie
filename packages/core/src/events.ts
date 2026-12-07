@@ -133,6 +133,72 @@ export type Item = ItemBase & (
 )
 
 /**
+ * A page the agent made to show the user (`meshd show-page`): a chart, an interactive demo, a mockup.
+ * A copy of its HTML is kept as a file on the thread's node and read with `fs.read`, like an image's,
+ * and the app shows it in a sandboxed frame of its own. It travels as a tool call of meshd's
+ * (`pageCall`), so an app from before pages shows it as a step; `pageOf` reads one
+ */
+export type PageItem = {
+  /** The copy on the thread's node */
+  path: string
+  /** What the page is called: its <title>, or what the agent named it */
+  title?: string
+}
+
+const PAGE_SERVER = 'meshd'
+const PAGE_TOOL = 'show-page'
+
+/** A page shown, as the item recorded for it */
+export function pageCall(id: string, page: PageItem): Item {
+  return { id, kind: 'tool_call', status: 'completed', server: PAGE_SERVER, name: PAGE_TOOL, input: page, output: 'Shown in the conversation' }
+}
+
+/** The page an item shows, if it's one */
+export function pageOf(item: Item): PageItem | undefined {
+  if (item.kind !== 'tool_call' || item.server !== PAGE_SERVER || item.name !== PAGE_TOOL) return undefined
+  const { path, title } = (item.input ?? {}) as Partial<PageItem>
+  return typeof path === 'string' ? { path, ...(typeof title === 'string' && title ? { title } : {}) } : undefined
+}
+
+/**
+ * A question the agent asks the user (Claude's AskUserQuestion, Codex's request_user_input, or
+ * `meshd ask-user`), usually with answers to pick from
+ */
+export type Question = {
+  /** What its answer is keyed by */
+  id: string
+  /** A short label for it, such as "Library" */
+  header?: string
+  question: string
+  /** Answers to pick from. None: the user writes one */
+  options: QuestionOption[]
+  /** More than one option may be picked */
+  multiSelect?: boolean
+  /** Only the options will do: the user can't write an answer of their own */
+  noOther?: boolean
+  /** The answer is a secret (a password): it goes to the agent, never into the thread's log */
+  secret?: boolean
+}
+
+export type QuestionOption = {
+  label: string
+  /** What picking it means */
+  description?: string
+  /** Markdown shown while it's picked or pointed at: a mockup, a snippet, to compare the options by */
+  preview?: string
+}
+
+/**
+ * How the user answered a question, by question id: the options they picked and anything they wrote
+ * themselves (empty: they skipped that one). `unanswered`: they didn't answer at all. They dismissed
+ * it, wrote to the agent in chat instead, or the agent stopped waiting (its turn ended)
+ */
+export type QuestionAnswers = {
+  answers: Record<string, string[]>
+  unanswered?: 'dismissed' | 'replied_in_chat' | 'expired'
+}
+
+/**
  * An image the agent made (Codex's image generation), looked at (a file it opened), or got back from a
  * tool (a screenshot). Stored as a file on the thread's node and read with `fs.read`, so the event log
  * holds a path, not the picture. `data` only passes from a harness adapter to Threads, which saves it
@@ -171,6 +237,14 @@ export type ThreadEvent =
    */
   | { type: 'secret.requested'; requestId: string; name: string; reason: string; turnId?: string }
   | { type: 'secret.resolved'; requestId: string; name: string; provided: boolean; by: Pubkey }
+  /**
+   * The agent asked the user something and waits for the answer (`question.answer`). `itemId`: the
+   * tool call that asks, when the harness has one (Claude's AskUserQuestion), which the question is
+   * shown in place of. `turnId`: the turn it came in, if one was running
+   */
+  | { type: 'question.asked'; requestId: string; questions: Question[]; itemId?: string; turnId?: string }
+  /** The answer, as the agent got it, except that a secret question's answer isn't kept */
+  | ({ type: 'question.answered'; requestId: string; by: Pubkey } & QuestionAnswers)
 
 /** A durable event as stored: numbered per thread */
 export type Envelope<T = ThreadEvent> = { seq: number; threadId: string; ts: number } & T
@@ -232,6 +306,8 @@ export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
     // Asked between turns, the thread waits on no one: only a running turn waits for the answer
     case 'secret.requested': return meta.activity === 'idle' ? next : { ...next, activity: 'awaiting_approval' }
     case 'secret.resolved': return meta.activity === 'awaiting_approval' ? { ...next, activity: 'running_tool' } : next
+    case 'question.asked': return meta.activity === 'idle' ? next : { ...next, activity: 'awaiting_approval' }
+    case 'question.answered': return meta.activity === 'awaiting_approval' ? { ...next, activity: 'running_tool' } : next
     case 'item.completed': return event.item.kind === 'assistant_message' ? { ...next, preview: event.item.text } : next
     default: return next
   }

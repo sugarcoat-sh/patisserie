@@ -77,9 +77,12 @@ const start = computed(() => replyStart(props.message.parts))
 const folded = computed(() => Boolean(props.message.turnDone && app.settings.collapseFinishedWork.value && start.value > 0))
 const workOpen = ref(false)
 
-/** Folded, the work hides; but not the images made during it, which show above the reply */
-/** Parts that stay in sight when the work around them folds: pictures, and a secret the agent still waits for */
-const staysShown = (part: MessagePart) => isShownImage(part) || (part.type === 'secret' && part.state === 'waiting')
+/**
+ * Parts that stay in sight when the work around them folds, above the reply: pictures, pages and
+ * artifacts the agent showed, and a secret or an answer it still waits for
+ */
+const staysShown = (part: MessagePart) => isShownImage(part) || part.type === 'page' || part.type === 'artifact'
+  || ((part.type === 'secret' || part.type === 'question') && part.state === 'waiting')
 const workSegments = computed(() => segment(props.message.parts.slice(0, start.value)).filter((entry) => !(entry.type === 'part' && staysShown(entry.part))))
 const shownSegments = computed((): Segment[] => {
   if (!folded.value) return segment(props.message.parts)

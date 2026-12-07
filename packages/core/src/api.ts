@@ -1,6 +1,6 @@
 import type { Pubkey } from './keys'
 import type { Capability, Delegation, HarnessId } from './mesh'
-import type { ApprovalPolicy, Decision, FileChange, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
+import type { ApprovalPolicy, Decision, FileChange, QuestionAnswers, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
 import type { TurnUsage } from './usage'
 import type { HomeFile, Secret } from './vault'
 
@@ -260,6 +260,11 @@ export type Api = {
    * The secret goes to the thread's node only: not into its log, nor to other devices
    */
   'secret.provide': (params: { threadId: string; requestId: string; value?: string }) => void
+  /**
+   * Admins: answer a question the thread's agent asked (`question.asked`), or say why there's no
+   * answer (`unanswered`: `dismissed`). A node from before questions answers "method not found"
+   */
+  'question.answer': (params: { threadId: string; requestId: string } & QuestionAnswers) => void
   /**
    * Admins only: start signing a harness in. The credentials it ends with go to the caller, for the
    * vault. With `purpose: 'limits'` (only where `harness.limits` says `canSignIn`), the node keeps the

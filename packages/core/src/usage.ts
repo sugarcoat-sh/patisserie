@@ -42,15 +42,17 @@ export function turnTimings(events: Envelope[]): Map<string, TurnTiming> {
         if (turn) settle(turn, event.ts, [...open.values()].includes(turn))
         break
       }
-      // The agent waits for a secret as it waits for an approval
-      case 'secret.requested': {
+      // The agent waits for a secret, or an answer, as it waits for an approval
+      case 'secret.requested':
+      case 'question.asked': {
         const turn = event.turnId ? turns.get(event.turnId) : undefined
         if (!turn || turn.ended) break
         turn.waitingSince ??= event.ts
         open.set(event.requestId, turn)
         break
       }
-      case 'secret.resolved': {
+      case 'secret.resolved':
+      case 'question.answered': {
         const turn = open.get(event.requestId)
         open.delete(event.requestId)
         if (turn) settle(turn, event.ts, [...open.values()].includes(turn))

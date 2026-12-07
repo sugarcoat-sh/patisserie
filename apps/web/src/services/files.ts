@@ -31,6 +31,9 @@ const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg
 /** An image file's type, from its extension; undefined for anything else */
 export const imageType = (path: string): string | undefined => IMAGE_TYPES[path.split('.').at(-1)?.toLowerCase() ?? ''];
 
+/** The biggest page read to show: a little over what `meshd show-page` takes */
+const PAGE_LIMIT = 6 * 1024 * 1024;
+
 /** How long a server's list of containers is trusted, for working out host paths */
 const CHILDREN_TTL_MS = 60_000;
 
@@ -52,6 +55,7 @@ export class Files {
   private readonly children = new Map<string, { at: number; list: Promise<SpawnedChild[]> }>();
   private readonly changes = new Map<string, Promise<TurnChanges>>();
   private readonly images = new Map<string, Promise<string>>();
+  private readonly pages = new Map<string, Promise<string>>();
 
   public constructor(deps: FilesDeps) {
     this.storage = deps.storage;
@@ -109,6 +113,26 @@ export class Files {
       this.images.set(key, url);
     }
     return url;
+  }
+
+  /**
+   * A page the agent showed (`meshd show-page`): its HTML, read with `fs.read` and kept for as long as
+   * the app is open, since a shown page never changes
+   */
+  public page(threadId: string, path: string): Promise<string> {
+    const key = `${threadId}:${path}`;
+    let html = this.pages.get(key);
+    if (!html) {
+      html = this.read(threadId, path, PAGE_LIMIT).then((file) => {
+        if (file.truncated) throw new Error(`Too big to show (${Math.round(file.size / 1_048_576)} MB)`);
+        if (file.binary || file.text === undefined) throw new Error('It isn’t a page');
+        return file.text;
+      });
+      // A failure isn't kept: the node may be back next time
+      html.catch(() => this.pages.delete(key));
+      this.pages.set(key, html);
+    }
+    return html;
   }
 
   public async list(threadId: string, path: string): Promise<{ path: string; entries: FsEntry[] }> {

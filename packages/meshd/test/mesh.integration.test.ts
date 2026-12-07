@@ -267,6 +267,15 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   const resolved = childEvents.find((event) => event.type === 'secret.resolved')
   await waitFor(() => resolved && 'seq' in resolved && listed.get(childThread)!.meta.headSeq >= resolved.seq)
 
+  // Its agent asks the user a question (`meshd ask-user`): the answer goes back through the node the same way
+  const questioning = callLocal(childSocket, 'ask-user', [childThread, '--option', 'Staging', '--option', 'Production', 'Where to?'])
+  const question = await waitFor(() => childEvents.find((event) => event.type === 'question.asked'))
+  expect(question).toMatchObject({ questions: [{ question: 'Where to?', options: [{ label: 'Staging' }, { label: 'Production' }] }] })
+  await rpc.call('question.answer', { threadId: childThread, requestId: question.type === 'question.asked' ? question.requestId : '', answers: { answer: ['Staging'] } })
+  expect(await questioning).toBe('The user answered: Staging')
+  const answered = await waitFor(() => childEvents.find((event) => event.type === 'question.answered'))
+  await waitFor(() => 'seq' in answered && listed.get(childThread)!.meta.headSeq >= answered.seq)
+
   // The next message goes to the node too, which passes it on
   const sent = await rpc.call('turn.send', { threadId: childThread, turnId: crypto.randomUUID(), input: [{ type: 'text', text: 'again' }], basedOn: listed.get(childThread)!.meta.headSeq, mode: 'queue' })
   expect(sent).toEqual({ ok: true })

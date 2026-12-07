@@ -1,10 +1,10 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 import {
-  RpcError, SECRET_NAME, summarize,
+  RpcError, SECRET_NAME, pageCall, summarize,
   type BackgroundTask, type Channel, type ChildMessage, type Decision, type DeletedThread, type Envelope, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
-  type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
+  type Question, type QuestionAnswers, type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
 import type { Credentials } from '../credentials'
@@ -14,6 +14,8 @@ import type { HomeFiles } from '../home-files'
 import type { Secrets } from '../secrets'
 import type { Checkpoints } from './checkpoints'
 import type { EventLog } from './event-log'
+import { PAGE_MAX_BYTES, pageTitle, type ShownPage } from './pages'
+import { ASK_WAIT_MS, cleanAnswers, describeAnswers, parseAskArgs, withoutSecrets } from './questions'
 
 export type ThreadsDeps = {
   log: EventLog
@@ -39,12 +41,25 @@ export type ThreadsDeps = {
   secrets?: Secrets
   /** The vault's home files, written before each harness starts: only in a container of its own */
   files?: HomeFiles
+  /** Where pages the agent shows (`meshd show-page`) are copied, one folder per thread, so the log holds their path */
+  pageDir?: string
+  /** What an agent whose harness has no question tool of its own is told about `meshd ask-user` */
+  askContext?: string
 }
 
 /** How long `meshd request-secret` waits for the user before saying it's still waiting: inside a harness's usual command timeout (Claude Code's is 2 minutes) */
 export const SECRET_WAIT_MS = 100_000
 
 type Turn = { turnId: string; input: UserInput[]; by: Pubkey }
+
+/** A question the agent waits on the user to answer, and where the answer goes: its harness, or a `meshd ask-user` */
+type Asked = { threadId: string; questions: Question[]; deliver: (answers: QuestionAnswers) => void }
+
+/**
+ * A `meshd ask-user` question's answer, for the command: it may have stopped waiting (harnesses time
+ * commands out) before the answer came, and is run again with `--wait` to pick it up
+ */
+type Mailbox = { threadId: string; questions: Question[]; answers?: QuestionAnswers; waiters: Set<(answers: QuestionAnswers) => void> }
 
 /** What the agent of a thread with no folder of the user's is told about where it is */
 const SCRATCH_CONTEXT = [
@@ -85,6 +100,12 @@ export class Threads {
   private readonly deletedThreads = new Map<string, DeletedThread>()
   /** Every thread's stream at once (the parent, keeping a copy) */
   private readonly followers = new Set<(message: ChildMessage) => void>()
+  /**
+   * Questions agents wait on, by request id. Only in memory: one asked before a restart has no one
+   * waiting for its answer any more, and its turn has ended
+   */
+  private readonly asked = new Map<string, Asked>()
+  private readonly mailboxes = new Map<string, Mailbox>()
 
   private constructor(deps: ThreadsDeps) {
     this.deps = deps
@@ -176,6 +197,8 @@ export class Threads {
     this.deps.log.deleteThread(threadId, deleted.deletedAt)
     this.deletedThreads.set(threadId, deleted)
     if (this.deps.imageDir) rmSync(join(this.deps.imageDir, threadId), { recursive: true, force: true })
+    if (this.deps.pageDir) rmSync(join(this.deps.pageDir, folderName(threadId)), { recursive: true, force: true })
+    this.forgetQuestions(threadId)
     // Its scratch folder is the thread's alone, so it goes with it (one it was given, a container's
     // /workspace, stays). Only ever one made by scratchFolder, whose id was checked
     if (thread.meta.scratch && this.deps.scratchDir && thread.meta.cwd === join(this.deps.scratchDir, threadId)) rmSync(thread.meta.cwd, { recursive: true, force: true })
@@ -200,6 +223,10 @@ export class Threads {
    */
   public send({ threadId, turnId, input, by, basedOn, mode }: Turn & { threadId: string; basedOn: number; mode: 'steer' | 'queue' }): SendResult {
     const thread = this.get(threadId)
+    if (mode === 'queue' && basedOn !== thread.meta.headSeq) return { error: 'stale', headSeq: thread.meta.headSeq }
+    // Writing to the agent while it waits on a question answers it: the agent stops waiting and reads
+    // the message instead (an app from before questions can't answer them any other way)
+    if (thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
     if (mode === 'steer') {
       if (!thread.turn) return { error: 'turn_ended' }
       // A harness that can't steer gets the input as the next turn. Never interrupt-and-resend: that loses work
@@ -208,8 +235,6 @@ export class Threads {
         thread.session?.send(input)
         return { ok: true }
       }
-    } else if (basedOn !== thread.meta.headSeq) {
-      return { error: 'stale', headSeq: thread.meta.headSeq }
     }
 
     const turn = { turnId, input, by }
@@ -233,11 +258,15 @@ export class Threads {
   /**
    * Tell the agent something without the user (a thread it started has finished, or the thread that
    * started it has more to do): steers the running turn when the harness can take that, else starts
-   * the next turn, or queues behind it. Returns the turn it lands in
+   * the next turn, or queues behind it. Returns the turn it lands in. `answers`: it's from someone who
+   * could answer the agent's questions (the thread that started this one), so like a message from the
+   * user it answers any it waits on: a thread started to work unwatched can't be left waiting on a
+   * user who isn't there
    */
-  public notify(threadId: string, text: string, by: Pubkey): string {
+  public notify(threadId: string, text: string, by: Pubkey, { answers = false }: { answers?: boolean } = {}): string {
     const thread = this.get(threadId)
     const input: UserInput[] = [{ type: 'text', text }]
+    if (answers && thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
     if (thread.turn && this.adapter(thread.meta.harness).supports.steer && thread.session) {
       this.append(thread, userMessage(thread.turn.id, input))
       thread.session.send(input)
@@ -292,6 +321,76 @@ export class Threads {
     if (value) secrets.give(threadId, request.name, value)
     else secrets.decline(threadId, request.name)
     this.append(thread, { type: 'secret.resolved', requestId, name: request.name, provided: Boolean(value), by })
+  }
+
+  /**
+   * The user's answer to a question the agent asked. Only while the agent still waits for it: one from
+   * a turn that has since ended (or from before a restart) can't be answered
+   */
+  public answerQuestion(threadId: string, requestId: string, given: QuestionAnswers, by: Pubkey): void {
+    const thread = this.get(threadId)
+    const asked = this.asked.get(requestId)
+    if (!asked || asked.threadId !== threadId) {
+      // Still open in the log (asked before a restart, between turns, which no turn's end closed): it's closed now
+      if (this.isOpenQuestion(threadId, requestId)) this.append(thread, { type: 'question.answered', requestId, answers: {}, unanswered: 'expired', by: this.deps.node })
+      throw RpcError.invalid('The agent isn’t waiting for that answer any more')
+    }
+    this.settle(thread, requestId, asked, cleanAnswers(asked.questions, given), by)
+  }
+
+  /**
+   * `meshd ask-user`: ask the user, and wait a while for the answer, in words for the agent. Rejects
+   * when the user hasn't answered yet; the same request (`--wait <id>`) picks the answer up later
+   */
+  public async askUser(threadId: string, argv: string[]): Promise<string> {
+    const thread = this.get(threadId)
+    const args = parseAskArgs(argv)
+    const requestId = 'wait' in args ? args.wait : crypto.randomUUID()
+    let mailbox = this.mailboxes.get(requestId)
+    if ('wait' in args) {
+      if (!mailbox || mailbox.threadId !== threadId) throw new Error(`No question ${requestId} is waiting for an answer. Ask it again`)
+    } else {
+      // Between turns too (a command the agent left running in the background asks): it's a message of its own
+      const box: Mailbox = { threadId, questions: [args.question], waiters: new Set() }
+      this.mailboxes.set(requestId, mailbox = box)
+      this.ask(thread, requestId, box.questions, undefined, (answers) => {
+        box.answers = answers
+        for (const waiter of box.waiters) waiter(answers)
+      })
+    }
+    const answers = mailbox.answers ?? await waitForAnswer(mailbox, ASK_WAIT_MS)
+    if (!answers) throw new Error(`Still waiting for the user to answer. Run ask-user again with \`--wait ${requestId}\` to keep waiting.`)
+    this.mailboxes.delete(requestId)
+    return describeAnswers(mailbox.questions, answers)
+  }
+
+  /**
+   * `meshd show-page`: show the user a page in the conversation, as part of the turn running now. The
+   * command read it (as the agent), so this never opens the agent's file itself
+   */
+  public showPage(threadId: string, { file, title, html }: ShownPage): string {
+    const thread = this.get(threadId)
+    const turn = thread.turn
+    if (!turn) throw new Error('Show a page while you’re working on a turn')
+    if (!this.deps.pageDir) throw new Error('This node can’t show pages')
+    if (Buffer.byteLength(html) > PAGE_MAX_BYTES) throw new Error(`A page can be at most ${PAGE_MAX_BYTES / 1024 / 1024} MB`)
+    const id = crypto.randomUUID()
+    const folder = join(this.deps.pageDir, folderName(threadId))
+    const path = join(folder, `${id}.html`)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(path, html)
+    this.append(thread, { type: 'item.completed', turnId: turn.id, item: pageCall(id, { path, title: title ?? pageTitle(html) ?? basename(file) }) })
+    return 'The page is showing in the conversation.'
+  }
+
+  /** Whether the log has a question asked and not answered */
+  private isOpenQuestion(threadId: string, requestId: string): boolean {
+    let open = false
+    for (const event of this.deps.log.since(threadId, 0)) {
+      if (event.type === 'question.asked' && event.requestId === requestId) open = true
+      if (event.type === 'question.answered' && event.requestId === requestId) open = false
+    }
+    return open
   }
 
   /** Requests for secrets the user hasn't answered yet, from the log, so they outlive a restart */
@@ -406,8 +505,18 @@ export class Threads {
     const after = turn.before && await this.checkpoint(thread, `${turn.id}/after`)
     if (thread.deleted) return
     const checkpoint = turn.before && after ? { before: turn.before, after } : undefined
+    // Nothing waits on a question once its turn is over (it was stopped, or the harness went). An
+    // answer to `meshd ask-user` that came after the command stopped waiting, and wasn't picked up,
+    // goes to the agent as the next message, rather than nowhere
+    this.settleQuestions(thread, 'expired', this.deps.node)
+    const late = [...this.mailboxes.values()].filter((box) => box.threadId === thread.meta.id && box.answers && !box.answers.unanswered)
+    this.forgetQuestions(thread.meta.id)
     this.append(thread, { type: 'turn.completed', turnId: turn.id, status, usage, error, checkpoint })
     thread.turn = null
+    for (const box of late) {
+      const text = `(meshd: the answer to the question you asked with ask-user, “${box.questions[0]?.question ?? ''}”, came after you stopped waiting. ${describeAnswers(box.questions, box.answers!)})`
+      thread.queued.unshift({ turnId: crypto.randomUUID(), input: [{ type: 'text', text }], by: this.deps.node })
+    }
     try {
       this.deps.onTurnEnded?.(thread.meta, status, turn.id)
     } catch (error) {
@@ -438,7 +547,12 @@ export class Threads {
       resume: this.deps.log.resumeToken(id),
       // The thread's id, so the commands its agent runs (`meshd spawn-thread`) know which thread asks
       env: { ...thread.sessionEnv, ...secrets?.env, MESHD_THREAD_ID: id },
-      context: [this.deps.context(), thread.meta.scratch ? SCRATCH_CONTEXT : '', secrets?.context].filter(Boolean).join('\n\n'),
+      context: [
+        this.deps.context(),
+        thread.meta.scratch ? SCRATCH_CONTEXT : '',
+        secrets?.context,
+        this.adapter(harness).asks ? '' : this.deps.askContext,
+      ].filter(Boolean).join('\n\n'),
     })
     void this.pump(thread, thread.session)
     return thread.session
@@ -468,6 +582,8 @@ export class Threads {
         continue
       }
       const turn = thread.turn
+      // A question with no turn to belong to: no one is told, so the harness mustn't wait for an answer
+      if (!turn && event.type === 'question.asked') session.answer?.(event.requestId, { answers: {}, unanswered: 'expired' })
       // Nothing from a replaced session belongs to the turn now running
       if (!turn) continue
       switch (event.type) {
@@ -477,6 +593,9 @@ export class Threads {
           break
         case 'turn.ended':
           await this.endTurn(thread, event)
+          break
+        case 'question.asked':
+          this.ask(thread, event.requestId, event.questions, event.itemId, (answers) => session.answer?.(event.requestId, answers))
           break
         default:
           this.append(thread, event.type === 'approval.requested'
@@ -506,6 +625,31 @@ export class Threads {
     } catch (error) {
       return { ...rest, error: `The image couldn’t be saved: ${(error as Error).message}` }
     }
+  }
+
+  /** Record a question the agent asks, and where its answer goes */
+  private ask(thread: Thread, requestId: string, questions: Question[], itemId: string | undefined, deliver: Asked['deliver']): void {
+    this.asked.set(requestId, { threadId: thread.meta.id, questions, deliver })
+    this.append(thread, { type: 'question.asked', requestId, questions, ...(itemId ? { itemId } : {}), ...(thread.turn ? { turnId: thread.turn.id } : {}) })
+  }
+
+  /** Answer a question: to whoever waits on it, and in the log (but not a secret answer) */
+  private settle(thread: Thread, requestId: string, asked: Asked, answers: QuestionAnswers, by: Pubkey): void {
+    this.asked.delete(requestId)
+    asked.deliver(answers)
+    this.append(thread, { type: 'question.answered', requestId, ...withoutSecrets(asked.questions, answers), by })
+  }
+
+  /** Every question the thread's agent waits on, left unanswered */
+  private settleQuestions(thread: Thread, unanswered: NonNullable<QuestionAnswers['unanswered']>, by: Pubkey): void {
+    for (const [requestId, asked] of this.asked) {
+      if (asked.threadId === thread.meta.id) this.settle(thread, requestId, asked, { answers: {}, unanswered }, by)
+    }
+  }
+
+  private forgetQuestions(threadId: string): void {
+    for (const [requestId, asked] of this.asked) if (asked.threadId === threadId) this.asked.delete(requestId)
+    for (const [requestId, mailbox] of this.mailboxes) if (mailbox.threadId === threadId) this.mailboxes.delete(requestId)
   }
 
   /** The harness's name for the thread replaces the first prompt, but never a title the user gave it */
@@ -595,6 +739,22 @@ export class Threads {
 export function applyDelta(item: Item | undefined, { field, chunk }: Extract<LiveEvent, { type: 'item.delta' }>): void {
   if (field === 'text' && (item?.kind === 'assistant_message' || item?.kind === 'reasoning')) item.text = (item.text ?? '') + chunk
   if (field === 'output' && item?.kind === 'command') item.output = (item.output ?? '') + chunk
+}
+
+/** A thread's own folder (of pages), named by its id: ids come from clients */
+const folderName = (threadId: string) => threadId.replace(/[^\w.-]/g, '_')
+
+/** The answer to a `meshd ask-user` question, once it comes; undefined if it doesn't within `ms` */
+function waitForAnswer(mailbox: Mailbox, ms: number): Promise<QuestionAnswers | undefined> {
+  return new Promise((resolve) => {
+    const done = (answers?: QuestionAnswers) => {
+      clearTimeout(timer)
+      mailbox.waiters.delete(done)
+      resolve(answers)
+    }
+    const timer = setTimeout(done, ms)
+    mailbox.waiters.add(done)
+  })
 }
 
 const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg' }

@@ -1,6 +1,6 @@
-import { turnTimings, workedMs, type Envelope, type Item, type ThreadMeta, type TurnTiming, type UserInput } from '@patisserie/core'
+import { pageOf, turnTimings, workedMs, type Envelope, type Item, type ThreadMeta, type TurnTiming, type UserInput } from '@patisserie/core'
 
-import type { Message, MessagePart, SecretPart, ToolKind, ToolState } from '@/services/messages'
+import type { ArtifactPart, Message, MessagePart, QuestionPart, SecretPart, ToolKind, ToolState } from '@/services/messages'
 import type { ThreadStatus } from '@/services/threads'
 
 /*
@@ -15,18 +15,44 @@ import type { ThreadStatus } from '@/services/threads'
 /** Approvals waiting on the user, by the item (tool call) they're about */
 export type PendingApprovals = Map<string, string>
 
-/** What goes in the conversation, in order: the agent's items, and its requests for secrets */
+/** What goes in the conversation, in order: the agent's items, and its requests for secrets and questions */
 type Entry =
   | { item: Item; at: number; turnId: string; completedAt?: number }
   | { secret: SecretPart; at: number; turnId: string }
+  | { question: QuestionPart; at: number; turnId: string }
 
 export function projectMessages(threadId: string, events: Envelope[], live: Map<string, Item>, approvals: PendingApprovals): Message[] {
   const items = new Map<string, Entry>()
   const turns = turnTimings(events)
   /** Turns the agent started itself: no message of the user's begins them, so their first reply says why */
   const woken = new Set<string>()
+  /**
+   * Questions, by request id; and those asked by a tool call (Claude's AskUserQuestion), by the call,
+   * which they're shown in place of. The question can come before its call (the harness asks while
+   * its call is still on its way), so until the call comes it stands on its own, and moves when it does
+   */
+  const questions = new Map<string, QuestionPart>()
+  const asking = new Map<string, QuestionPart>()
+  const awaitingCall = new Map<string, QuestionPart>()
   for (const event of events) {
     if (event.type === 'turn.started' && event.origin === 'harness') woken.add(event.turnId)
+    if (event.type === 'question.asked') {
+      const question: QuestionPart = { type: 'question', requestId: event.requestId, questions: event.questions, state: 'waiting' }
+      questions.set(event.requestId, question)
+      if (event.itemId && items.has(event.itemId)) asking.set(event.itemId, question)
+      else {
+        items.set(`question:${event.requestId}`, { question, at: event.ts, turnId: event.turnId ?? `question:${event.requestId}` })
+        if (event.itemId) awaitingCall.set(event.itemId, question)
+      }
+      continue
+    }
+    if (event.type === 'question.answered') {
+      const question = questions.get(event.requestId)
+      if (!question) continue
+      question.state = event.unanswered ? 'unanswered' : 'answered'
+      question.answers = { answers: event.answers, ...(event.unanswered ? { unanswered: event.unanswered } : {}) }
+      continue
+    }
     if (event.type === 'secret.requested') {
       const secret: SecretPart = { type: 'secret', requestId: event.requestId, name: event.name, reason: event.reason, state: 'waiting' }
       // Asked between turns: a message of its own
@@ -39,6 +65,12 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
       continue
     }
     if (event.type !== 'item.started' && event.type !== 'item.completed') continue
+    const early = awaitingCall.get(event.item.id)
+    if (early) {
+      awaitingCall.delete(event.item.id)
+      items.delete(`question:${early.requestId}`)
+      asking.set(event.item.id, early)
+    }
     const at = items.get(event.item.id)?.at ?? event.ts
     items.set(event.item.id, { item: event.item, at, turnId: event.turnId, completedAt: event.type === 'item.completed' ? event.ts : undefined })
   }
@@ -54,10 +86,11 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
   }
 
   for (const entry of items.values()) {
-    if ('secret' in entry) {
+    if ('secret' in entry || 'question' in entry) {
+      const part = 'secret' in entry ? entry.secret : expired(entry.question, turns.get(entry.turnId)?.ended)
       const last = messages.at(-1)
-      const message = last?.role === 'assistant' && last.turnId === entry.turnId ? last : reply(entry.secret.requestId, entry.at, entry.turnId)
-      message.parts.push(entry.secret)
+      const message = last?.role === 'assistant' && last.turnId === entry.turnId ? last : reply(part.requestId, entry.at, entry.turnId)
+      message.parts.push(part)
       lastOfTurn.set(entry.turnId, message)
       continue
     }
@@ -69,8 +102,12 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
     } else {
       const last = messages.at(-1)
       const message = last?.role === 'assistant' && last.turnId === turnId ? last : reply(item.id, at, turnId)
+      const question = asking.get(item.id)
+      if (question) message.parts.push(expired(question, ended))
       // An approval can't still be waiting once its turn is over
-      message.parts.push(itemPart(current, ended ? undefined : approvals.get(item.id), completedAt === undefined ? undefined : completedAt - at))
+      else message.parts.push(itemPart(current, ended ? undefined : approvals.get(item.id), completedAt === undefined ? undefined : completedAt - at))
+      const artifact = artifactOf(current)
+      if (artifact) message.parts.push(artifact)
     }
     lastOfTurn.set(turnId, messages.at(-1)!)
   }
@@ -88,6 +125,26 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
     last.turn = { status: ended.status, durationMs: workedMs(timing), error: ended.error, ...(ended.usage ? { usage: ended.usage } : {}) }
   }
   return messages
+}
+
+/** A question still waiting when its turn has ended never got its answer: the agent stopped waiting (a restart, say) */
+function expired(question: QuestionPart, ended: TurnTiming['ended']): QuestionPart {
+  return question.state === 'waiting' && ended ? { ...question, state: 'unanswered', answers: { answers: {}, unanswered: 'expired' } } : question
+}
+
+/** claude.ai's links to an artifact: claude.ai/artifact/{id} or claude.ai/code/artifact/{uuid} */
+const ARTIFACT_URL = /https:\/\/claude\.ai\/(?:code\/)?artifact\/[\w-]+/
+
+/** A page Claude published with Claude Code's Artifact tool (`publish`, the default action): a link to it */
+function artifactOf(item: Item): ArtifactPart | undefined {
+  if (item.kind !== 'tool_call' || item.server || item.name !== 'Artifact' || item.status !== 'completed' || item.isError) return undefined
+  const input = asRecord(item.input)
+  if (input.action !== undefined && input.action !== 'publish') return undefined
+  const url = ARTIFACT_URL.exec(typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? ''))?.[0]
+  if (!url) return undefined
+  const file = typeof input.file_path === 'string' ? input.file_path.split('/').at(-1) : undefined
+  const title = (typeof input.title === 'string' && input.title) || file?.replace(/\.[^.]+$/, '') || 'Artifact'
+  return { type: 'artifact', id: `${item.id}:artifact`, url, title }
 }
 
 /**
@@ -130,6 +187,8 @@ function itemPart(item: Item, approvalId: string | undefined, durationMs: number
     case 'command': return tool('command', 'Bash', { command: item.command, ...(item.cwd ? { cwd: item.cwd } : {}) }, item.output, item.exitCode === undefined ? {} : { exitCode: item.exitCode })
     case 'file_change': return tool('edit', 'Edit', { ...rawInput, file: item.changes.map((change) => change.path).join(', ') }, undefined, { changes: item.changes })
     case 'tool_call': {
+      const page = pageOf(item)
+      if (page) return { type: 'page', id: item.id, path: page.path, title: page.title, state: 'done' }
       const name = item.server ? `${item.server}/${item.name}` : item.name
       return tool(item.server ? 'tool' : toolKindOf(item.name), name, asRecord(item.input), item.output)
     }
@@ -140,6 +199,11 @@ function itemPart(item: Item, approvalId: string | undefined, durationMs: number
       type: 'image', id: item.id, source: item.source, path: item.path, caption: item.caption,
       state: item.status === 'in_progress' ? 'working' : item.status === 'failed' || item.error || !item.path ? 'error' : 'done',
       ...(item.error ? { error: item.error } : !item.path && item.status !== 'in_progress' ? { error: 'The image didn’t come through.' } : {}),
+    }
+    // A kind from a newer node: shown as a step, rather than not at all
+    default: {
+      const kind = (item as { kind?: unknown }).kind
+      return tool('tool', typeof kind === 'string' ? kind : 'Unknown', asRecord((item as { raw?: unknown }).raw ?? {}))
     }
   }
 }

@@ -539,5 +539,5 @@ export class Threads {
 }
 
 const describe = (activity: Activity): string => ({
-  idle: '', starting: 'Starting…', requesting: 'Sending request…', thinking: 'Thinking…', running_tool: 'Running a tool…', awaiting_approval: 'Waiting for approval',
+  idle: '', starting: 'Starting…', requesting: 'Sending request…', thinking: 'Thinking…', running_tool: 'Running a tool…', awaiting_approval: 'Waiting for you',
 })[activity];

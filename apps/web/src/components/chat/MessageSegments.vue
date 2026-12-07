@@ -13,6 +13,9 @@
     <MediaMessagePart v-else-if="entry.part.type === 'media'" :part="entry.part" class="self-start" />
     <ImageMessagePart v-else-if="entry.part.type === 'image'" :part="entry.part" />
     <SecretMessagePart v-else-if="entry.part.type === 'secret'" :part="entry.part" />
+    <QuestionMessagePart v-else-if="entry.part.type === 'question'" :part="entry.part" />
+    <PageMessagePart v-else-if="entry.part.type === 'page'" :part="entry.part" />
+    <ArtifactMessagePart v-else-if="entry.part.type === 'artifact'" :part="entry.part" />
   </template>
 </template>
 
@@ -25,6 +28,9 @@ import ReasoningMessagePart from '@/components/chat/message-parts/ReasoningMessa
 import MediaMessagePart from '@/components/chat/message-parts/MediaMessagePart.vue'
 import ImageMessagePart from '@/components/chat/message-parts/ImageMessagePart.vue'
 import SecretMessagePart from '@/components/chat/message-parts/SecretMessagePart.vue'
+import QuestionMessagePart from '@/components/chat/message-parts/QuestionMessagePart.vue'
+import PageMessagePart from '@/components/chat/message-parts/PageMessagePart.vue'
+import ArtifactMessagePart from '@/components/chat/message-parts/ArtifactMessagePart.vue'
 
 defineProps<{
   segments: Segment[]

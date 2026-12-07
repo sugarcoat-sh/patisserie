@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { turnTimings, type Envelope, type Item } from '@patisserie/core'
+import { pageCall, turnTimings, type Envelope, type Item } from '@patisserie/core'
 
 import { projectMessages } from '@/lib/thread-projection'
 
@@ -146,4 +146,69 @@ test('a turn the agent started itself follows the last reply as one of its own, 
   ])
   expect(messages[2]?.parts).toEqual([{ type: 'text', text: 'Monitor "deploy" finished' }, { type: 'text', text: 'it shipped' }])
   expect(messages[2]?.turn).toMatchObject({ status: 'completed', durationMs: 2_000 })
+})
+
+test('a question asked by a tool call shows in its place, and says how it was answered', () => {
+  const ask: Item = { id: 'tool', kind: 'tool_call', name: 'AskUserQuestion', status: 'in_progress', input: {} }
+  const question = { id: 'Which?', question: 'Which?', options: [{ label: 'a' }, { label: 'b' }] }
+  const events = [
+    at(0, { type: 'turn.started', turnId: 'x', input: [], basedOn: 0, by: 'me' }),
+    at(0, { type: 'item.completed', turnId: 'x', item: user('u', 'hi') }),
+    at(1_000, { type: 'item.started', turnId: 'x', item: ask }),
+    at(1_000, { type: 'question.asked', turnId: 'x', requestId: 'q', itemId: 'tool', questions: [question] }),
+  ]
+  const waiting = projectMessages('t', events, new Map(), new Map()).at(-1)
+  expect(waiting?.parts).toEqual([{ type: 'question', requestId: 'q', questions: [question], state: 'waiting' }])
+
+  const answered = [...events, at(9_000, { type: 'question.answered', requestId: 'q', answers: { 'Which?': ['b'] }, by: 'me' })]
+  expect(projectMessages('t', answered, new Map(), new Map()).at(-1)?.parts[0]).toMatchObject({ state: 'answered', answers: { answers: { 'Which?': ['b'] } } })
+  // Its wait isn't work
+  const done = [...answered, at(10_000, { type: 'turn.completed', turnId: 'x', status: 'completed' })]
+  expect(projectMessages('t', done, new Map(), new Map()).at(-1)?.turn?.durationMs).toBe(2_000)
+})
+
+test('a question its turn ended without is no longer waiting; one asked between turns is a message of its own', () => {
+  const question = { id: 'answer', question: 'Ready?', options: [] }
+  const events = [
+    at(0, { type: 'turn.started', turnId: 'x', input: [], basedOn: 0, by: 'me' }),
+    at(1_000, { type: 'question.asked', turnId: 'x', requestId: 'q', questions: [question] }),
+    at(2_000, { type: 'turn.completed', turnId: 'x', status: 'failed', error: 'meshd restarted during this turn' }),
+    at(3_000, { type: 'question.asked', requestId: 'later', questions: [question] }),
+  ]
+  const messages = projectMessages('t', events, new Map(), new Map())
+  expect(messages.map((message) => message.parts.map((part) => part.type === 'question' && part.state))).toEqual([['unanswered'], ['waiting']])
+  expect(messages[0]?.parts[0]).toMatchObject({ answers: { unanswered: 'expired' } })
+})
+
+test('pages the agent showed, artifacts Claude published, and kinds from newer nodes', () => {
+  const artifact: Item = {
+    id: 'art', kind: 'tool_call', name: 'Artifact', status: 'completed',
+    input: { file_path: '/w/sales-chart.html' }, output: 'Published: https://claude.ai/code/artifact/0b1c-22 (version 1)',
+  }
+  const events = [
+    at(0, { type: 'turn.started', turnId: 'x', input: [], basedOn: 0, by: 'me' }),
+    at(1_000, { type: 'item.completed', turnId: 'x', item: pageCall('p', { path: '/s/pages/t/p.html', title: 'Chart' }) }),
+    // Not a page after all: no path
+    at(1_000, { type: 'item.completed', turnId: 'x', item: { ...pageCall('p2', { path: '' }), input: {} } }),
+    at(2_000, { type: 'item.completed', turnId: 'x', item: artifact }),
+    at(3_000, { type: 'item.completed', turnId: 'x', item: { id: 'n', kind: 'hologram', status: 'completed' } as unknown as Item }),
+  ]
+  const parts = projectMessages('t', events, new Map(), new Map()).at(-1)?.parts
+  expect(parts?.[0]).toEqual({ type: 'page', id: 'p', path: '/s/pages/t/p.html', title: 'Chart', state: 'done' })
+  expect(parts?.[1]).toMatchObject({ type: 'tool', name: 'meshd/show-page' })
+  expect(parts?.[2]).toMatchObject({ type: 'tool', name: 'Artifact' })
+  expect(parts?.[3]).toEqual({ type: 'artifact', id: 'art:artifact', url: 'https://claude.ai/code/artifact/0b1c-22', title: 'sales-chart' })
+  expect(parts?.[4]).toMatchObject({ type: 'tool', name: 'hologram' })
+})
+
+test('a question that comes before the tool call asking it still shows in the call’s place, once', () => {
+  const ask: Item = { id: 'tool', kind: 'tool_call', name: 'AskUserQuestion', status: 'in_progress', input: {} }
+  const events = [
+    at(0, { type: 'turn.started', turnId: 'x', input: [], basedOn: 0, by: 'me' }),
+    at(1_000, { type: 'item.completed', turnId: 'x', item: { id: 'r', kind: 'assistant_message', status: 'completed', text: 'Let me ask.' } }),
+    at(1_000, { type: 'question.asked', turnId: 'x', requestId: 'q', itemId: 'tool', questions: [{ id: 'Q?', question: 'Q?', options: [] }] }),
+    at(1_001, { type: 'item.started', turnId: 'x', item: ask }),
+  ]
+  const parts = projectMessages('t', events, new Map(), new Map()).at(-1)?.parts
+  expect(parts?.map((part) => part.type)).toEqual(['text', 'question'])
 })

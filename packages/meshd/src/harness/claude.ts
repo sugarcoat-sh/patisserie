@@ -10,16 +10,21 @@ import type {
   SDKAssistantMessage, SDKMessage, SDKPartialAssistantMessage, SDKResultMessage, SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
-import { addUsage, type Activity, type ApprovalPolicy, type BackgroundTask, type Decision, type HarnessInfo, type Item, type LimitWindow, type ModelInfo, type UserInput } from '@patisserie/core'
+import {
+  addUsage,
+  type Activity, type ApprovalPolicy, type BackgroundTask, type Decision, type HarnessInfo, type Item, type LimitWindow, type ModelInfo, type Question, type QuestionAnswers, type UserInput,
+} from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
 import { sleep, which } from '../platform'
+import { describeAnswers } from '../threads/questions'
 import { agentHome, asThreadUser, threadUser } from '../thread-user'
 import { startClaudeLogin } from './claude-login'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions } from './harness'
 import { imagesIn, isImagePath } from './images'
 
 type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
+type PermissionResult = Awaited<ReturnType<CanUseTool>>
 
 const SDK = '@anthropic-ai/claude-agent-sdk'
 
@@ -178,6 +183,7 @@ let keychainChecked: { at: number; found: boolean } | null = null
 export class ClaudeHarness implements HarnessAdapter {
   public readonly id = 'claude'
   public readonly supports = { steer: true, approvals: true, resume: true }
+  public readonly asks = true
   private readonly harnessDir: string | undefined
   private sdk: Promise<ClaudeSdk> | undefined
   private readonly limitsDir: string | undefined
@@ -306,12 +312,16 @@ class ClaudeSession implements HarnessSession {
   private readonly sdk: Promise<ClaudeSdk>
   private readonly turns = new ClaudeTurns()
   private readonly approvals = new Map<string, (decision: Decision) => void>()
+  /** AskUserQuestion calls waiting on the user, by request id */
+  private readonly questions = new Map<string, (answers: QuestionAnswers) => void>()
+  private readonly approval: ApprovalPolicy
   private readonly cwd: string
   private title: string | undefined
   private closed = false
 
   public constructor(sdk: Promise<ClaudeSdk>, options: StartOptions) {
     this.resumeToken = options.resume
+    this.approval = options.approval
     this.cwd = options.cwd
     this.sdk = sdk
     this.query = sdk.then((loaded) => loaded.query({ prompt: this.input, options: this.queryOptions(options) }))
@@ -337,6 +347,11 @@ class ClaudeSession implements HarnessSession {
     this.approvals.delete(approvalId)
   }
 
+  public answer(requestId: string, answers: QuestionAnswers): void {
+    this.questions.get(requestId)?.(answers)
+    this.questions.delete(requestId)
+  }
+
   public close(): void {
     this.closed = true
     this.input.end()
@@ -356,7 +371,8 @@ class ClaudeSession implements HarnessSession {
       systemPrompt: { type: 'preset', preset: 'claude_code', append: context || undefined },
       permissionMode: PERMISSION_MODES[approval],
       allowDangerouslySkipPermissions: approval === 'auto',
-      canUseTool: approval === 'auto' ? undefined : this.ask,
+      // Always: AskUserQuestion comes through here whatever the policy, since only the user can answer it
+      canUseTool: this.ask,
       ...(effort === 'off' ? { thinking: { type: 'disabled' } } : effort ? { effort: effort as Options['effort'] } : {}),
     }
   }
@@ -398,14 +414,66 @@ class ClaudeSession implements HarnessSession {
     }
   }
 
-  /** Claude asks before a tool the approval policy doesn't cover; the user answers through `respond` */
-  private ask: CanUseTool = (tool, input, { toolUseID }) => new Promise((resolve) => {
+  /**
+   * Claude asks before a tool the approval policy doesn't cover; the user answers through `respond`.
+   * AskUserQuestion comes here too, under any policy: a question for the user, answered through `answer`.
+   * With `auto`, nothing else should: what does anyway is refused, as it was before this was set
+   */
+  private ask: CanUseTool = (tool, input, { toolUseID }) => {
+    if (tool === ASK_TOOL) return this.question(input, toolUseID)
+    if (this.approval === 'auto') return Promise.resolve({ behavior: 'deny', message: 'This thread runs without asking the user, and this needs their say-so.' })
+    return this.approve(tool, input, toolUseID)
+  }
+
+  private approve = (tool: string, input: Record<string, unknown>, toolUseID: string): Promise<PermissionResult> => new Promise((resolve) => {
     const approvalId = crypto.randomUUID()
     this.approvals.set(approvalId, (decision) => resolve(decision === 'allow'
       ? { behavior: 'allow', updatedInput: input }
       : { behavior: 'deny', message: 'The user denied this.' }))
     this.events.push({ type: 'approval.requested', approvalId, itemId: toolUseID, request: { tool, input } })
   })
+
+  /** AskUserQuestion: the questions go to the user, and the answers back into the tool's input, keyed by question */
+  private question(input: Record<string, unknown>, toolUseID: string): Promise<PermissionResult> {
+    return new Promise((resolve) => {
+      const requestId = crypto.randomUUID()
+      const questions = claudeQuestions(input)
+      this.questions.set(requestId, (answers) => resolve(claudeAnswer(input, questions, answers)))
+      this.events.push({ type: 'question.asked', requestId, itemId: toolUseID, questions })
+    })
+  }
+}
+
+/** Claude Code's tool for asking the user questions */
+const ASK_TOOL = 'AskUserQuestion'
+
+/** AskUserQuestion's questions. Claude keys answers by the question itself, so that's the id */
+export function claudeQuestions(input: Record<string, unknown>): Question[] {
+  const asked = Array.isArray(input.questions) ? input.questions as Record<string, unknown>[] : []
+  return asked.filter((question) => typeof question?.question === 'string').map((question) => ({
+    id: question.question as string,
+    question: question.question as string,
+    ...(typeof question.header === 'string' && question.header ? { header: question.header } : {}),
+    options: (Array.isArray(question.options) ? question.options as Record<string, unknown>[] : [])
+      .filter((option) => typeof option?.label === 'string')
+      .map((option) => ({
+        label: option.label as string,
+        ...(typeof option.description === 'string' && option.description ? { description: option.description } : {}),
+        ...(typeof option.preview === 'string' && option.preview ? { preview: option.preview } : {}),
+      })),
+    ...(question.multiSelect === true ? { multiSelect: true } : {}),
+  }))
+}
+
+/**
+ * What Claude gets back: the answers in the tool's input (a multiple choice comma-separated, a skipped
+ * question "[No preference]", which Claude reads as no answer). No answer at all refuses the tool,
+ * saying why
+ */
+export function claudeAnswer(input: Record<string, unknown>, questions: Question[], answers: QuestionAnswers): PermissionResult {
+  if (answers.unanswered) return { behavior: 'deny', message: describeAnswers(questions, answers) }
+  const answered = Object.fromEntries(questions.map((question) => [question.id, (answers.answers[question.id] ?? []).join(', ') || '[No preference]']))
+  return { behavior: 'allow', updatedInput: { ...input, answers: answered } }
 }
 
 type TurnEnded = Extract<HarnessEvent, { type: 'turn.ended' }>

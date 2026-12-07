@@ -1,4 +1,4 @@
-import type { ApprovalPolicy, ApprovalRequest, BackgroundTask, Decision, HarnessId, HarnessInfo, HarnessLimits, Item, LiveEvent, TurnStatus, Usage, UserInput } from '@patisserie/core'
+import type { ApprovalPolicy, ApprovalRequest, BackgroundTask, Decision, HarnessId, HarnessInfo, HarnessLimits, Item, LiveEvent, Question, QuestionAnswers, TurnStatus, Usage, UserInput } from '@patisserie/core'
 
 /**
  * What an adapter reports while a harness runs: items, live deltas, approval requests, and the end
@@ -8,6 +8,8 @@ import type { ApprovalPolicy, ApprovalRequest, BackgroundTask, Decision, Harness
 export type HarnessEvent =
   | { type: 'item.started' | 'item.completed'; item: Item }
   | { type: 'approval.requested'; approvalId: string; itemId: string; request: ApprovalRequest }
+  /** The agent asks the user something and waits: the answer comes back through `answer`. `itemId`: the tool call asking */
+  | { type: 'question.asked'; requestId: string; itemId?: string; questions: Question[] }
   | { type: 'turn.ended'; status: TurnStatus; usage?: Usage; error?: string }
   /** The harness named the thread (Claude Code's AI title, a Codex thread name). May come between turns */
   | { type: 'title'; title: string }
@@ -39,6 +41,8 @@ export type LimitsReading = Omit<HarnessLimits, 'harness' | 'at'>
 export interface HarnessAdapter {
   readonly id: HarnessId
   readonly supports: HarnessInfo['supports']
+  /** The harness has a tool of its own for asking the user questions (`question.asked`); one without is told about `meshd ask-user` */
+  readonly asks?: boolean
   /** `env` is the credentials the harness would run with */
   probe(env: Record<string, string>): Promise<HarnessInfo>
   start(options: StartOptions): HarnessSession
@@ -77,5 +81,7 @@ export interface HarnessSession {
   send(input: UserInput[]): void
   interrupt(): Promise<void>
   respond(approvalId: string, decision: Decision): void
+  /** The user's answer to a question the harness asked (`question.asked`). Only for harnesses that ask */
+  answer?(requestId: string, answers: QuestionAnswers): void
   close(): void
 }

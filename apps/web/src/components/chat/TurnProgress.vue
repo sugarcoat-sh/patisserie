@@ -35,7 +35,7 @@ const label = computed(() => {
     case 'setup': return 'Setting up environment'
     case 'starting': return `Starting ${props.harness ? HARNESS_NAMES[props.harness] : 'the agent'}`
     case 'requesting': return 'Sending request'
-    case 'approval': return 'Waiting for your approval'
+    case 'approval': return 'Waiting for you'
     case 'working': return `Working for ${elapsed.value}`
   }
 })
