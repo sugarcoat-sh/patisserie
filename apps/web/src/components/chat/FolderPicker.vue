@@ -58,7 +58,7 @@
         </div>
 
         <!-- Folders in the current one -->
-        <ul ref="listEl" class="min-h-24 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="Folders" @mouseleave="mouseLeft = true">
+        <ul ref="listEl" class="min-h-24 flex-1 overflow-y-auto p-1.5" role="listbox" aria-label="Folders" @mouseleave="dimmed = true">
           <!-- No folder: an empty one of its own, for questions or work done on linked machines. Not a folder, so set apart -->
           <template v-if="canGoWithoutFolder">
             <li
@@ -67,6 +67,7 @@
               title="The agent gets an empty folder of its own, with nothing of yours in it"
               class="group flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm hover:bg-brand-soft/60"
               @click="startWithoutFolder"
+              @mousemove="dimmed = true"
             >
               <span class="grid size-8 shrink-0 place-items-center rounded-md bg-brand-soft text-brand">
                 <RiFolderForbidLine size="16" />
@@ -113,7 +114,7 @@
             :data-index="index"
             :class="cn(
               'group flex h-10 cursor-pointer items-center gap-2.5 rounded-lg px-3 text-sm',
-              index === highlight ? (mouseLeft ? 'bg-accent/40' : 'bg-accent text-accent-foreground') : 'hover:bg-accent/60',
+              index === highlight ? (dimmed ? 'bg-accent/40' : 'bg-accent text-accent-foreground') : 'hover:bg-accent/60',
             )"
             @click="go(asInput(pathOf(entry)))"
             @mousemove="point(index)"
@@ -125,7 +126,7 @@
             <button
               type="button"
               class="rounded-md px-2 py-0.5 text-xs text-muted-foreground opacity-0 ring-1 ring-border transition-opacity group-hover:opacity-100 hover:text-foreground"
-              :class="index === highlight && !mouseLeft && 'opacity-100'"
+              :class="index === highlight && !dimmed && 'opacity-100'"
               @click.stop="start(pathOf(entry))"
             >
               Start here
@@ -136,7 +137,7 @@
             v-if="canCreateTyped"
             :class="cn(
               'flex h-10 cursor-pointer items-center gap-2.5 rounded-lg px-3 text-sm text-muted-foreground',
-              highlight === rows.length ? (mouseLeft ? 'bg-accent/40' : 'bg-accent text-accent-foreground') : 'hover:bg-accent/60',
+              highlight === rows.length ? (dimmed ? 'bg-accent/40' : 'bg-accent text-accent-foreground') : 'hover:bg-accent/60',
             )"
             @click="create(split.filter)"
             @mousemove="point(rows.length)"
@@ -201,15 +202,15 @@ const loading = ref(false)
 const error = ref('')
 const highlight = ref(-1)
 /**
- * Whether the mouse was the last thing to move the highlight and has since left the list. The highlight stays
- * (the keyboard still acts on it) but dims, so it doesn't look like the pointer is still on it. The keyboard or
- * the mouse coming back brightens it again
+ * Whether the mouse was the last thing to move the highlight and has since moved off it, out of the list or onto
+ * "No folder". The highlight stays (the keyboard still acts on it) but dims, so it doesn't look like the pointer is
+ * still on it, or like two rows are. The keyboard or the mouse coming back to a folder brightens it again
  */
-const mouseLeft = ref(false)
+const dimmed = ref(false)
 
 const point = (index: number) => {
   highlight.value = index
-  mouseLeft.value = false
+  dimmed.value = false
 }
 
 const inputEl = ref<InstanceType<typeof Input> | null>(null)
@@ -246,7 +247,7 @@ const target = computed((): string | null => {
 // Opening: start on the draft's server (or the one the last new thread started on), in the draft's folder or the server's workspace
 watch(open, (isOpen) => {
   if (!isOpen) return
-  mouseLeft.value = false
+  dimmed.value = false
   const draft = folders.pickingFor.value ? app.threads.get(folders.pickingFor.value) : undefined
   serverId.value = draft?.serverId || folders.defaultServer()
   input.value = asInput(draft?.folder || (serverId.value ? folders.startingFolder(serverId.value) : '/'))
@@ -355,7 +356,7 @@ const move = async (step: number) => {
 }
 
 const onKeydown = (event: KeyboardEvent) => {
-  mouseLeft.value = false
+  dimmed.value = false
   const highlighted = rows.value[highlight.value]
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault()
