@@ -5,7 +5,8 @@ import { basename, extname, resolve } from 'node:path'
 /*
  * Pages the agent shows the user in the conversation (`meshd show-page`): a chart, an interactive
  * demo, a mockup. One self-contained HTML file, copied when it's shown, so changing or deleting it
- * afterwards doesn't change what the conversation showed. The app runs it in a sandboxed frame.
+ * afterwards doesn't change what the conversation showed; showing it again shows a new version. The
+ * app runs it in a sandboxed frame.
  *
  * The command reads the file itself, as the agent's user, and hands meshd the HTML: meshd may be
  * root (in a thread's container), and mustn't show the user a file the agent couldn't read.
@@ -13,7 +14,8 @@ import { basename, extname, resolve } from 'node:path'
 
 export const SHOW_USAGE = `Usage: meshd show-page [--title <text>] <file.html>
   Show the user an HTML page in the conversation, above your reply. It must be one self-contained
-  file: styles and scripts inline (or from a CDN), images as data: URLs`
+  file: styles and scripts inline (or from a CDN), images as data: URLs. Showing the same file
+  again shows a new version of the page`
 
 /** The biggest page shown: the app reads it whole */
 export const PAGE_MAX_BYTES = 5 * 1024 * 1024
@@ -83,7 +85,10 @@ export function pagesContext(cli: string): string {
     `To show the user something visual or interactive in the conversation (a chart, a diagram, an interactive demo or explainer, a UI mockup), write it as one self-contained .html file and run \`${cli} show-page <file.html>\`; it appears inline in the chat, above your reply.`,
     'Inline your CSS and JavaScript (libraries may load from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com or esm.sh) and use data: URLs for images: the page can’t fetch anything else, and has no access to the network or the files around it.',
     'It is shown in the app’s colours: CSS variables such as var(--background), var(--foreground), var(--muted), var(--muted-foreground), var(--border), var(--primary), var(--brand) and var(--chart-1) to var(--chart-5) are set for it, light or dark, with a transparent page background; use them rather than fixed colours.',
-    'From the page, `window.patisserie.send("<text>")` offers the user a message to send you (they confirm it), for a demo that hands back a choice.',
+    'To change a page, edit the same file and show it again: the user sees it as a new version of the page, and can go back to earlier ones.',
+    'A page can keep what the user does with it: `window.patisserie.setState(<JSON-able value>)` saves it (at most 16 KB), `window.patisserie.state` holds what was saved when the page loads (or null), so it comes back as they left it; and you are told what each page saved with the next message they send you.',
+    'Save what you would want to know of their use of it (the inputs they chose, the result), not the page’s data.',
+    '`window.patisserie.send("<text>")` sends you a message as the user, when they click something in the page (a "Use these numbers" button, say).',
     'Only use this for something worth seeing; an ordinary HTML file the user asks you for is just a file.',
   ].join(' ')
 }

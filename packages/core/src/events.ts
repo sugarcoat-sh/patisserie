@@ -143,7 +143,18 @@ export type PageItem = {
   path: string
   /** What the page is called: its <title>, or what the agent named it */
   title?: string
+  /**
+   * The file the agent showed. Showing the same file again shows a new version of the same page: the
+   * app groups a thread's pages by it, and the latest one stands for them all. Absent from nodes before versions
+   */
+  source?: string
 }
+
+/**
+ * The most a page's state (`page.state`) may take, as JSON. It's what the page needs to come back as
+ * the user left it, and what the agent is told of their use of it: a few numbers and choices, not data
+ */
+export const PAGE_STATE_MAX = 16 * 1024
 
 const PAGE_SERVER = 'meshd'
 const PAGE_TOOL = 'show-page'
@@ -156,8 +167,9 @@ export function pageCall(id: string, page: PageItem): Item {
 /** The page an item shows, if it's one */
 export function pageOf(item: Item): PageItem | undefined {
   if (item.kind !== 'tool_call' || item.server !== PAGE_SERVER || item.name !== PAGE_TOOL) return undefined
-  const { path, title } = (item.input ?? {}) as Partial<PageItem>
-  return typeof path === 'string' ? { path, ...(typeof title === 'string' && title ? { title } : {}) } : undefined
+  const { path, title, source } = (item.input ?? {}) as Partial<PageItem>
+  if (typeof path !== 'string') return undefined
+  return { path, ...(typeof title === 'string' && title ? { title } : {}), ...(typeof source === 'string' && source ? { source } : {}) }
 }
 
 /**
@@ -245,6 +257,12 @@ export type ThreadEvent =
   | { type: 'question.asked'; requestId: string; questions: Question[]; itemId?: string; turnId?: string }
   /** The answer, as the agent got it, except that a secret question's answer isn't kept */
   | ({ type: 'question.answered'; requestId: string; by: Pubkey } & QuestionAnswers)
+  /**
+   * What a page the agent showed (`itemId`, a `pageCall`) saved of how the user left it
+   * (`window.patisserie.setState`): it comes back that way, on any device, and the agent is told of it
+   * with the next message it gets. Only the latest of each page counts
+   */
+  | { type: 'page.state'; itemId: string; state: unknown; by: Pubkey }
 
 /** A durable event as stored: numbered per thread */
 export type Envelope<T = ThreadEvent> = { seq: number; threadId: string; ts: number } & T
@@ -309,6 +327,8 @@ export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
     case 'question.asked': return meta.activity === 'idle' ? next : { ...next, activity: 'awaiting_approval' }
     case 'question.answered': return meta.activity === 'awaiting_approval' ? { ...next, activity: 'running_tool' } : next
     case 'item.completed': return event.item.kind === 'assistant_message' ? { ...next, preview: event.item.text } : next
+    // Using a page isn't news of the thread: it doesn't move it up the list
+    case 'page.state': return { ...meta, headSeq: event.seq }
     default: return next
   }
 }

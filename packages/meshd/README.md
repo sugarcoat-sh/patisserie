@@ -44,7 +44,11 @@ An agent shows the user a page (a chart, an interactive demo, a mockup) with `me
 may be root) and meshd copies into `<state>/pages/<thread>`, so it's shown as it was whatever happens
 to the file. It's recorded as a tool call of meshd's (`pageCall` in core), so an app from before pages
 shows it as a step, and deleted with the thread. The app reads it with `fs.read` and runs it in a
-sandboxed frame. See `src/threads/pages.ts`.
+sandboxed frame. The item keeps the agent's file as `source`: showing the same file again is a new
+version of the page, which the app shows in place of the earlier ones. What the page saves of how the
+user left it comes back with `page.state` and is recorded as a `page.state` event; whatever was saved
+since the agent last heard is added, in meshd's words, to the next input the harness gets. See
+`src/threads/pages.ts`.
 
 The vault's home files (config at `~/…` paths, for any harness) come the same way, and are written over
 the home folder before each harness starts, removing ones taken out of the vault since. Only a node in a

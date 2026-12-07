@@ -192,6 +192,47 @@ test('`meshd show-page` keeps a copy of the page and shows it in the turn; delet
   expect(existsSync(path)).toBe(false)
 })
 
+test('Showing the same file again is a new version; what a page saves reaches the agent with the next message, once', async () => {
+  const { dir, threads, log, events, sent, emit } = await setUp()
+  const file = join(dir, 'calc.html')
+  writeFileSync(file, '<title>Compound interest</title>')
+  expect(threads.showPage('t1', { file, html: readPage(file) })).toMatch('edit the same file and show it again')
+  expect(threads.showPage('t1', { file, html: readPage(file) })).toMatch('Version 2')
+  const pages = log.since('t1', 0).flatMap((event) => (event.type === 'item.completed' && pageOf(event.item) ? [event.item] : []))
+  const [first, second] = pages.map((item) => item.id)
+  expect(pages.map((item) => pageOf(item)?.source)).toEqual([file, file])
+  emit({ type: 'turn.ended', status: 'completed' })
+  await until(() => threads.meta('t1')?.activity === 'idle')
+
+  expect(() => threads.savePageState('t1', 'nope', {}, 'user')).toThrow('isn’t a page')
+  expect(() => threads.savePageState('t1', second!, 'x'.repeat(20_000), 'user')).toThrow('at most')
+  const before = threads.meta('t1')!
+  threads.savePageState('t1', first!, { rate: 4 }, 'user')
+  threads.savePageState('t1', second!, { rate: 5, years: 10 }, 'user')
+  // The same again is nothing new
+  threads.savePageState('t1', second!, { rate: 5, years: 10 }, 'user')
+  expect(events('page.state')).toHaveLength(2)
+  // Using a page doesn't move the thread up the list
+  expect(threads.meta('t1')?.updatedAt).toBe(before.updatedAt)
+
+  // Sent from before the page saved: not stale, since only the page moved on
+  expect(threads.send({ threadId: 't1', turnId: 'next', input: [{ type: 'text', text: 'What does that come to?' }], by: 'user', basedOn: before.headSeq, mode: 'queue' })).toEqual({ ok: true })
+  await until(() => sent.length === 2)
+  const told = sent[1]!.map((input) => (input.type === 'text' ? input.text : '')).join('\n')
+  expect(told).toContain('What does that come to?')
+  expect(told).toContain(`“Compound interest” (${file}, version 1): {"rate":4}`)
+  expect(told).toContain(`“Compound interest” (${file}, version 2): {"rate":5,"years":10}`)
+  // The log keeps the user's message as they wrote it
+  expect(events('turn.started').at(-1)?.input).toEqual([{ type: 'text', text: 'What does that come to?' }])
+
+  // Told once: the next message has nothing more, even if the same is saved again
+  threads.savePageState('t1', second!, { rate: 5, years: 10 }, 'user')
+  threads.send({ threadId: 't1', turnId: 'next', input: [{ type: 'text', text: 'Thanks' }], by: 'user', basedOn: 0, mode: 'steer' })
+  expect(sent[2]).toEqual([{ type: 'text', text: 'Thanks' }])
+  // Anything else happening meanwhile still makes a message stale
+  expect(threads.send({ threadId: 't1', turnId: 'later', input: [{ type: 'text', text: 'x' }], by: 'user', basedOn: before.headSeq, mode: 'queue' })).toMatchObject({ error: 'stale' })
+})
+
 test('Arguments, answers and titles', () => {
   expect(parseAskArgs(['--wait', 'abc'])).toEqual({ wait: 'abc' })
   expect(() => parseAskArgs(['--option', 'Only one', 'Pick?'])).toThrow('at least two')

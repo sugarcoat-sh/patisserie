@@ -61,7 +61,11 @@ export type QuestionPart = {
   answers?: QuestionAnswers;
 };
 
-/** A page the agent showed (`meshd show-page`): an HTML file on the thread's node, run in a sandboxed frame */
+/**
+ * A page the agent showed (`meshd show-page`): an HTML file on the thread's node, run in a sandboxed
+ * frame. Showing the same file again makes a new version: the latest stands for them all, and
+ * earlier ones fold away (`versions`, from the first)
+ */
 export type PagePart = {
   type: 'page';
   id: string;
@@ -70,7 +74,16 @@ export type PagePart = {
   title?: string;
   state: 'done' | 'error';
   error?: string;
+  /** The file the agent showed, which its versions share (absent from nodes before versions) */
+  source?: string;
+  /** What the page saved last of how the user left it (`page.state`) */
+  saved?: unknown;
+  /** Every version of the page in the thread, this one among them; just this one when it's the only one */
+  versions?: PageVersion[];
 };
+
+/** One version of a page, as the frame shows it */
+export type PageVersion = { id: string; path?: string; title?: string; saved?: unknown };
 
 /** A page Claude published to the user's claude.ai account (Claude Code's Artifact tool): a link to it */
 export type ArtifactPart = { type: 'artifact'; id: string; url: string; title: string };
@@ -158,6 +171,10 @@ type Pending = { parts: MessagePart[]; sentAt: number; afterSeq: number; first?:
  */
 export type Queued = { id: string; parts: MessagePart[]; input: UserInput[]; options: ComposerOptions; queuedAt: number };
 
+/** How long after a page last saved its state it's recorded in the thread, and how long that may take before a message goes without it */
+const PAGE_STATE_DELAY_MS = 1_000;
+const PAGE_STATE_TIMEOUT_MS = 5_000;
+
 /** Sending failed before reaching the node: it can't be reached now, so the message waits in the outbox */
 class Unreachable extends Error {}
 
@@ -212,6 +229,12 @@ export class Messages {
   private flushing = false;
   /** The outbox message being sent now: kept in the outbox until it's gone, but shown as sending */
   private readonly sending = new Set<string>();
+  /**
+   * What pages saved here (`window.patisserie.setState`), by thread and page: what they come back to
+   * on this device, recorded in the thread a moment after the user stops (`dirty` until it is). A
+   * server from before page state never records it, so it lasts only as long as the app
+   */
+  private readonly pageStates = new Map<string, { threadId: string; itemId: string; state: unknown; dirty: boolean; timer?: ReturnType<typeof setTimeout> }>();
 
   public constructor(deps: MessagesDeps) {
     this.storage = deps.storage;
@@ -342,6 +365,44 @@ export class Messages {
     return queued?.parts ?? [];
   }
 
+  /** What a page comes back to: what it saved here, else what the thread has of it (`saved`) */
+  public pageState(threadId: string, itemId: string, saved: unknown): unknown {
+    const local = this.pageStates.get(`${threadId}/${itemId}`);
+    return local ? local.state : saved;
+  }
+
+  /**
+   * A page saved how the user left it. It's recorded in the thread once they've stopped a moment (a
+   * slider dragged saves all the way), or straight away when a message is sent, which tells the agent
+   */
+  public savePageState(threadId: string, itemId: string, state: unknown): void {
+    const key = `${threadId}/${itemId}`;
+    clearTimeout(this.pageStates.get(key)?.timer);
+    const entry = { threadId, itemId, state, dirty: true, timer: setTimeout(() => void this.recordPageState(key), PAGE_STATE_DELAY_MS) };
+    this.pageStates.set(key, entry);
+  }
+
+  /** Record what the thread's pages saved and it doesn't have yet. Never fails: what isn't recorded stays here */
+  private async flushPageStates(threadId: string): Promise<void> {
+    const keys = [...this.pageStates].filter(([, entry]) => entry.threadId === threadId && entry.dirty).map(([key]) => key);
+    await Promise.all(keys.map((key) => this.recordPageState(key)));
+  }
+
+  private async recordPageState(key: string): Promise<void> {
+    const entry = this.pageStates.get(key);
+    const thread = entry && this.threads.get(entry.threadId);
+    if (!entry || !entry.dirty || !thread) return;
+    clearTimeout(entry.timer);
+    const { state } = entry;
+    entry.dirty = false;
+    try {
+      await withTimeout((async () => (await this.rpc(thread)).call('page.state', { threadId: entry.threadId, itemId: entry.itemId, state }))(), PAGE_STATE_TIMEOUT_MS);
+    } catch (error) {
+      // A server from before page state: it stays on this device. Anything else, it's tried again with the next message
+      if (!(error instanceof RpcError && error.code === RpcError.METHOD_NOT_FOUND) && this.pageStates.get(key)?.state === state) entry.dirty = true;
+    }
+  }
+
   /**
    * Send one message: create the thread with it, or steer or follow its turn. If the node can't be
    * reached, `unreachable` decides what becomes of it; any other failure leaves it unsent
@@ -359,7 +420,11 @@ export class Messages {
     };
     try {
       if (isDraft(thread)) await this.create(thread, input, options);
-      else await this.continue(thread, input, parts);
+      else {
+        // What the user left its pages in goes first, so the agent hears of it with this message
+        await this.flushPageStates(threadId);
+        await this.continue(thread, input, parts);
+      }
     } catch (error) {
       delete this.pending.value[threadId];
       // The server is there, but the thread's container isn't, and the message never reached it: it waits too

@@ -1,6 +1,6 @@
 import { pageOf, turnTimings, workedMs, type Envelope, type Item, type ThreadMeta, type TurnTiming, type UserInput } from '@patisserie/core'
 
-import type { ArtifactPart, Message, MessagePart, QuestionPart, SecretPart, ToolKind, ToolState } from '@/services/messages'
+import type { ArtifactPart, Message, MessagePart, PagePart, QuestionPart, SecretPart, ToolKind, ToolState } from '@/services/messages'
 import type { ThreadStatus } from '@/services/threads'
 
 /*
@@ -34,8 +34,14 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
   const questions = new Map<string, QuestionPart>()
   const asking = new Map<string, QuestionPart>()
   const awaitingCall = new Map<string, QuestionPart>()
+  /** What each page saved last, by its item */
+  const pageStates = new Map<string, unknown>()
   for (const event of events) {
     if (event.type === 'turn.started' && event.origin === 'harness') woken.add(event.turnId)
+    if (event.type === 'page.state') {
+      pageStates.set(event.itemId, event.state)
+      continue
+    }
     if (event.type === 'question.asked') {
       const question: QuestionPart = { type: 'question', requestId: event.requestId, questions: event.questions, state: 'waiting' }
       questions.set(event.requestId, question)
@@ -124,7 +130,29 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
     }
     last.turn = { status: ended.status, durationMs: workedMs(timing), error: ended.error, ...(ended.usage ? { usage: ended.usage } : {}) }
   }
+  groupPages(messages, pageStates)
   return messages
+}
+
+/**
+ * Pages showing the same file are versions of one page: each gets them all, in order, and what each
+ * saved. One with no file (from a node before versions) is a page of its own
+ */
+function groupPages(messages: Message[], states: Map<string, unknown>): void {
+  const bySource = new Map<string, PagePart[]>()
+  const pages: PagePart[] = []
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type !== 'page') continue
+      if (states.has(part.id)) part.saved = states.get(part.id)
+      pages.push(part)
+      const key = part.source ?? `page:${part.id}`
+      bySource.set(key, [...bySource.get(key) ?? [], part])
+    }
+  }
+  for (const part of pages) {
+    part.versions = (bySource.get(part.source ?? `page:${part.id}`) ?? [part]).map(({ id, path, title, saved }) => ({ id, path, title, saved }))
+  }
 }
 
 /** A question still waiting when its turn has ended never got its answer: the agent stopped waiting (a restart, say) */
@@ -188,7 +216,7 @@ function itemPart(item: Item, approvalId: string | undefined, durationMs: number
     case 'file_change': return tool('edit', 'Edit', { ...rawInput, file: item.changes.map((change) => change.path).join(', ') }, undefined, { changes: item.changes })
     case 'tool_call': {
       const page = pageOf(item)
-      if (page) return { type: 'page', id: item.id, path: page.path, title: page.title, state: 'done' }
+      if (page) return { type: 'page', id: item.id, path: page.path, title: page.title, state: 'done', ...(page.source ? { source: page.source } : {}) }
       const name = item.server ? `${item.server}/${item.name}` : item.name
       return tool(item.server ? 'tool' : toolKindOf(item.name), name, asRecord(item.input), item.output)
     }

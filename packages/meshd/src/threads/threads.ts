@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
 import {
-  RpcError, SECRET_NAME, pageCall, summarize,
+  PAGE_STATE_MAX, RpcError, SECRET_NAME, pageCall, pageOf, summarize,
   type BackgroundTask, type Channel, type ChildMessage, type Decision, type DeletedThread, type Envelope, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
   type Question, type QuestionAnswers, type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
 } from '@patisserie/core'
@@ -85,7 +85,18 @@ type Thread = {
   subscribers: Set<Channel>
   /** Deleted: nothing more is recorded of it, whatever its harness still says on its way out */
   deleted?: boolean
+  /** The pages its agent showed, read from the log when first needed (`pagesOf`) */
+  pages?: Pages
 }
+
+/** A page the agent showed, as the thread keeps it: what it's called and which version of its file it is */
+type ShownRecord = { title?: string; source?: string; version: number }
+
+/**
+ * A thread's pages, by item id; what the user left any of them in (`page.state`) since the agent last
+ * heard, which it's told with the next message it gets; and what each saved last, as JSON
+ */
+type Pages = { shown: Map<string, ShownRecord>; states: Map<string, unknown>; last: Map<string, string> }
 
 /**
  * Every thread hosted on this node: runs their turns through a harness, writes their event log,
@@ -223,7 +234,10 @@ export class Threads {
    */
   public send({ threadId, turnId, input, by, basedOn, mode }: Turn & { threadId: string; basedOn: number; mode: 'steer' | 'queue' }): SendResult {
     const thread = this.get(threadId)
-    if (mode === 'queue' && basedOn !== thread.meta.headSeq) return { error: 'stale', headSeq: thread.meta.headSeq }
+    // Someone using a page meanwhile isn't the thread moving on: that the message would be news to the agent is
+    if (mode === 'queue' && basedOn !== thread.meta.headSeq && (basedOn > thread.meta.headSeq || !this.deps.log.since(threadId, basedOn).every((event) => event.type === 'page.state'))) {
+      return { error: 'stale', headSeq: thread.meta.headSeq }
+    }
     // Writing to the agent while it waits on a question answers it: the agent stops waiting and reads
     // the message instead (an app from before questions can't answer them any other way)
     if (thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
@@ -232,7 +246,7 @@ export class Threads {
       // A harness that can't steer gets the input as the next turn. Never interrupt-and-resend: that loses work
       if (this.adapter(thread.meta.harness).supports.steer) {
         this.append(thread, userMessage(thread.turn.id, input))
-        thread.session?.send(input)
+        thread.session?.send(this.withPageStates(thread, input))
         return { ok: true }
       }
     }
@@ -269,7 +283,7 @@ export class Threads {
     if (answers && thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
     if (thread.turn && this.adapter(thread.meta.harness).supports.steer && thread.session) {
       this.append(thread, userMessage(thread.turn.id, input))
-      thread.session.send(input)
+      thread.session.send(this.withPageStates(thread, input))
       return thread.turn.id
     }
     const turn = { turnId: crypto.randomUUID(), input, by }
@@ -379,8 +393,72 @@ export class Threads {
     const path = join(folder, `${id}.html`)
     mkdirSync(folder, { recursive: true })
     writeFileSync(path, html)
-    this.append(thread, { type: 'item.completed', turnId: turn.id, item: pageCall(id, { path, title: title ?? pageTitle(html) ?? basename(file) }) })
-    return 'The page is showing in the conversation.'
+    const version = [...this.pagesOf(thread).shown.values()].filter((shown) => shown.source === file).length + 1
+    // Appending records it in `pages` (see `notePage`)
+    this.append(thread, { type: 'item.completed', turnId: turn.id, item: pageCall(id, { path, title: title ?? pageTitle(html) ?? basename(file), source: file }) })
+    return version === 1
+      ? 'The page is showing in the conversation. To change it, edit the same file and show it again: that shows a new version of it.'
+      : `Version ${version} of the page is showing in the conversation, in place of the earlier ones (the user can still go back to them).`
+  }
+
+  /**
+   * What a page the agent showed saves of how the user left it (`window.patisserie.setState`). Kept in
+   * the log, so it comes back that way on any device, and told to the agent with the next message
+   */
+  public savePageState(threadId: string, itemId: string, state: unknown, by: Pubkey): void {
+    const thread = this.get(threadId)
+    const pages = this.pagesOf(thread)
+    if (!pages.shown.has(itemId)) throw RpcError.invalid('That isn’t a page of this thread')
+    const json = JSON.stringify(state ?? null)
+    if (json.length > PAGE_STATE_MAX) throw RpcError.invalid(`A page can save at most ${PAGE_STATE_MAX / 1024} KB`)
+    // The same again (from another device, say) is nothing new
+    if (pages.last.get(itemId) === json) return
+    this.append(thread, { type: 'page.state', itemId, state: JSON.parse(json) as unknown, by })
+  }
+
+  /**
+   * A thread's pages, read from its log the first time they're needed, then kept up as they're
+   * recorded (`notePage`). What was saved since the last turn began, the agent hasn't heard of (after
+   * a restart it may have, if it was told mid-turn: it's told again, rather than not at all)
+   */
+  private pagesOf(thread: Thread): Pages {
+    if (thread.pages) return thread.pages
+    thread.pages = { shown: new Map(), states: new Map(), last: new Map() }
+    for (const event of this.deps.log.since(thread.meta.id, 0)) {
+      if (event.type === 'turn.started') thread.pages.states.clear()
+      else this.notePage(thread.pages, event)
+    }
+    return thread.pages
+  }
+
+  /** Keep a thread's pages up with an event recorded */
+  private notePage(pages: Pages, event: ThreadEvent): void {
+    if (event.type === 'page.state') {
+      pages.states.set(event.itemId, event.state)
+      pages.last.set(event.itemId, JSON.stringify(event.state ?? null))
+    }
+    if (event.type !== 'item.completed') return
+    const page = pageOf(event.item)
+    if (!page) return
+    const version = page.source ? [...pages.shown.values()].filter((shown) => shown.source === page.source).length + 1 : 1
+    pages.shown.set(event.item.id, { title: page.title, source: page.source, version })
+  }
+
+  /**
+   * The input for the agent, with what the user left pages in since it last heard: it's told, after
+   * what they wrote, in meshd's words. Only the log holds the user's message as they wrote it
+   */
+  private withPageStates(thread: Thread, input: UserInput[]): UserInput[] {
+    const pages = this.pagesOf(thread)
+    if (pages.states.size === 0) return input
+    const lines = [...pages.states].map(([itemId, state]) => {
+      const shown = pages.shown.get(itemId)
+      const name = shown?.title ? `“${shown.title}”` : 'a page'
+      const which = shown?.source ? ` (${shown.source}, version ${shown.version})` : ''
+      return `- ${name}${which}: ${JSON.stringify(state)}`
+    })
+    pages.states.clear()
+    return [...input, { type: 'text', text: `(meshd: the user used pages you showed them. What each saved, as they left it:\n${lines.join('\n')})` }]
   }
 
   /** Whether the log has a question asked and not answered */
@@ -476,7 +554,7 @@ export class Threads {
     }
     // A running harness takes the prompt straight away; a new one says `requesting` once it's up
     this.live(thread, { type: 'thread.activity', activity: thread.session ? 'requesting' : 'starting' })
-    this.session(thread).send(input)
+    this.session(thread).send(this.withPageStates(thread, input))
   }
 
   /**
@@ -661,8 +739,11 @@ export class Threads {
 
   private append(thread: Thread, event: ThreadEvent): void {
     if (thread.deleted) return
+    // Read the pages before a turn begins, if they haven't been: what the user left them in before it is for this turn's agent
+    if (event.type === 'turn.started') this.pagesOf(thread)
     const envelope = this.deps.log.append(thread.meta.id, thread.meta.headSeq + 1, event)
     thread.meta = summarize(thread.meta, envelope)
+    if (thread.pages) this.notePage(thread.pages, event)
     this.deps.log.saveThread(thread.meta)
     this.changed(thread)
 

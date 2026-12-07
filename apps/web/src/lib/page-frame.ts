@@ -13,10 +13,15 @@
  * Messages:
  *  - `patisserie:size`: how tall the page is, so its frame fits it
  *  - `patisserie:open`: a link was clicked; the app opens it outside, rather than in the frame
- *  - `patisserie:send`: the page offers the user a message for the agent (`window.patisserie.send`),
- *    which the app asks them to confirm
+ *  - `patisserie:send`: a message for the agent (`window.patisserie.send`), which the app sends as the
+ *    user's when it comes of a click in the page, and asks them to confirm otherwise
+ *  - `patisserie:state`: what the page saves of how the user left it (`window.patisserie.setState`),
+ *    as JSON: it's kept in the thread, given back as `window.patisserie.state` when the page loads
+ *    again, and told to the agent with the next message
  * The app sends `patisserie:theme` back when its theme changes.
  */
+
+import { PAGE_STATE_MAX } from '@patisserie/core'
 
 /** Where a page may load libraries from */
 const CDNS = ['https://cdn.jsdelivr.net', 'https://unpkg.com', 'https://cdnjs.cloudflare.com', 'https://esm.sh']
@@ -61,6 +66,7 @@ export type FrameMessage =
   | { type: 'patisserie:size'; height: number }
   | { type: 'patisserie:open'; url: string }
   | { type: 'patisserie:send'; text: string }
+  | { type: 'patisserie:state'; state: unknown }
 
 export function frameMessage(data: unknown): FrameMessage | undefined {
   if (!data || typeof data !== 'object') return undefined
@@ -68,13 +74,23 @@ export function frameMessage(data: unknown): FrameMessage | undefined {
   if (message.type === 'patisserie:size' && typeof message.height === 'number' && Number.isFinite(message.height)) return { type: message.type, height: message.height }
   if (message.type === 'patisserie:open' && typeof message.url === 'string' && /^https?:\/\//i.test(message.url)) return { type: message.type, url: message.url }
   if (message.type === 'patisserie:send' && typeof message.text === 'string' && message.text.trim()) return { type: message.type, text: message.text.trim().slice(0, MAX_SEND) }
+  if (message.type === 'patisserie:state' && typeof message.json === 'string' && message.json.length <= PAGE_STATE_MAX) {
+    try {
+      return { type: message.type, state: JSON.parse(message.json) as unknown }
+    } catch {
+      return undefined
+    }
+  }
   return undefined
 }
 
 /** The longest message a page may offer to send */
 const MAX_SEND = 20_000
 
-/** Runs in the frame, first, before anything of the page's. `__THEME__` is replaced with the theme */
+/**
+ * Runs in the frame, first, before anything of the page's. `__THEME__` and `__STATE__` are replaced
+ * with the theme and what the page saved last
+ */
 const BRIDGE = `(() => {
   const post = (message) => parent.postMessage(message, '*')
   const apply = (theme) => {
@@ -110,26 +126,38 @@ const BRIDGE = `(() => {
     event.preventDefault()
     if (/^https?:/i.test(link.href)) post({ type: 'patisserie:open', url: link.href })
   }, true)
-  window.patisserie = Object.freeze({ send: (text) => post({ type: 'patisserie:send', text: String(text) }) })
+  // What the page saves goes as JSON, so only what JSON keeps is kept; too much is refused here, where the page hears of it
+  let state = __STATE__
+  const setState = (value) => {
+    const json = JSON.stringify(value === undefined ? null : value)
+    if (json.length > ${PAGE_STATE_MAX}) throw new Error('A page can save at most ${PAGE_STATE_MAX / 1024} KB')
+    state = JSON.parse(json)
+    post({ type: 'patisserie:state', json })
+  }
+  window.patisserie = Object.freeze({
+    get state() { return state },
+    setState,
+    send: (text) => post({ type: 'patisserie:send', text: String(text) }),
+  })
 })()`
 
 /** What goes first in the page: its policy, the theme's defaults (the page's own CSS comes after, and wins), and the bridge */
-function head(theme: PageTheme): string {
-  const json = JSON.stringify(theme).replace(/</g, '\\u003c')
+function head(theme: PageTheme, state: unknown): string {
+  const json = (value: unknown) => JSON.stringify(value ?? null).replace(/</g, '\\u003c')
   return [
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">`,
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<style>html{color-scheme:light dark}body{margin:0;background:transparent;color:var(--foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:15px;line-height:1.5}</style>',
-    `<script>${BRIDGE.replace('__THEME__', json)}</script>`,
+    `<script>${BRIDGE.replace('__THEME__', () => json(theme)).replace('__STATE__', () => json(state))}</script>`,
   ].join('')
 }
 
 /**
- * The page as its frame shows it: what `head` makes, at the very start (after any doctype), so it
+ * The page as its frame shows it (`state`: what it saved last): what `head` makes, at the very start (after any doctype), so it
  * applies before anything of the page's can run. The parser puts it in the page's <head>, and folds
  * the page's own <html> and <head> tags into the ones it started
  */
-export function pageDocument(html: string, theme: PageTheme): string {
+export function pageDocument(html: string, theme: PageTheme, state: unknown = null): string {
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html)?.[0] ?? ''
-  return `<!doctype html>${head(theme)}${html.slice(doctype.length)}`
+  return `<!doctype html>${head(theme, state)}${html.slice(doctype.length)}`
 }

@@ -28,3 +28,17 @@ test('only well-formed messages from a page are taken', () => {
   expect(frameMessage({ type: 'patisserie:send', text: '   ' })).toBeUndefined()
   expect(frameMessage('patisserie:send')).toBeUndefined()
 })
+
+test('a page starts from what it saved, and saves only JSON, not too much of it', () => {
+  const document = pageDocument('<p>x</p>', theme, { rate: 5, note: '</script><script>alert(1)</script>' })
+  expect(document).toContain('let state = {"rate":5')
+  expect(document).not.toContain('</script><script>alert(1)')
+  expect(pageDocument('<p>x</p>', theme)).toContain('let state = null')
+  // `$&` in what's saved is kept as it is, not read as a replacement pattern
+  expect(pageDocument('<p>x</p>', theme, '$&')).toContain('let state = "$&"')
+
+  expect(frameMessage({ type: 'patisserie:state', json: '{"rate":5}' })).toEqual({ type: 'patisserie:state', state: { rate: 5 } })
+  expect(frameMessage({ type: 'patisserie:state', json: '{rate' })).toBeUndefined()
+  expect(frameMessage({ type: 'patisserie:state', json: JSON.stringify('x'.repeat(20_000)) })).toBeUndefined()
+  expect(frameMessage({ type: 'patisserie:state', state: { rate: 5 } })).toBeUndefined()
+})

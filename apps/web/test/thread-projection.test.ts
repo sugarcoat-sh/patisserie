@@ -194,11 +194,35 @@ test('pages the agent showed, artifacts Claude published, and kinds from newer n
     at(3_000, { type: 'item.completed', turnId: 'x', item: { id: 'n', kind: 'hologram', status: 'completed' } as unknown as Item }),
   ]
   const parts = projectMessages('t', events, new Map(), new Map()).at(-1)?.parts
-  expect(parts?.[0]).toEqual({ type: 'page', id: 'p', path: '/s/pages/t/p.html', title: 'Chart', state: 'done' })
+  expect(parts?.[0]).toEqual({ type: 'page', id: 'p', path: '/s/pages/t/p.html', title: 'Chart', state: 'done', versions: [{ id: 'p', path: '/s/pages/t/p.html', title: 'Chart' }] })
   expect(parts?.[1]).toMatchObject({ type: 'tool', name: 'meshd/show-page' })
   expect(parts?.[2]).toMatchObject({ type: 'tool', name: 'Artifact' })
   expect(parts?.[3]).toEqual({ type: 'artifact', id: 'art:artifact', url: 'https://claude.ai/code/artifact/0b1c-22', title: 'sales-chart' })
   expect(parts?.[4]).toMatchObject({ type: 'tool', name: 'hologram' })
+})
+
+test('the same file shown again is a new version of one page, and each version has what it saved', () => {
+  const page = (id: string, source?: string) => pageCall(id, { path: `/s/pages/t/${id}.html`, title: id.toUpperCase(), ...(source ? { source } : {}) })
+  const events = [
+    at(0, { type: 'turn.started', turnId: 'x', input: [], basedOn: 0, by: 'me' }),
+    at(1, { type: 'item.completed', turnId: 'x', item: page('v1', '/w/calc.html') }),
+    at(2, { type: 'item.completed', turnId: 'x', item: page('other', '/w/chart.html') }),
+    // From a node before versions: a page of its own
+    at(3, { type: 'item.completed', turnId: 'x', item: page('old') }),
+    at(4, { type: 'turn.completed', turnId: 'x', status: 'completed' }),
+    at(5, { type: 'page.state', itemId: 'v1', state: { rate: 4 }, by: 'me' }),
+    at(6, { type: 'page.state', itemId: 'v1', state: { rate: 5 }, by: 'me' }),
+    at(7, { type: 'turn.started', turnId: 'y', input: [], basedOn: 6, by: 'me' }),
+    at(8, { type: 'item.completed', turnId: 'y', item: page('v2', '/w/calc.html') }),
+  ]
+  const pages = projectMessages('t', events, new Map(), new Map()).flatMap((message) => message.parts).filter((part) => part.type === 'page')
+  const [v1, other, old, v2] = pages
+  const versions = [{ id: 'v1', path: '/s/pages/t/v1.html', title: 'V1', saved: { rate: 5 } }, { id: 'v2', path: '/s/pages/t/v2.html', title: 'V2' }]
+  expect(v1).toMatchObject({ id: 'v1', source: '/w/calc.html', saved: { rate: 5 }, versions })
+  expect(v2).toMatchObject({ id: 'v2', versions })
+  expect(v2?.saved).toBeUndefined()
+  expect(other?.versions?.map((version) => version.id)).toEqual(['other'])
+  expect(old?.versions?.map((version) => version.id)).toEqual(['old'])
 })
 
 test('a question that comes before the tool call asking it still shows in the call’s place, once', () => {

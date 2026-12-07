@@ -266,6 +266,11 @@ export type Api = {
    */
   'question.answer': (params: { threadId: string; requestId: string } & QuestionAnswers) => void
   /**
+   * Admins: what a page the agent showed (`itemId`) saves of how the user left it, recorded as
+   * `page.state` (at most PAGE_STATE_MAX as JSON). A node from before page state answers "method not found"
+   */
+  'page.state': (params: { threadId: string; itemId: string; state: unknown }) => void
+  /**
    * Admins only: start signing a harness in. The credentials it ends with go to the caller, for the
    * vault. With `purpose: 'limits'` (only where `harness.limits` says `canSignIn`), the node keeps the
    * sign-in itself, to read the plan's usage, and `harness.login.finish` gives back no credentials

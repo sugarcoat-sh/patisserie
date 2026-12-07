@@ -92,7 +92,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
     return childOf(threadId)
   }
   /** A thread method: ours handles it here, a child's is passed on to the child */
-  const onThread = <M extends 'thread.diff' | 'turn.send' | 'turn.interrupt' | 'approval.respond' | 'secret.provide' | 'question.answer'>(method: M, here: Handlers<Api, Caller>[M]) =>
+  const onThread = <M extends 'thread.diff' | 'turn.send' | 'turn.interrupt' | 'approval.respond' | 'secret.provide' | 'question.answer' | 'page.state'>(method: M, here: Handlers<Api, Caller>[M]) =>
     (async (params: Parameters<Api[M]>[0], caller: Caller) => {
       const child = await childOrAdopt(params.threadId, caller.pubkey)
       return child ? callChild!(child, caller.pubkey, method, params) : here(params as never, caller)
@@ -162,6 +162,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       'secret.provide': onThread('secret.provide', ({ threadId, requestId, value }, caller) => threads.provideSecret(threadId, requestId, value, caller.pubkey)),
       'question.answer': onThread('question.answer', ({ threadId, requestId, answers, unanswered }, caller) =>
         threads.answerQuestion(threadId, requestId, { answers, ...(unanswered ? { unanswered } : {}) }, caller.pubkey)),
+      'page.state': onThread('page.state', ({ threadId, itemId, state }, caller) => threads.savePageState(threadId, itemId, state, caller.pubkey)),
 
       'spawn.thread': (request) => spawn().spawnThread(request),
       'spawn.list': () => spawn().list(),
