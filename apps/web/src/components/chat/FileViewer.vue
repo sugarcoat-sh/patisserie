@@ -2,8 +2,8 @@
  Files on a thread's node: a folder to browse, or a file to read. Opened from a file link in a
  reply, a tool call, the files a turn changed, or a thread's card (browse its folder).
   - Folders: entries, folders first; the path above goes back up
-  - Files: text with line numbers (the line a link named, highlighted), images shown, other binary
-    files only described
+  - Files: text with line numbers (the line a link named, highlighted), images shown, videos played
+    (see VideoView), other binary files only described
   - On this computer (desktop app): show it in the file manager, or open it in its app
  Paths are the node's own; read with fs.list and fs.read, so it works for remote threads too.
 -->
@@ -78,6 +78,9 @@
           </ul>
 
           <!-- File -->
+          <div v-else-if="viewing?.kind === 'file' && video" class="grid h-full place-items-center p-4">
+            <VideoView :key="`${viewing.threadId}:${viewing.path}`" :thread-id="viewing.threadId" :path="viewing.path" fill fresh class="max-h-full" />
+          </div>
           <img v-else-if="viewing?.kind === 'file' && image" :src="image" :alt="viewing.path" class="mx-auto max-h-full max-w-full object-contain p-4" />
           <template v-else-if="viewing?.kind === 'file' && file">
             <div v-if="file.binary" class="px-4 py-8 text-center text-sm text-muted-foreground">
@@ -116,9 +119,12 @@ import {
 import type { FileContent, FsEntry } from '@patisserie/core'
 
 import { parentOf } from '@/lib/folder-path'
+import { formatBytes } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
-import { imageType } from '@/services/files'
+import { imageType, videoType } from '@/services/files'
+
+import VideoView from '@/components/chat/VideoView.vue'
 
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -155,14 +161,16 @@ const lines = computed(() => (file.value?.text ?? '').split('\n'))
 
 /** An image, read whole (see Files.image) rather than as much as text would be */
 const image = ref<string | null>(null)
+/** A video, which plays in its own view (it reads the file itself, a piece at a time) */
+const video = ref(false)
 
-const formatBytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
 
 /** Whatever the viewer shows now, loaded */
 watch(viewing, async (current) => {
   listing.value = null
   file.value = null
   image.value = null
+  video.value = false
   error.value = ''
   actionError.value = ''
   shownBytes.value = DEFAULT_LIMIT
@@ -170,7 +178,9 @@ watch(viewing, async (current) => {
   loading.value = true
   try {
     if (current.kind === 'folder') listing.value = await app.files.list(current.threadId, current.path)
-    else if (imageType(current.path)) image.value = await app.files.image(current.threadId, current.path)
+    // Opened to see it as it is: asked whether it's changed, however recently it was read
+    else if (imageType(current.path)) image.value = await app.files.image(current.threadId, current.path, { maxAge: 0 })
+    else if (videoType(current.path)) video.value = true
     else {
       file.value = await app.files.read(current.threadId, current.path, shownBytes.value)
     }

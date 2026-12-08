@@ -18,6 +18,7 @@ import type { UsageLog } from './threads/usage-log'
 import type { Updater } from './updates'
 import type { Recovery } from './recovery'
 import { giveToThreadUser } from './thread-user'
+import { writeUpload } from './uploads'
 
 /** Who is calling. `admin` is read at call time, so a revocation applies to connections already open */
 export type Caller = { pubkey: Pubkey; readonly admin: boolean }
@@ -123,9 +124,13 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
         const child = childOf(threadId)
         return child ? callChild!(child, caller.pubkey, 'fs.list', { path, hidden }) : listFolder(path, { hidden })
       },
-      'fs.read': ({ path, limit, threadId }, caller) => {
+      'fs.read': ({ path, limit, offset, threadId }, caller) => {
         const child = childOf(threadId)
-        return child ? callChild!(child, caller.pubkey, 'fs.read', { path, limit }) : readFile(path, limit)
+        return child ? callChild!(child, caller.pubkey, 'fs.read', { path, limit, ...(offset ? { offset } : {}) }) : readFile(path, limit, offset)
+      },
+      'fs.upload': ({ threadId, ...piece }, caller) => {
+        const child = childOf(threadId)
+        return child ? callChild!(child, caller.pubkey, 'fs.upload', piece) : writeUpload(piece)
       },
       'fs.mkdir': ({ path }) => makeFolder(path),
 
@@ -222,27 +227,32 @@ async function listFolder(path: string, { hidden = false }: { hidden?: boolean }
 const READ_LIMIT = 1024 * 1024
 const READ_LIMIT_MAX = 8 * 1024 * 1024
 
-/** A file for the app's viewer: text when it reads as text, otherwise its bytes; up to `limit` either way */
-async function readFile(path: string, limit = READ_LIMIT): Promise<FileContent> {
+/**
+ * A file for the app's viewer: text when it reads as text, otherwise its bytes; up to `limit` either
+ * way, from `offset` (a piece of a video, say)
+ */
+export async function readFile(path: string, limit = READ_LIMIT, offset = 0): Promise<FileContent> {
   const file = expand(path)
   const info = await stat(file).catch(() => {
     throw RpcError.notFound(`Can’t open ${file}`)
   })
   if (!info.isFile()) throw RpcError.invalid(`${file} isn’t a file`)
-  const size = Math.min(info.size, Math.max(1, Math.min(limit, READ_LIMIT_MAX)))
+  const start = Number.isInteger(offset) && offset > 0 ? Math.min(offset, info.size) : 0
+  const size = Math.min(info.size - start, Math.max(1, Math.min(limit, READ_LIMIT_MAX)))
   const handle = await open(file, 'r')
   try {
     const buffer = Buffer.alloc(size)
-    const { bytesRead } = await handle.read(buffer, 0, size, 0)
+    const { bytesRead } = await handle.read(buffer, 0, size, start)
     const bytes = buffer.subarray(0, bytesRead)
     const binary = bytes.includes(0) || !isUtf8(bytes)
-    const truncated = info.size > bytesRead
+    const truncated = info.size > start + bytesRead
     return {
       path: file,
       size: info.size,
       modifiedAt: info.mtimeMs,
       truncated,
       binary,
+      offset: start,
       ...(binary ? { base64: bytes.toString('base64') } : { text: bytes.toString('utf8') }),
     }
   } finally {

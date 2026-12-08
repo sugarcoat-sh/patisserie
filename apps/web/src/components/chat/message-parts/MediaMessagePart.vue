@@ -1,10 +1,29 @@
 <!--
  An attachment in a message.
   - Images: rounded thumbnail; click to view full screen (Esc / click to close)
-  - Other files: a chip with the file name and type, which downloads it
+  - Videos: played in place, from the thread's folder once uploaded (VideoView), from this device until then
+  - Other files: a chip with the file name and type, which opens it in the file viewer once uploaded,
+    and downloads it until then
 -->
 <template>
-  <DialogRoot v-if="isImage" v-model:open="viewing">
+  <VideoView
+    v-if="isVideo && part.path && threadId"
+    :thread-id="threadId"
+    :path="part.path"
+    :known-size="part.size"
+    class="w-80"
+  />
+  <video
+    v-else-if="isVideo && part.url"
+    :src="part.url"
+    controls
+    playsinline
+    preload="metadata"
+    :aria-label="part.alt ?? 'Video'"
+    class="max-h-72 w-80 max-w-full rounded-xl border bg-black"
+  />
+
+  <DialogRoot v-else-if="isImage" v-model:open="viewing">
     <DialogTrigger as-child>
       <button
         type="button"
@@ -35,29 +54,37 @@
     </DialogPortal>
   </DialogRoot>
 
-  <a
+  <component
+    :is="opens ? 'button' : 'a'"
     v-else
-    :href="part.url"
-    :download="part.alt ?? true"
-    class="flex max-w-72 items-center gap-2.5 rounded-xl border bg-card py-2 pr-3.5 pl-2 transition-colors hover:bg-accent/50"
+    v-bind="opens ? { type: 'button' } : { href: part.url, download: part.alt ?? true }"
+    class="flex max-w-72 items-center gap-2.5 rounded-xl border bg-card py-2 pr-3.5 pl-2 text-left transition-colors hover:bg-accent/50"
+    @click="open"
   >
     <span class="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
       <RiFileLine size="18" />
     </span>
     <span class="flex min-w-0 flex-col">
       <span class="truncate text-sm font-medium">{{ part.alt ?? 'Attachment' }}</span>
-      <span class="truncate text-xs text-muted-foreground">{{ fileType }}</span>
+      <span class="truncate text-xs text-muted-foreground">{{ fileType }}{{ part.size !== undefined ? ` · ${formatBytes(part.size)}` : '' }}</span>
     </span>
-    <RiDownload2Line size="16" class="ml-1 shrink-0 text-muted-foreground" />
-  </a>
+    <RiEyeLine v-if="opens" size="16" class="ml-1 shrink-0 text-muted-foreground" />
+    <RiDownload2Line v-else size="16" class="ml-1 shrink-0 text-muted-foreground" />
+  </component>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger } from 'reka-ui'
-import { RiCloseLine, RiDownload2Line, RiFileLine } from '@remixicon/vue'
+import { RiCloseLine, RiDownload2Line, RiEyeLine, RiFileLine } from '@remixicon/vue'
 
+import { useThreadId } from '@/lib/chat-context'
+import { videoType } from '@/lib/file-links'
+import { formatBytes } from '@/lib/format'
+import { useAppService } from '@/services/app'
 import type { MessagePart } from '@/services/messages'
+
+import VideoView from '@/components/chat/VideoView.vue'
 
 const props = defineProps<{
   part: Extract<MessagePart, { type: 'media' }>
@@ -65,7 +92,18 @@ const props = defineProps<{
 
 const viewing = ref(false)
 
+const app = useAppService()
+const thread = useThreadId()
+const threadId = computed(() => thread?.value ?? null)
+
 const isImage = computed(() => props.part.mimeType.startsWith('image/'))
+const isVideo = computed(() => props.part.mimeType.startsWith('video/') || Boolean(videoType(props.part.path ?? props.part.alt ?? '')))
+/** Uploaded to the thread's folder: it opens in the file viewer, from there */
+const opens = computed(() => Boolean(props.part.path && threadId.value))
+
+const open = () => {
+  if (opens.value) app.files.open(threadId.value!, props.part.path!)
+}
 
 /** "application/pdf" -> "PDF", falling back to the file extension */
 const fileType = computed(() => {

@@ -202,6 +202,11 @@ export type FileContent = {
   base64?: string
   truncated: boolean
   binary: boolean
+  /**
+   * Where the bytes start, as asked (`fs.read`'s `offset`). Absent from nodes before reading from an
+   * offset, which read from the start whatever was asked
+   */
+  offset?: number
 }
 
 
@@ -213,8 +218,18 @@ export type Api = {
   'peer.info': () => PeerInfo
   /** `threadId`: on the node that thread runs on (one of this server's containers, say), rather than this one */
   'fs.list': (params: { path: string; hidden?: boolean; threadId?: string }) => { path: string; entries: FsEntry[] }
-  /** Read a file (admins). `limit` bytes at most (default 1 MB). `threadId`: as for `fs.list` */
-  'fs.read': (params: { path: string; limit?: number; threadId?: string }) => FileContent
+  /**
+   * Read a file (admins). `limit` bytes at most (default 1 MB, at most 8 MB), from `offset` (to read a
+   * big one, a video say, in pieces). `threadId`: as for `fs.list`
+   */
+  'fs.read': (params: { path: string; limit?: number; offset?: number; threadId?: string }) => FileContent
+  /**
+   * Upload a file the user attached (admins), in pieces of base64 in order, `offset` 0 first: it's
+   * written to `ATTACHMENTS_FOLDER/<id>/<name>` in `folder`, which is git-ignored. Answers where it is,
+   * relative to `folder`. `threadId`: as for `fs.list`, `folder` the thread's as its node names it.
+   * A node from before attachments answers "method not found"
+   */
+  'fs.upload': (params: { folder: string; id: string; name: string; offset: number; base64: string; threadId?: string }) => { path: string; size: number }
   /** Make one folder inside an existing one; returns its full path */
   'fs.mkdir': (params: { path: string }) => { path: string }
 

@@ -92,3 +92,14 @@ export function pagesContext(cli: string): string {
     'Only use this for something worth seeing; an ordinary HTML file the user asks you for is just a file.',
   ].join(' ')
 }
+
+/**
+ * What the agent is told about showing images and videos: the app shows a markdown image of a file in
+ * a reply from the thread's node, and plays a video's
+ */
+export function mediaContext(): string {
+  return [
+    'To show the user an image or a video file you made or found (a screenshot, a screen recording, a rendered clip), put it in your reply as a markdown image of its path, such as `![The new onboarding flow](out/demo.mp4)`: it shows (or plays) inline in the chat.',
+    'Videos play as MP4 (H.264), WebM or MOV; convert others first.',
+  ].join(' ')
+}

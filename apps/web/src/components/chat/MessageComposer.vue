@@ -40,8 +40,13 @@
         :key="attachment.id"
         class="group/attachment relative flex h-12 max-w-56 items-center gap-2 rounded-lg bg-muted pr-3 pl-1.5 text-xs"
       >
+        <span v-if="attachment.previewUrl && isVideo(attachment.file)" class="relative size-9 shrink-0">
+          <!-- Its first frame, as a thumbnail -->
+          <video :src="attachment.previewUrl" muted playsinline preload="metadata" class="size-9 rounded-md bg-black object-cover" aria-hidden="true" />
+          <RiPlayFill size="14" class="absolute inset-0 m-auto text-white drop-shadow" />
+        </span>
         <img
-          v-if="attachment.previewUrl"
+          v-else-if="attachment.previewUrl"
           :src="attachment.previewUrl"
           :alt="attachment.file.name"
           class="size-9 shrink-0 rounded-md object-cover"
@@ -151,9 +156,11 @@ import {
   RiFileTextLine,
   RiMicFill,
   RiMicLine,
+  RiPlayFill,
   RiStopFill,
 } from '@remixicon/vue'
 
+import { videoType } from '@/lib/file-links'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
 import type { MessagePart } from '@/services/messages'
@@ -229,8 +236,9 @@ const send = () => {
     parts.push({
       type: 'media',
       url: attachment.previewUrl ?? URL.createObjectURL(attachment.file),
-      mimeType: attachment.file.type || 'application/octet-stream',
+      mimeType: attachment.file.type || videoType(attachment.file.name) || 'application/octet-stream',
       alt: attachment.file.name,
+      size: attachment.file.size,
     })
   }
 
@@ -317,6 +325,8 @@ const onDrop = (event: DragEvent) => {
   endDrag()
   if (event.dataTransfer?.files.length) app.composer.addFiles(props.thread.id, event.dataTransfer.files)
 }
+
+const isVideo = (file: File) => file.type.startsWith('video/') || Boolean(videoType(file.name))
 
 const formatSize = (bytes: number) => {
   if (bytes < 1024) return `${bytes} B`

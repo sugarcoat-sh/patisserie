@@ -1,7 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import type Token from 'markdown-it/lib/token.mjs'
 
-import { ABSOLUTE_PATH, fileHref, looksLikeFile } from './file-links'
+import { ABSOLUTE_PATH, fileHref, looksLikeFile, videoType } from './file-links'
 
 /*
  * Markdown for agent replies.
@@ -9,7 +9,8 @@ import { ABSOLUTE_PATH, fileHref, looksLikeFile } from './file-links'
  * Links open in a new tab without access to this window.
  * File paths (in code spans, links, or plain absolute paths) become file links: `a.file-link` with
  * the path in `data-file-path`, which the message opens in the file viewer (see TextMessagePart).
- * Images of files likewise: `img.file-image`, filled in from the thread's node.
+ * Images of files likewise: `img.file-image`, filled in from the thread's node. An "image" of a
+ * video file (`![demo](out/demo.mp4)`) is a `span.file-video`, where the message plays it.
  */
 const md = new MarkdownIt({
   html: false,
@@ -51,6 +52,8 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const path = imageFile(token.attrGet('src') ?? '')
   if (!path) return defaultImage(tokens, idx, options, env, self)
   const alt = md.utils.escapeHtml(self.renderInlineAsText(token.children ?? [], options, env))
+  // A span (it's within a paragraph), which the message fills with a player (see VideoView)
+  if (videoType(path)) return `<span class="file-video" data-file-path="${md.utils.escapeHtml(path)}" data-caption="${alt}"></span>`
   return `<img class="file-image" data-file-path="${md.utils.escapeHtml(path)}" alt="${alt}" title="${md.utils.escapeHtml(path)}">`
 }
 

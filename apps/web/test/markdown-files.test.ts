@@ -45,3 +45,9 @@ test('file: URLs are files too, and never followed', () => {
   expect(link).toContain('data-file-path="/w/notes.md"')
   expect(link).not.toContain('file://')
 })
+
+test('an image of a video file renders as a place for a player, with its caption', () => {
+  const html = renderMarkdown('Here it is: ![The new flow](out/demo.MP4)')
+  expect(html).toContain('<span class="file-video" data-file-path="out/demo.MP4" data-caption="The new flow"></span>')
+  expect(html).not.toContain('<img')
+})

@@ -7,9 +7,48 @@ import type { HarnessId } from './mesh'
  * numbered; deltas only stream, because the completed item carries the full content.
  */
 
+/**
+ * What the user sends. A file other than an image (a video, a PDF) is uploaded to the thread's folder
+ * first (`fs.upload`) and travels as text telling the agent where it is (`fileInput`), with `file`
+ * saying which file it is, for an app to show it rather than the text. A node or app from before
+ * attachments sees, and passes on, only the text
+ */
 export type UserInput =
-  | { type: 'text'; text: string }
+  | { type: 'text'; text: string; file?: AttachedFile }
   | { type: 'image'; mimeType: string; data: string }
+
+/** A file the user attached, uploaded to the thread's folder */
+export type AttachedFile = {
+  /** Its name as the user had it */
+  name: string
+  mimeType: string
+  /** Bytes */
+  size: number
+  /** Where it is, relative to the thread's folder (`.patisserie/attachments/<id>/<name>`) */
+  path: string
+}
+
+/** Where attachments go in a thread's folder; git-ignored, by a .gitignore of their own */
+export const ATTACHMENTS_FOLDER = '.patisserie/attachments'
+
+/** An attached file as the agent is told of it */
+export function fileInput(file: AttachedFile): UserInput {
+  const kind = file.mimeType.startsWith('video/') ? 'a video' : file.mimeType.startsWith('audio/') ? 'a recording' : 'a file'
+  const watch = file.mimeType.startsWith('video/')
+    ? ' You can’t watch it directly: to see what’s in it, extract frames from it (with ffmpeg, say) and look at those.'
+    : ''
+  return {
+    type: 'text',
+    text: `[The user attached ${kind}, ${file.name} (${file.mimeType}, ${formatSize(file.size)}), saved at ${file.path} in your working folder.${watch}]`,
+    file,
+  }
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
 
 /** How much the agent may do without asking: never ask, ask for risky tools, or ask for everything */
 export type ApprovalPolicy = 'auto' | 'risky' | 'ask'

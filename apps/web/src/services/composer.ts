@@ -1,6 +1,7 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { reactive, watch } from "vue";
 import type { HarnessId, HarnessInfo } from "@patisserie/core";
+import { videoType } from "@/lib/file-links";
 
 import type { Servers } from "./servers";
 import type { Threads } from "./threads";
@@ -62,7 +63,7 @@ export type ComposerOptions = {
 export type Attachment = {
   id: string;
   file: File;
-  /** Object URL for previews (images); revoked when removed */
+  /** Object URL for previews (images and videos); revoked when removed */
   previewUrl: string | null;
 }
 
@@ -177,7 +178,7 @@ export class Composer {
       state.attachments.push({
         id: crypto.randomUUID(),
         file,
-        previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
+        previewUrl: file.type.startsWith('image/') || file.type.startsWith('video/') || videoType(file.name) ? URL.createObjectURL(file) : null,
       });
     }
   }

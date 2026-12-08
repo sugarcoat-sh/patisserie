@@ -35,7 +35,7 @@ import { Checkpoints } from './threads/checkpoints'
 import { ChildLog, ChildThreads } from './threads/children'
 import { EventLog } from './threads/event-log'
 import { reportToParent, ThreadFeed } from './threads/feed'
-import { pagesContext } from './threads/pages'
+import { mediaContext, pagesContext } from './threads/pages'
 import { askContext } from './threads/questions'
 import { HomeFiles } from './home-files'
 import { Secrets } from './secrets'
@@ -181,6 +181,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ssh && [ssh.context(), `To reach another node over ssh, run \`${cli} request-link <node name> "<why>"\`; once linked, its host is \`<node name>.mesh\`.`].filter(Boolean).join('\n'),
     config.bridge ? '' : spawnContext(cli, delegation?.candidates().map((node) => node.name) ?? []),
     config.bridge ? '' : pagesContext(cli),
+    config.bridge ? '' : mediaContext(),
   ].filter(Boolean).join('\n\n')
 
   const eventLog = new EventLog(join(config.stateDir, 'meshd.db'))

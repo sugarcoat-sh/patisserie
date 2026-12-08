@@ -4,7 +4,7 @@
  File paths in a reply are links: click to view the file (on the thread's node, wherever that is);
  right-click for more: show it in the file manager or open it in its app (when it's on this
  computer, in the desktop app), or copy its path. Images of files (`![](out.png)`) are read from
- there too, and open the same way.
+ there too, and open the same way; videos (`![](out.mp4)`) play in place (VideoView).
 -->
 <template>
   <!-- eslint-disable-next-line vue/no-v-html -- markdown-it escapes HTML (html: false) -->
@@ -31,12 +31,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, getCurrentInstance, h, nextTick, onBeforeUnmount, ref, render, watch } from 'vue'
 import { RiExternalLinkLine, RiEyeLine, RiFileCopyLine, RiFolderOpenLine } from '@remixicon/vue'
 
 import { useThreadId } from '@/lib/chat-context'
 import { renderMarkdown } from '@/lib/markdown'
 import { useAppService } from '@/services/app'
+
+import VideoView from '@/components/chat/VideoView.vue'
 
 const props = withDefaults(defineProps<{
   text: string
@@ -52,24 +54,50 @@ const html = computed(() => (props.markdown ? renderMarkdown(props.text) : ''))
 
 const fileLinkOf = (event: Event) => (event.target as HTMLElement | null)?.closest<HTMLElement>('a.file-link, img.file-image')
 
-/** Images of files, filled in from the thread's node once rendered (and again as a streaming reply re-renders) */
+/**
+ * Images of files, filled in from the thread's node once rendered, and again as a streaming reply
+ * re-renders. One shown already shows straight away while Files checks it hasn't changed (the agent
+ * may have drawn it again), and changes if it has
+ */
 const root = ref<HTMLElement | null>(null)
+const shown = new Map<string, string>()
 watch([html, root], async () => {
   const id = threadId?.value
   if (!id || !root.value) return
   for (const image of root.value.querySelectorAll<HTMLImageElement>('img.file-image:not([src])')) {
     const path = image.dataset.filePath
     if (!path) continue
-    image.dataset.state = 'loading'
+    const known = shown.get(path)
+    if (known) image.src = known
+    image.dataset.state = known ? 'done' : 'loading'
     app.files.image(id, path).then((url) => {
-      image.src = url
+      shown.set(path, url)
+      if (image.src !== url) image.src = url
       image.dataset.state = 'done'
     }, (error: unknown) => {
+      if (known) return
       image.dataset.state = 'error'
       image.title = `Couldn’t load ${path}: ${error instanceof Error ? error.message : String(error)}`
     })
   }
+  // Videos of files: a player in each place the markdown left (those of a render now replaced go first)
+  unmountVideos()
+  for (const place of root.value.querySelectorAll<HTMLElement>('span.file-video')) {
+    const path = place.dataset.filePath
+    if (!path) continue
+    const player = h(VideoView, { threadId: id, path, caption: place.dataset.caption || undefined })
+    player.appContext = appContext ?? null
+    render(player, place)
+    videos.push(place)
+  }
 }, { flush: 'post' })
+
+const appContext = getCurrentInstance()?.appContext
+const videos: HTMLElement[] = []
+const unmountVideos = () => {
+  for (const place of videos.splice(0)) render(null, place)
+}
+onBeforeUnmount(unmountVideos)
 
 const onClick = (event: MouseEvent) => {
   const link = fileLinkOf(event)

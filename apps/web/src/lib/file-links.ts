@@ -91,3 +91,8 @@ export function normalize(path: string): string {
   }
   return `${absolute ? '/' : ''}${parts.join('/')}`
 }
+
+const VIDEO_TYPES: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ogv: 'video/ogg', mkv: 'video/x-matroska' }
+
+/** A video file's type, from its extension; undefined for anything else */
+export const videoType = (path: string): string | undefined => VIDEO_TYPES[path.split('.').at(-1)?.toLowerCase() ?? '']

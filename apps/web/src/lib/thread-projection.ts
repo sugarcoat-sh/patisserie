@@ -184,10 +184,12 @@ function settled(item: Item, ended: TurnTiming['ended']): Item {
   return { ...item, status: ended.status === 'completed' ? 'completed' : 'failed' }
 }
 
+/** What the user sent, as shown: an attached file as the file (read from the thread's folder), not the text telling the agent of it */
 function inputPart(input: UserInput): MessagePart {
-  return input.type === 'text'
-    ? { type: 'text', text: input.text }
-    : { type: 'media', url: `data:${input.mimeType};base64,${input.data}`, mimeType: input.mimeType }
+  if (input.type === 'image') return { type: 'media', url: `data:${input.mimeType};base64,${input.data}`, mimeType: input.mimeType }
+  const { file } = input
+  if (file && typeof file.path === 'string') return { type: 'media', url: '', mimeType: file.mimeType || 'application/octet-stream', alt: file.name, path: file.path, size: file.size }
+  return { type: 'text', text: input.text }
 }
 
 /** `durationMs`: how long the item took, once it's done */

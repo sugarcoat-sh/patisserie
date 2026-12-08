@@ -50,6 +50,16 @@ user left it comes back with `page.state` and is recorded as a `page.state` even
 since the agent last heard is added, in meshd's words, to the next input the harness gets. See
 `src/threads/pages.ts`.
 
+Files the user attaches, other than images (which travel inline), are uploaded with `fs.upload` in
+pieces, in order, into `.patisserie/attachments/<id>/<name>` in the thread's folder, which a
+`.patisserie/.gitignore` of its own keeps out of git (and the checkpoints). A thread that hasn't started
+yet has them uploaded to its server, in the folder it's about to start in, which its container mounts.
+The message then carries text telling the agent where the file is, with the file noted beside it
+(`fileInput` in core) for the app to show, so a node from before this passes it on as text. `fs.read`
+takes an `offset` and says where it read from, so the app reads a video in pieces; a node from before
+answers from the start without saying, and the app plays only what fits in one piece. Agents are told
+that a markdown image of a file in a reply shows it, a video's playing. See `src/uploads.ts`.
+
 The vault's home files (config at `~/…` paths, for any harness) come the same way, and are written over
 the home folder before each harness starts, removing ones taken out of the vault since. Only a node in a
 container of its own does this (`MESHD_ISOLATED=1`, set by a server whose runtime is Docker or Apple's):

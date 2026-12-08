@@ -252,6 +252,10 @@
   .markdown img.file-image[data-state='error'] {
     @apply h-auto w-auto animate-none border-dashed px-3 py-2 text-sm text-muted-foreground;
   }
+  /* Videos of files on the thread's node, a player in each (see VideoView) */
+  .markdown span.file-video {
+    @apply my-2 block;
+  }
   .markdown strong { @apply font-semibold; }
   .markdown blockquote {
     @apply border-l-2 border-border pl-4 text-muted-foreground;

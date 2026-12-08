@@ -1,6 +1,6 @@
 <!--
  One line under the conversation while the agent works on the latest message. It moves through the
- stages in place rather than adding messages: setting up the environment, starting the harness,
+ stages in place rather than adding messages: uploading attachments, setting up the environment, starting the harness,
  sending the request, then working (with a running timer).
 -->
 <template>
@@ -15,7 +15,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import type { HarnessId } from '@patisserie/core'
 
-import { formatDuration } from '@/lib/format'
+import { formatBytes, formatDuration } from '@/lib/format'
 import { HARNESS_NAMES } from '@/services/composer'
 import type { Progress } from '@/services/messages'
 
@@ -32,6 +32,7 @@ const elapsed = computed(() => formatDuration(now.value - props.progress.since))
 
 const label = computed(() => {
   switch (props.progress.stage) {
+    case 'uploading': return `Uploading ${formatBytes(props.progress.loaded)} of ${formatBytes(props.progress.total)}`
     case 'setup': return 'Setting up environment'
     case 'starting': return `Starting ${props.harness ? HARNESS_NAMES[props.harness] : 'the agent'}`
     case 'requesting': return 'Sending request'

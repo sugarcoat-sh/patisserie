@@ -898,8 +898,10 @@ const extensionOf = (mimeType?: string) => EXTENSIONS[mimeType ?? ''] ?? 'png'
 const userMessage = (turnId: string, content: UserInput[]): ThreadEvent =>
   ({ type: 'item.completed', turnId, item: { id: crypto.randomUUID(), kind: 'user_message', status: 'completed', content } })
 
-/** A thread's first title: its first prompt's first line */
+/** A thread's first title: its first prompt's first line, or the name of a file it only attached */
 export function titleFrom(input: UserInput[]): string {
-  const text = input.find((part) => part.type === 'text')?.text.trim().split('\n')[0] ?? ''
+  const texts = input.filter((part) => part.type === 'text')
+  const written = texts.find((part) => !part.file && part.text.trim())
+  const text = (written?.text ?? texts.find((part) => part.file)?.file?.name ?? '').trim().split('\n')[0] ?? ''
   return text.length > 60 ? `${text.slice(0, 57)}…` : text || 'New thread'
 }

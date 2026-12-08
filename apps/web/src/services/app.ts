@@ -137,7 +137,7 @@ export class App {
     const perf = new Perf({ settings, scene: scene.scene });
 
     const desktop = new Desktop({ identity, mesh, settings });
-    const files = new Files({ storage: new StorageIndexedDB('changes'), threads, servers, connections, desktop });
+    const files = new Files({ storage: new StorageIndexedDB('changes'), threads, servers, connections, desktop, localCopy: (threadId, path) => messages.localCopy(threadId, path) });
 
     const nostr = new Nostr({ relays, identity, mesh });
 

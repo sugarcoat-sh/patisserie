@@ -1,7 +1,7 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { ref, watch, type Ref } from "vue";
 import {
-  eventsChannel, RpcError, turnTimings, turnUsage,
+  eventsChannel, fileInput, RpcError, turnTimings, turnUsage,
   type Channel, type Envelope, type FileChange, type Item, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput,
 } from "@patisserie/core";
 
@@ -40,13 +40,30 @@ export type MessagePart =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string; durationMs?: number }
   | ToolPart
-  | { type: 'media'; url: string; mimeType: string; alt?: string }
+  | MediaPart
   | ImagePart
   | SecretPart
   | QuestionPart
   | PagePart
   | ArtifactPart
   | NoticePart;
+
+/**
+ * A file the user attached. An image travels in the message (`url`, a data: or blob: URL). Anything
+ * else (a video, a PDF) is uploaded to the thread's folder first: until then `url` is a blob: URL of
+ * it here; once it's there, `path` says where (relative to the folder), and it's read from there
+ */
+export type MediaPart = {
+  type: 'media';
+  url: string;
+  mimeType: string;
+  /** Its name */
+  alt?: string;
+  /** Uploaded: where it is, relative to the thread's folder (see `fileInput` in core) */
+  path?: string;
+  /** Bytes, for a file other than an image */
+  size?: number;
+};
 
 /**
  * The agent asking the user something (Claude's AskUserQuestion, Codex's request_user_input, `meshd
@@ -192,7 +209,10 @@ class Unreachable extends Error {}
  * turn's start moved on by any time spent waiting on the user, so it shows only time spent working;
  * for `approval`, when the wait began
  */
-export type Progress = { stage: 'setup' | 'starting' | 'requesting' | 'working' | 'approval'; since: number };
+/** `uploading`: the message's attachments are on their way to the thread's folder, `loaded` of `total` bytes */
+export type Progress =
+  | { stage: 'setup' | 'starting' | 'requesting' | 'working' | 'approval'; since: number }
+  | { stage: 'uploading'; since: number; loaded: number; total: number };
 
 export type MessagesDeps = {
   /** Every durable event seen, per thread: the archive once a thread's node is gone */
@@ -208,6 +228,8 @@ const SAVE_DELAY_MS = 1_000;
 const REACH_TIMEOUT_MS = 20_000;
 /** Where the outbox is kept, beside the threads' events */
 const OUTBOX_KEY = 'outbox';
+/** How much of an attachment goes in one `fs.upload`: well within what one message may carry, as base64 */
+const UPLOAD_PIECE = 4 * 1024 * 1024;
 const FIRST_MESSAGES_KEY = 'first-messages';
 
 /**
@@ -228,6 +250,13 @@ export class Messages {
   public pending: Ref<Record<string, Pending>> = ref({});
   /** Each thread's outbox: messages waiting for its server to be reachable, oldest first */
   public queued: Ref<Record<string, Queued[]>> = ref({});
+  /**
+   * Files uploaded from here, by thread and where they went: still on this device as blob: URLs, so
+   * the message they went with plays them from here rather than reading them back (see Files.video)
+   */
+  private readonly localCopies = new Map<string, string>();
+  /** A message's attachments on their way to its thread's folder: bytes sent of all of them */
+  public uploads: Ref<Record<string, { loaded: number; total: number }>> = ref({});
 
   private readonly streams = new Map<string, Stream>();
   /** Bumped on every change to a stream, so views of them recompute */
@@ -322,6 +351,8 @@ export class Messages {
     const stream = this.streams.get(threadId);
     const activity = thread.meta?.activity ?? 'idle';
     if (!pending && activity === 'idle') return null;
+    const upload = this.uploads.value[threadId];
+    if (pending && upload) return { stage: 'uploading', since: pending.sentAt, ...upload };
 
     // Until the node is reachable and has said anything, it's still being set up (a container starting, say)
     const heardFrom = Boolean(stream?.channel) || Boolean(stream?.events.length);
@@ -348,6 +379,19 @@ export class Messages {
     if (!thread) return;
     delete this.failures.value[threadId];
     delete this.unsent.value[threadId];
+    // Files to upload go to the server now: they can't wait in the outbox, which a reload empties of them
+    if (parts.some(needsUpload)) {
+      if (!navigator.onLine || this.queued.value[threadId]?.length) {
+        this.unsent.value[threadId] = { parts, reason: 'failed' };
+        this.failures.value[threadId] = 'Attachments other than images go straight to the server: send this once it can be reached.';
+        return;
+      }
+      await this.deliver(thread.id, parts, null, options, () => {
+        this.unsent.value[threadId] = { parts, reason: 'failed' };
+        this.failures.value[threadId] = 'Couldn’t reach the server to upload the attachments.';
+      });
+      return;
+    }
     let input: UserInput[];
     try {
       input = await Promise.all(parts.map(toInput));
@@ -362,6 +406,11 @@ export class Messages {
       return;
     }
     await this.deliver(thread.id, parts, input, options, () => this.enqueue(threadId, parts, input, options));
+  }
+
+  /** A file uploaded from this device to the thread's folder (`path`, as it went), if it's still here */
+  public localCopy(threadId: string, path: string): string | undefined {
+    return this.localCopies.get(`${threadId}:${path}`);
   }
 
   /** Drop a message from the outbox, handing back its parts (to edit them, say) */
@@ -412,20 +461,27 @@ export class Messages {
 
   /**
    * Send one message: create the thread with it, or steer or follow its turn. If the node can't be
-   * reached, `unreachable` decides what becomes of it; any other failure leaves it unsent
+   * reached, `unreachable` decides what becomes of it; any other failure leaves it unsent. No `input`:
+   * it has files to upload first, which become its input once they're there
    */
-  private async deliver(threadId: string, parts: MessagePart[], input: UserInput[], options: ComposerOptions, unreachable: () => void): Promise<void> {
+  private async deliver(threadId: string, parts: MessagePart[], input: UserInput[] | null, options: ComposerOptions, unreachable: () => void): Promise<void> {
     const thread = this.threads.get(threadId);
     if (!thread) return;
     const first = isDraft(thread);
     this.pending.value[threadId] = {
       // The first is kept, so its images go inline (a blob: URL doesn't outlast a reload)
-      parts: first ? inlineImages(parts, input) : parts,
+      parts: first && input ? inlineImages(parts, input) : parts,
       sentAt: Date.now(),
       afterSeq: this.streams.get(threadId)?.events.at(-1)?.seq ?? 0,
       ...(first ? { first } : {}),
     };
     try {
+      if (!input) {
+        parts = await this.upload(thread, parts);
+        input = await Promise.all(parts.map(toInput));
+        const pending = this.pending.value[threadId];
+        if (pending) pending.parts = first ? inlineImages(parts, input) : parts;
+      }
       if (isDraft(thread)) await this.create(thread, input, options);
       else {
         // What the user left its pages in goes first, so the agent hears of it with this message
@@ -439,6 +495,62 @@ export class Messages {
       this.unsent.value[threadId] = { parts, reason: 'failed' };
       this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
     }
+  }
+
+  /**
+   * Upload a message's files (other than images) to its thread's folder, a piece at a time, and give
+   * back its parts with each one's place there. A thread that has started takes them on its own node;
+   * one that hasn't, on its server, in the folder it's about to start in (a container mounts it).
+   * A server from before attachments says it can't take them
+   */
+  private async upload(thread: Thread, parts: MessagePart[]): Promise<MessagePart[]> {
+    const files = parts.filter(needsUpload);
+    if (!files.length) return parts;
+    let rpc;
+    let target: { folder: string; threadId?: string };
+    if (isDraft(thread)) {
+      if (thread.scratch || !thread.folder) throw new Error('A thread without a folder can take attachments once it has started: send them in the next message.');
+      rpc = await this.reach(thread.serverId);
+      target = { folder: thread.folder };
+    } else {
+      const cwd = thread.meta?.cwd;
+      if (!cwd) throw new Error('The thread’s folder isn’t known yet: try again in a moment.');
+      const { node, via } = this.threads.route(thread);
+      rpc = await this.reach(node, via);
+      target = { folder: cwd, threadId: thread.id };
+    }
+
+    const blobs = await Promise.all(files.map(async (part) => (await fetch(part.url)).blob()));
+    const total = blobs.reduce((sum, blob) => sum + blob.size, 0);
+    this.uploads.value[thread.id] = { loaded: 0, total };
+    const uploaded = new Map<MessagePart, MessagePart>();
+    try {
+      for (const [index, part] of files.entries()) {
+        const blob = blobs[index]!;
+        const id = crypto.randomUUID();
+        const name = part.alt || 'file';
+        let path = '';
+        let offset = 0;
+        do {
+          const piece = blob.slice(offset, offset + UPLOAD_PIECE);
+          try {
+            ({ path } = await rpc.call('fs.upload', { ...target, id, name, offset, base64: await base64Of(piece) }));
+          } catch (error) {
+            if (error instanceof RpcError && error.code === RpcError.METHOD_NOT_FOUND) {
+              throw new Error('This server can’t take attachments other than images yet: update it to send them.');
+            }
+            throw error;
+          }
+          offset += piece.size;
+          this.uploads.value[thread.id]!.loaded += piece.size;
+        } while (offset < blob.size);
+        uploaded.set(part, { ...part, path, size: blob.size });
+        if (part.url.startsWith('blob:')) this.localCopies.set(`${thread.id}:${path}`, part.url);
+      }
+    } finally {
+      delete this.uploads.value[thread.id];
+    }
+    return parts.map((part) => uploaded.get(part) ?? part);
   }
 
   private enqueue(threadId: string, parts: MessagePart[], input: UserInput[], options: ComposerOptions): void {
@@ -494,8 +606,9 @@ export class Messages {
     delete this.unsent.value[threadId];
     delete this.failures.value[threadId];
     try {
-      const result = await this.sendTurn(thread, await Promise.all(unsent.parts.map(toInput)), 'queue', thread.meta?.headSeq ?? 0);
-      if ('error' in result) this.unsent.value[threadId] = { parts: unsent.parts, reason: result.error };
+      const parts = await this.upload(thread, unsent.parts);
+      const result = await this.sendTurn(thread, await Promise.all(parts.map(toInput)), 'queue', thread.meta?.headSeq ?? 0);
+      if ('error' in result) this.unsent.value[threadId] = { parts, reason: result.error };
     } catch (error) {
       this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
     }
@@ -764,9 +877,23 @@ function withDelta(item: Item, field: 'text' | 'output', chunk: string): Item {
   return item;
 }
 
-/** Composer parts as harness input. Images travel inline; other files aren't supported yet */
+/** A file to upload before its message can be sent: one that isn't an image, and isn't there yet */
+const needsUpload = (part: MessagePart): part is MediaPart => part.type === 'media' && !part.mimeType.startsWith('image/') && !part.path;
+
+/** A blob as base64 */
+async function base64Of(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
+  return btoa(binary);
+}
+
+/** Composer parts as harness input. Images travel inline; other files once uploaded, as where they are */
 async function toInput(part: MessagePart): Promise<UserInput> {
   if (part.type === 'text') return { type: 'text', text: part.text };
+  if (part.type === 'media' && part.path) {
+    return fileInput({ name: part.alt || part.path.split('/').at(-1)!, mimeType: part.mimeType, size: part.size ?? 0, path: part.path });
+  }
   if (part.type === 'media' && part.mimeType.startsWith('image/')) {
     const blob = await (await fetch(part.url)).blob();
     const dataUrl = await new Promise<string>((resolve) => {
