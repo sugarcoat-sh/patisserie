@@ -9,7 +9,7 @@ import type { Server, Servers } from "./servers";
 /**
  * The agent's own state for a thread:
  * attention: Requires the user (approval, question)
- * running: Agent is working
+ * running: Agent is working, or its turn is over but it left something running that will wake it (a monitor, a background subagent)
  * done: Completed
  * idle: Not started
  * error: The agent's run failed
@@ -119,16 +119,17 @@ export class Threads {
   });
 
   /** Threads with a thread under them (one their agent started, or one that one started) waiting for the user */
-  public waitingBelow: ComputedRef<Set<string>> = computed(() => {
-    const waiting = new Set<string>();
-    for (const thread of this.threads.value) {
-      if (thread.status !== 'attention' || thread.archivedAt !== null) continue;
-      for (let parent = thread.meta?.parent?.threadId; parent && !waiting.has(parent); parent = this.get(parent)?.meta?.parent?.threadId) {
-        waiting.add(parent);
-      }
-    }
-    return waiting;
-  });
+  public waitingBelow: ComputedRef<Set<string>> = computed(() => this.above('attention'));
+
+  /** Threads with a thread under them still running: their agent may yet hear from it */
+  public runningBelow: ComputedRef<Set<string>> = computed(() => this.above('running'));
+
+  /** What a thread's sub-threads add to how it shows: one waiting for the user before one running */
+  public below(threadId: string): 'attention' | 'running' | undefined {
+    if (this.waitingBelow.value.has(threadId)) return 'attention';
+    if (this.runningBelow.value.has(threadId)) return 'running';
+    return undefined;
+  }
 
   /** Live (not archived) threads, most recently active first, without sub-threads */
   public sortedThreads: ComputedRef<Thread[]> = computed(() =>
@@ -295,6 +296,18 @@ export class Threads {
     for (const sub of this.subThreadsOf(threadId)) {
       if (sub.archivedAt !== null) this.setArchived(sub, false);
     }
+  }
+
+  /** Every thread above one (not archived) with this status: its parent, that one's parent, and on up */
+  private above(status: ThreadStatus): Set<string> {
+    const found = new Set<string>();
+    for (const thread of this.threads.value) {
+      if (thread.status !== status || thread.archivedAt !== null) continue;
+      for (let parent = thread.meta?.parent?.threadId; parent && !found.has(parent); parent = this.get(parent)?.meta?.parent?.threadId) {
+        found.add(parent);
+      }
+    }
+    return found;
   }
 
   private setArchived(thread: Thread, archived: boolean): void {

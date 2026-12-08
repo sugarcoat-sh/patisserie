@@ -363,6 +363,24 @@ describe('Threads started by a thread', () => {
     expect([...threads.waitingBelow.value].sort()).toEqual(['parent', 'sub'])
   })
 
+  test('a sub-thread still running shows on the threads above it, after one waiting for the user', async () => {
+    const { deps, push } = setUp()
+    const threads = await Threads.from(deps)
+    await tick()
+    const { parent, sub, subsub } = family()
+    // Its turn is over, but a monitor it left running will wake it
+    const monitoring = { ...subsub, lastTurn: 'completed', background: [{ id: 'm', kind: 'monitor', description: 'Watch CI' }] } as ThreadMeta
+    push({ type: 'threads', node: 'child', threads: [{ ...parent, lastTurn: 'completed' }, { ...sub, lastTurn: 'completed' }, monitoring] })
+
+    expect(threads.get('subsub')?.status).toBe('running')
+    expect([...threads.runningBelow.value].sort()).toEqual(['parent', 'sub'])
+    expect(threads.below('parent')).toBe('running')
+
+    push({ type: 'thread', node: 'child', meta: { ...sub, headSeq: 2, activity: 'awaiting_approval' } })
+    expect(threads.below('parent')).toBe('attention')
+    expect(threads.below('subsub')).toBeUndefined()
+  })
+
   test('are archived, unarchived and deleted with their parent', async () => {
     const calls: [string, unknown][] = []
     const { parent, sub, subsub } = family()

@@ -1,4 +1,4 @@
-import { pageOf, turnTimings, workedMs, type Envelope, type Item, type ThreadMeta, type TurnTiming, type UserInput } from '@patisserie/core'
+import { pageOf, turnTimings, workedMs, type BackgroundTask, type Envelope, type Item, type ThreadMeta, type TurnTiming, type UserInput } from '@patisserie/core'
 
 import type { ArtifactPart, Message, MessagePart, PagePart, QuestionPart, SecretPart, ToolKind, ToolState } from '@/services/messages'
 import type { ThreadStatus } from '@/services/threads'
@@ -259,10 +259,19 @@ function toolState(item: Item, approvalId: string | undefined): ToolState {
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : { input: value }
 
+/**
+ * Whether something the agent left running keeps its thread running once the turn is over: a monitor,
+ * a background subagent, anything that wakes the agent when it has news. A background command doesn't:
+ * it's as likely a dev server, which never ends, as a build, and a thread would spin for as long as it ran
+ */
+export const keepsThreadRunning = (task: BackgroundTask): boolean => task.kind !== 'local_bash'
+
 /** The status dot for a thread, from what its node reports */
-export function threadStatus(meta: Pick<ThreadMeta, 'activity' | 'lastTurn'>): ThreadStatus {
+export function threadStatus(meta: Pick<ThreadMeta, 'activity' | 'lastTurn' | 'background'>): ThreadStatus {
   if (meta.activity === 'awaiting_approval') return 'attention'
   if (meta.activity !== 'idle') return 'running'
+  // Its turn is over, but the agent isn't done until what it's waiting on wakes it (even after a failed turn)
+  if (meta.background?.some(keepsThreadRunning)) return 'running'
   if (meta.lastTurn === 'failed') return 'error'
   return meta.lastTurn ? 'done' : 'idle'
 }

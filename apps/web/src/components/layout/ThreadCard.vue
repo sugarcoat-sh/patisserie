@@ -86,7 +86,7 @@
         </TooltipTrigger>
         <TooltipContent side="right" :side-offset="16">
           <p class="font-medium">{{ thread.name }}</p>
-          <p class="opacity-70">{{ threadStatusLabel(thread, server, waitingBelow) }}</p>
+          <p class="opacity-70">{{ threadStatusLabel(thread, server, below) }}</p>
           <p class="opacity-70">{{ server?.name ?? 'Unknown server' }} · {{ threadFolderName(thread) }}</p>
         </TooltipContent>
       </Tooltip>
@@ -173,7 +173,7 @@ const emit = defineEmits<{
 
 const { servers, threads } = useAppService()
 const server = computed(() => servers.get(props.thread.serverId))
-const waitingBelow = computed(() => threads.waitingBelow.value.has(props.thread.id))
+const below = computed(() => threads.below(props.thread.id))
 
 // Swipes, on touch screens. The rail is too narrow to swipe
 const swipeStart = computed<SwipeAction | undefined>(() => {
