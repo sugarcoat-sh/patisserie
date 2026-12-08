@@ -54,7 +54,7 @@ export const SECRET_WAIT_MS = 100_000
 type Turn = { selection?: TurnModel; turnId: string; input: UserInput[]; by: Pubkey }
 
 const changesModel = (selection: TurnModel | undefined, meta: ThreadMeta): selection is TurnModel =>
-  !!selection && (selection.model !== meta.model || selection.effort !== meta.effort)
+  !!selection && ((selection.harness !== undefined && selection.harness !== meta.harness) || selection.model !== meta.model || selection.effort !== meta.effort)
 
 /** A question the agent waits on the user to answer, and where the answer goes: its harness, or a `meshd ask-user` */
 type Asked = { threadId: string; questions: Question[]; deliver: (answers: QuestionAnswers) => void }
@@ -135,9 +135,12 @@ export class Threads {
   static open(deps: ThreadsDeps): Threads {
     const threads = new Threads(deps)
     for (const deleted of deps.log.deleted()) threads.deletedThreads.set(deleted.id, deleted)
+    const switchableHarnesses = deps.harnesses.map(({ id }) => id)
     for (const meta of deps.log.threads()) {
       const thread = threads.hold({ ...meta, activity: 'idle' })
-      if (!meta.modelRevision) threads.append(thread, { type: 'thread.updated', patch: { modelRevision: meta.headSeq + 1, updatedAt: meta.updatedAt } })
+      if (JSON.stringify(meta.switchableHarnesses) !== JSON.stringify(switchableHarnesses)) {
+        threads.append(thread, { type: 'thread.updated', patch: { switchableHarnesses, modelRevision: meta.modelRevision ?? meta.headSeq + 1, updatedAt: meta.updatedAt } })
+      }
       const unfinished = deps.log.unfinishedTurn(meta.id)
       if (unfinished) threads.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'meshd restarted during this turn' })
       threads.setBackground(thread, [])
@@ -171,6 +174,7 @@ export class Threads {
       ...(request.scratch ? { scratch: true } : {}),
       harness: request.harness,
       modelRevision: 1,
+      switchableHarnesses: this.deps.harnesses.map(({ id }) => id),
       model: request.model,
       effort: request.effort,
       approval: request.approval,
@@ -221,6 +225,7 @@ export class Threads {
     if (unfinished) this.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'The thread’s container was lost during this turn' })
 
     this.append(thread, { type: 'thread.updated', patch: {
+      harness: request.harness, switchableHarnesses: this.deps.harnesses.map(({ id }) => id),
       node: this.deps.node, cwd, modelRevision: thread.meta.headSeq + 1,
       model: request.model ?? meta.model, effort: request.effort ?? meta.effort,
     } })
@@ -296,6 +301,11 @@ export class Threads {
     // Someone using a page meanwhile isn't the thread moving on: that the message would be news to the agent is
     if (mode === 'queue' && basedOn !== thread.meta.headSeq && (basedOn > thread.meta.headSeq || !this.deps.log.since(threadId, basedOn).every((event) => event.type === 'page.state'))) {
       return { error: 'stale', headSeq: thread.meta.headSeq }
+    }
+    if (selection) {
+      const harness = selection.harness ?? thread.meta.harness
+      this.adapter(harness)
+      selection = { ...selection, harness }
     }
     // Writing to the agent while it waits on a question answers it: the agent stops waiting and reads
     // the message instead (an app from before questions can't answer them any other way)
@@ -596,7 +606,26 @@ export class Threads {
     // Claim the turn before anything awaits, so a send that arrives meanwhile queues behind it
     thread.turn = { id: turnId, starting: true }
     const switching = changesModel(selection, thread.meta)
-    if (switching) this.append(thread, { type: 'thread.updated', patch: { modelRevision: thread.meta.headSeq + 1, model: selection.model, effort: selection.effort } })
+    const handoff = selection?.harness && selection.harness !== thread.meta.harness
+    const background = thread.session ? thread.meta.background?.length ?? 0 : 0
+    if (handoff) {
+      // Detach before any await: late events from the old process must never restore its token.
+      this.closeSession(thread)
+      this.deps.log.saveResumeToken(thread.meta.id, null)
+    }
+    let said = thread.recap
+    if (!said && !thread.session && thread.meta.lastTurn && !this.deps.log.resumeToken(thread.meta.id)) {
+      // Read before appending this message. A restart or a failed handoff without a native token
+      // can reconstruct the same context from the log on the next send.
+      const previous = recap(this.deps.log.since(thread.meta.id, 0))
+      if (previous) said = `(meshd: you are continuing this thread in a new harness session in the same working directory. The prior conversation follows as context.\n\n<conversation>\n${previous}\n</conversation>\n\nThe user’s new message follows.)`
+    }
+    if (switching) {
+      this.append(thread, { type: 'thread.updated', patch: {
+        harness: selection.harness ?? thread.meta.harness, model: selection.model,
+        effort: selection.effort, modelRevision: thread.meta.headSeq + 1,
+      } })
+    }
     this.append(thread, { type: 'turn.started', turnId, input, basedOn: thread.meta.headSeq, by })
     this.append(thread, userMessage(turnId, input))
     thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
@@ -604,7 +633,7 @@ export class Threads {
     // A model or credential change reaches the harness in a new process that resumes the conversation.
     // What the old one had running in the background stops with it, which the agent should know
     if (switching || thread.sessionEnv !== this.deps.credentials.env || thread.sessionGeneration !== this.deps.credentials.generation) {
-      const stopped = thread.session ? thread.meta.background?.length ?? 0 : 0
+      const stopped = handoff ? background : (thread.meta.background?.length ?? 0)
       this.closeSession(thread)
       if (stopped > 0) {
         const text = `The agent was restarted ${switching ? 'to change model settings' : 'with new credentials'}, which stopped ${stopped === 1 ? 'the task' : `the ${stopped} tasks`} it had running in the background.`
@@ -615,8 +644,6 @@ export class Threads {
     thread.turn.starting = false
     // A running harness takes the prompt straight away; a new one says `requesting` once it's up
     this.live(thread, { type: 'thread.activity', activity: thread.session ? 'requesting' : 'starting' })
-    // A restored thread's new session hears the conversation so far first, once
-    const said = thread.recap
     thread.recap = undefined
     this.session(thread).send(this.withPageStates(thread, said ? [{ type: 'text', text: said }, ...input] : input))
   }

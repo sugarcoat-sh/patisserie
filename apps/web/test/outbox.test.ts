@@ -134,16 +134,22 @@ describe('the outbox', () => {
     const composer = new Composer({ threads: threads as never, servers: servers as never, storage })
     expect(composer.options('t1')).toMatchObject({ model: 'original', effort: 'low' })
     expect(composer.models('t1').map((model) => model.harness)).toEqual(['codex', 'codex'])
+    thread.meta!.switchableHarnesses = ['codex', 'claude']
     await messages.start()
-    const selection = { model: 'second', effort: 'high' }
-    composer.setOption('t1', 'model', 'second')
+    const selection = { model: 'second', effort: 'high', harness: 'claude' }
+    composer.setOption('t1', 'model', 'second', 'claude')
+    expect(composer.model('t1')).toMatchObject({ id: 'second', harness: 'claude' })
     const chosen = composer.options('t1')
     await messages.send('t1', text('later'), chosen)
     server.up = true
     await vi.advanceTimersByTimeAsync(5_000)
     expect(requests[0]).toMatchObject({ selection, mode: 'queue' })
-    delete thread.meta!.modelRevision
+    delete thread.meta!.switchableHarnesses
     await messages.send('t1', text('older owner'), chosen)
+    expect(requests).toHaveLength(1)
+    expect(messages.failures.value.t1).toContain('cannot switch')
+    delete thread.meta!.modelRevision
+    await messages.send('t1', text('same harness'), { ...chosen, harness: 'codex' })
     expect(requests[1]).toBeDefined()
     expect(requests[1]).not.toHaveProperty('selection')
   })

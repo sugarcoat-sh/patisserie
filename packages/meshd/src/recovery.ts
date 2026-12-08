@@ -66,7 +66,7 @@ export class Recovery {
     try {
       // A steer has no turn to join: it's the new container's first turn either way
       await spawner.spawnThread(
-        { threadId, cwd: folder ?? '', ...(meta.scratch ? { scratch: true } : {}), harness: meta.harness, model: selection?.model ?? meta.model, effort: selection?.effort ?? meta.effort, approval: meta.approval, input, ...(meta.parent ? { parent: meta.parent } : {}) },
+        { threadId, cwd: folder ?? '', ...(meta.scratch ? { scratch: true } : {}), harness: selection?.harness ?? meta.harness, model: selection?.model ?? meta.model, effort: selection?.effort ?? meta.effort, approval: meta.approval, input, ...(meta.parent ? { parent: meta.parent } : {}) },
         {
           restore: { events: history, turnId, by, ...(meta.scratch ? { scratch: true } : {}) },
           // Before the container starts: what it sends up as it comes up belongs to this thread

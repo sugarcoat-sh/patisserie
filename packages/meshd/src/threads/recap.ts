@@ -6,8 +6,8 @@ export const RECAP_MAX_CHARS = 100_000
 const MESSAGE_MAX_CHARS = 8_000
 
 /**
- * The conversation a thread had, as text for an agent taking it up in a new harness session (its
- * container was lost, and the old session with it): what the user wrote and what the agent answered,
+ * The conversation a thread had, as text for an agent taking it up in a new harness session after a
+ * harness switch or container loss: what the user wrote and what the agent answered,
  * with how much it did between, newest kept when it doesn't all fit. What the agent ran and read isn't
  * in it; the files it left in the thread's folder are
  */

@@ -85,11 +85,14 @@ export type ComposerDeps = {
 
 const DEFAULT_OPTIONS: ComposerOptions = { model: FALLBACK_MODELS[0]!.id, harness: 'claude', effort: FALLBACK_MODELS[0]!.defaultReasoning, approval: 'risky' };
 
-const findModel = (models: Model[], modelId: string): Model => models.find((model) => model.id === modelId) ?? models[0]!;
+const findModel = (models: Model[], modelId: string, harness: HarnessId): Model =>
+  models.find((model) => model.id === modelId && model.harness === harness)
+  ?? models.find((model) => model.id === modelId)
+  ?? models[0]!;
 
 /** Keep the model to one the server offers, and the effort to one the model offers, falling back to defaults */
 const withValidChoice = <T extends ComposerOptions>(options: T, models: Model[]): T => {
-  const model = findModel(models, options.model);
+  const model = findModel(models, options.model, options.harness);
   options.model = model.id;
   options.harness = model.harness;
   if (!model.reasoning.some((level) => level.id === options.effort)) options.effort = model.defaultReasoning;
@@ -155,8 +158,8 @@ export class Composer {
     const offered = info ? modelsOf(info.harnesses) : [];
     const meta = thread?.meta;
     if (!meta) return offered.length > 0 ? offered : FALLBACK_MODELS;
-    const models = offered.filter((model) => model.harness === meta.harness);
-    if (!models.some((model) => model.id === (meta.model ?? ''))) {
+    const models = offered.filter((model) => model.harness === meta.harness || meta.switchableHarnesses?.includes(model.harness));
+    if (!models.some((model) => model.harness === meta.harness && model.id === (meta.model ?? ''))) {
       models.unshift({ id: meta.model ?? '', label: meta.model ?? 'Harness default', harness: meta.harness, reasoning: [], defaultReasoning: meta.effort ?? '' });
     }
     return models;
@@ -166,7 +169,7 @@ export class Composer {
   public model(threadId: string): Model {
     const models = this.models(threadId);
     const options = this.options(threadId);
-    return models.find((model) => model.id === options.model) ?? {
+    return models.find((model) => model.id === options.model && model.harness === options.harness) ?? {
       id: options.model, label: options.model, harness: options.harness, reasoning: [], defaultReasoning: options.effort,
     };
   }
@@ -178,32 +181,33 @@ export class Composer {
     const meta = this.threads.get(threadId)?.meta;
     if (meta) {
       if (meta.modelRevision && state.selection && state.selectionBase === meta.modelRevision) {
-        return { ...state.selection, harness: meta.harness, approval, selection: { ...state.selection } };
+        return { ...state.selection, harness: state.selection.harness ?? meta.harness, approval, selection: { ...state.selection } };
       }
       return { model: meta.model ?? '', effort: meta.effort ?? '', harness: meta.harness, approval };
     }
     return withValidChoice({ model, harness, effort, approval }, this.models(threadId));
   }
 
-  public setOption<K extends keyof ComposerOptions>(threadId: string, key: K, value: ComposerOptions[K]): void {
+  public setOption<K extends keyof ComposerOptions>(threadId: string, key: K, value: ComposerOptions[K], harness?: HarnessId): void {
     const state = this.for(threadId);
     const meta = this.threads.get(threadId)?.meta;
     if (meta && (key === 'model' || key === 'effort')) {
       if (!meta.modelRevision) return;
       const options = this.options(threadId);
       options[key] = value;
-      const model = this.models(threadId).find((model) => model.id === options.model);
+      const model = this.models(threadId).find((model) => model.id === options.model && model.harness === (harness ?? options.harness));
       if (!model?.id) return;
       if (!model.reasoning.some((level) => level.id === options.effort)) options.effort = model.defaultReasoning;
-      state.selection = { model: model.id, effort: options.effort };
+      state.selection = { harness: model.harness, model: model.id, effort: options.effort };
       state.selectionBase = meta.modelRevision;
-      this.defaults = { ...this.defaults, ...state.selection, harness: meta.harness };
+      this.defaults = { ...this.defaults, ...state.selection, harness: model.harness };
       void this.storage.set('defaults', this.defaults);
       return;
     }
     const options: ComposerOptions = state;
     options[key] = value;
     // Switching model picks its harness, and may drop the current effort level
+    if (key === 'model' && harness) state.harness = harness;
     if (key === 'model') withValidChoice(state, this.models(threadId));
     this.defaults = { ...this.defaults, [key]: value, ...(key === 'model' ? { harness: state.harness, effort: state.effort } : {}) };
     void this.storage.set('defaults', this.defaults);

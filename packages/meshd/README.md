@@ -2,9 +2,10 @@
 
 The node runtime. It joins an account's mesh, serves RPC and event streams to the account's devices, and runs coding-agent harnesses in threads: Claude Code through its SDK, Codex through `codex app-server`, and pi through `pi --mode rpc`. It also bridges SSH along links, handles link requests (`meshd request-link`), and spawns child nodes through a pluggable `ContainerRuntime`. A node that spawns children answers for their threads too: each child sends its threads' events up to it, it keeps them (`src/threads/children.ts`), and devices only ever talk to it (see the orchestrator's README).
 
-A follow-up message can select another model or reasoning effort within the thread’s harness. If a
-turn is running, that message waits for it to finish. The node then resumes the conversation in a new
-harness process with the selected settings. Background tasks in the old process stop with it.
+A follow-up message can select another model, reasoning effort or harness. If a turn is running, the
+message waits for it to finish. Within one harness the node resumes its native session. When changing
+harnesses it starts a fresh session in the same folder, with a bounded recap of prior user messages
+and assistant replies. Switching back includes the intervening turns. Background tasks in the old process stop with it.
 
 Threads can start threads. From an agent's shell, `meshd spawn-thread "<prompt>"` starts another thread
 on this node's spawner (or this node), or with `--on <node>` on any node it's linked to (see

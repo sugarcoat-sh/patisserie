@@ -98,7 +98,7 @@ export class EventLog {
     return this.rows<{ resume_token: string | null }>('SELECT resume_token FROM threads WHERE id = ?', threadId)[0]?.resume_token ?? undefined
   }
 
-  public saveResumeToken(threadId: string, token: string): void {
+  public saveResumeToken(threadId: string, token: string | null): void {
     this.query('UPDATE threads SET resume_token = ? WHERE id = ?').run(token, threadId)
   }
 

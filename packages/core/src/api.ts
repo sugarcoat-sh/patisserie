@@ -130,8 +130,8 @@ export type NewThread = {
   parent?: ThreadParent
 }
 
-/** The model and reasoning effort chosen for a follow-up turn within its thread’s harness */
-export type TurnModel = { model: string; effort: string }
+/** The model and reasoning effort chosen for a follow-up turn with an optional destination harness */
+export type TurnModel = { harness?: HarnessId; model: string; effort: string }
 
 /**
  * A thread taken up again in a new container, its old one lost: its history as its server kept it,

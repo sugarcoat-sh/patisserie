@@ -26,10 +26,10 @@
           </DropdownMenuTrigger>
           <DropdownMenuContent @close-auto-focus="(event: Event) => onMenuClosed(event, wideHold)">
             <DropdownMenuLabel>Model</DropdownMenuLabel>
-            <DropdownMenuRadioGroup :model-value="model.id" @update:model-value="(v) => set('model', String(v))">
+            <DropdownMenuRadioGroup :model-value="modelKey(model)" @update:model-value="chooseModel">
               <template v-for="group in modelGroups" :key="group.harness">
                 <DropdownMenuLabel v-if="modelGroups.length > 1" class="text-xs font-normal text-muted-foreground">{{ group.name }}</DropdownMenuLabel>
-                <DropdownMenuRadioItem v-for="option in group.models" :key="option.id" :value="option.id" :disabled="!canSwitch || !option.id">{{ option.label }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem v-for="option in group.models" :key="option.id" :value="modelKey(option)" :disabled="!canSwitch || !option.id">{{ option.label }}</DropdownMenuRadioItem>
               </template>
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
@@ -127,10 +127,10 @@
           </DropdownMenuTrigger>
           <DropdownMenuContent class="w-72" @close-auto-focus="(event: Event) => onMenuClosed(event, narrowHold)">
             <DropdownMenuLabel>Model</DropdownMenuLabel>
-            <DropdownMenuRadioGroup :model-value="model.id" @update:model-value="(v) => set('model', String(v))">
+            <DropdownMenuRadioGroup :model-value="modelKey(model)" @update:model-value="chooseModel">
               <template v-for="group in modelGroups" :key="group.harness">
                 <DropdownMenuLabel v-if="modelGroups.length > 1" class="text-xs font-normal text-muted-foreground">{{ group.name }}</DropdownMenuLabel>
-                <DropdownMenuRadioItem v-for="option in group.models" :key="option.id" :value="option.id" :disabled="!canSwitch || !option.id">{{ option.label }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem v-for="option in group.models" :key="option.id" :value="modelKey(option)" :disabled="!canSwitch || !option.id">{{ option.label }}</DropdownMenuRadioItem>
               </template>
             </DropdownMenuRadioGroup>
             <DropdownMenuItem :disabled="!canSwitch || !levels.length" @select="reasoningRequested = true">
@@ -221,6 +221,11 @@ const server = computed(() => app.servers.get(props.thread.serverId))
 const draft = computed(() => isDraft(props.thread))
 const canSwitch = computed(() => draft.value || !!props.thread.meta?.modelRevision)
 const model = computed(() => app.composer.model(props.thread.id))
+const modelKey = (model: Model) => `${model.harness}:${model.id}`
+const chooseModel = (key: unknown) => {
+  const chosen = app.composer.models(props.thread.id).find((option) => modelKey(option) === key)
+  if (chosen) app.composer.setOption(props.thread.id, 'model', chosen.id, chosen.harness)
+}
 const modelGroups = computed(() => {
   const groups = new Map<Model['harness'], Model[]>()
   for (const option of app.composer.models(props.thread.id)) groups.set(option.harness, [...groups.get(option.harness) ?? [], option])

@@ -87,6 +87,8 @@ export type ThreadMeta = {
   harness: HarnessId
   /** Sequence of the latest model settings, present when the owner supports switching on follow-ups */
   modelRevision?: number
+  /** Harnesses this owner can hand the conversation to on a follow-up turn */
+  switchableHarnesses?: HarnessId[]
   model?: string
   effort?: string
   approval: ApprovalPolicy

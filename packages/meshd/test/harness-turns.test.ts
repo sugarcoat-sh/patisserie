@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { expect, test, vi } from 'vitest'
-import type { Envelope, UserInput } from '@patisserie/core'
+import { turnUsage, type Envelope, type HarnessId, type UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../src/async-queue'
 import type { Credentials } from '../src/credentials'
@@ -19,21 +19,23 @@ import { Threads } from '../src/threads/threads'
  */
 
 /** A harness that answers each send with "echo: <input>", and that a test can drive between turns */
-function scripted() {
+function scripted(id: HarnessId = 'claude') {
+  const prompts: UserInput[][] = []
   let events = new AsyncQueue<HarnessEvent>()
   const starts: StartOptions[] = []
   const harness: HarnessAdapter = {
-    id: 'claude',
+    id,
     supports: { steer: false, approvals: false, resume: true },
-    probe: async () => ({ id: 'claude', installed: true, authed: true, models: [], supports: harness.supports }),
+    probe: async () => ({ id, installed: true, authed: true, models: [], supports: harness.supports }),
     start: (options) => {
       starts.push(options)
       events = new AsyncQueue<HarnessEvent>()
       const mine = events
       return {
         events: mine,
-        resumeToken: 'conversation',
+        resumeToken: `${id}-conversation`,
         send: (input: UserInput[]) => {
+          prompts.push(input)
           const text = `echo: ${input.map((part) => (part.type === 'text' ? part.text : '')).join('')}`
           mine.push({ type: 'item.completed', item: { id: crypto.randomUUID(), kind: 'assistant_message', status: 'completed', text } })
           mine.push({ type: 'turn.ended', status: 'completed' })
@@ -44,18 +46,19 @@ function scripted() {
       }
     },
   }
-  return { starts, harness, emit: (...emitted: HarnessEvent[]) => { for (const event of emitted) events.push(event) }, exit: () => events.end() }
+  return { prompts, starts, harness, emit: (...emitted: HarnessEvent[]) => { for (const event of emitted) events.push(event) }, exit: () => events.end() }
 }
 
 async function setUp() {
   const dir = await mkdtemp(join(tmpdir(), 'harness-turns-'))
-  const { starts, harness, emit, exit } = scripted()
+  const { starts, harness, prompts, emit, exit } = scripted()
+  const codex = scripted('codex')
   const ended: string[] = []
   let log: EventLog
   const open = () => Threads.open({
     log: log = new EventLog(join(dir, 'meshd.db')),
     checkpoints: { snapshot: async () => undefined, diff: async () => [] } as unknown as Checkpoints,
-    harnesses: [harness],
+    harnesses: [harness, codex.harness],
     credentials: { env: {} } as unknown as Credentials,
     node: 'node',
     context: () => '',
@@ -64,7 +67,7 @@ async function setUp() {
   const threads = open()
   threads.create({ threadId: 't1', cwd: '/work', harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'watch the deploy' }] }, 'phone')
   await vi.waitFor(() => expect(threads.meta('t1')?.lastTurn).toBe('completed'))
-  return { starts, harness, threads, reopen: open, emit, exit, ended, history: () => log.since('t1', 0) as Envelope[] }
+  return { starts, harness, prompts, codex, threads, reopen: open, emit, exit, ended, history: () => log.since('t1', 0) as Envelope[] }
 }
 
 const monitor = { id: 'w', kind: 'monitor', description: 'Watch the deploy' }
@@ -147,9 +150,40 @@ test('a model change sent during a turn resumes the conversation after that turn
   expect(threads.meta('t1')?.model).toBeUndefined()
   emit({ type: 'turn.ended', status: 'completed' })
   await vi.waitFor(() => expect(ended).toHaveLength(3))
-  expect(starts[1]).toMatchObject({ ...selection, resume: 'conversation' })
+  expect(starts[1]).toMatchObject({ ...selection, resume: 'claude-conversation' })
   threads.send({ ...send, turnId: 'again', basedOn: threads.meta('t1')!.headSeq, mode: 'queue' })
   await vi.waitFor(() => expect(ended).toHaveLength(4))
   expect(starts).toHaveLength(2)
   expect(reopen().meta('t1')).toMatchObject(selection)
+})
+
+test('Claude hands a running conversation to Codex and back, preserving turns and workspace', async () => {
+  const { threads, starts, prompts, codex, reopen, emit, ended, history } = await setUp()
+  emit({ type: 'turn.began' })
+  await vi.waitFor(() => expect(threads.meta('t1')?.activity).toBe('thinking'))
+  const send = (harness: HarnessId, turnId: string, mode: 'steer' | 'queue') => threads.send({
+    threadId: 't1', turnId, by: 'phone', basedOn: threads.meta('t1')!.headSeq, mode,
+    input: [{ type: 'text', text: turnId }], selection: { harness, model: 'shared-id', effort: 'high' },
+  })
+  expect(send('codex', 'review the deploy', 'steer')).toEqual({ ok: true })
+  expect(codex.starts).toHaveLength(0)
+  emit(said('deploy is green'), { type: 'turn.ended', status: 'completed' })
+  await vi.waitFor(() => expect(ended).toHaveLength(3))
+  expect(codex.starts[0]).toMatchObject({ cwd: '/work', model: 'shared-id', resume: undefined })
+  expect(codex.prompts[0]).toEqual([
+    { type: 'text', text: expect.stringContaining('Agent: deploy is green') },
+    { type: 'text', text: 'review the deploy' },
+  ])
+  expect(send('claude', 'finish up', 'queue')).toEqual({ ok: true })
+  await vi.waitFor(() => expect(ended).toHaveLength(4))
+  expect(starts[1]).toMatchObject({ cwd: '/work', model: 'shared-id', resume: undefined })
+  expect(prompts[1]?.[0]).toMatchObject({ text: expect.stringContaining('User: review the deploy') })
+  expect(prompts[1]?.[0]).toMatchObject({ text: expect.stringContaining('User: watch the deploy') })
+  expect(turnUsage(history(), threads.meta('t1')!).map((turn) => turn.harness)).toEqual(['claude', 'claude', 'codex', 'claude'])
+  threads.stop()
+  const restarted = reopen()
+  restarted.send({ threadId: 't1', turnId: 'again', by: 'phone', basedOn: restarted.meta('t1')!.headSeq, mode: 'queue', input: [{ type: 'text', text: 'continue' }] })
+  await vi.waitFor(() => expect(ended).toHaveLength(5))
+  expect(starts[2]?.resume).toBe('claude-conversation')
+  expect(prompts[2]).toEqual([{ type: 'text', text: 'continue' }])
 })

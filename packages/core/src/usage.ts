@@ -112,9 +112,14 @@ export function turnUsage(events: Envelope[], thread: { title: string; harness?:
   for (const event of events) {
     if (event.type === 'item.started' && !NOT_TOOLS.has(event.item.kind)) tools.set(event.turnId, (tools.get(event.turnId) ?? 0) + 1)
   }
+  let harness = thread.harness
   let model = thread.model
   return events.flatMap((event): TurnUsage[] => {
-    if (event.type === 'thread.created') model = event.thread.model
+    if (event.type === 'thread.created') {
+      model = event.thread.model
+      harness = event.thread.harness
+    }
+    if (event.type === 'thread.updated' && event.patch.harness) harness = event.patch.harness
     if (event.type === 'thread.updated' && 'model' in event.patch) model = event.patch.model
     if (event.type !== 'turn.completed') return []
     const timing = timings.get(event.turnId)
@@ -122,7 +127,7 @@ export function turnUsage(events: Envelope[], thread: { title: string; harness?:
       threadId: event.threadId,
       turnId: event.turnId,
       title: thread.title,
-      ...(thread.harness ? { harness: thread.harness } : {}),
+      ...(harness ? { harness } : {}),
       ...(model ? { model } : {}),
       at: event.ts,
       durationMs: timing ? workedMs(timing) : 0,

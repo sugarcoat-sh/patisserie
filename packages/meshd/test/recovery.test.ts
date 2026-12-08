@@ -68,7 +68,7 @@ async function childNode(node: string) {
   const threads = Threads.open({
     log: new EventLog(join(dir, 'meshd.db')),
     checkpoints: { snapshot: async () => undefined, diff: async () => [] } as unknown as Checkpoints,
-    harnesses: [harness.adapter],
+    harnesses: [harness.adapter, { ...harness.adapter, id: 'codex' }],
     credentials: { env: {}, secrets: [], generation: 0 } as unknown as Credentials,
     node,
     context: () => '',
@@ -117,10 +117,9 @@ test('a message to a thread whose container is gone starts it again in a new one
   const recovery = new Recovery({ spawner, children, connected: () => false })
   expect(await recovery.lost('old')).toBe(true)
 
-  expect(await recovery.rebuild('old', { threadId: 't1', turnId: 'u2', selection: { model: 'sonnet', effort: 'low' }, input: text('Now the docs'), basedOn: headSeq, mode: 'queue' }, 'phone')).toEqual({ ok: true })
-  // In the same folder, with the same harness
-  expect(spawned[0]?.request).toMatchObject({ threadId: 't1', cwd: '/code/app', harness: 'claude', approval: 'auto' })
-  expect(spawned[0]?.request).toMatchObject({ model: 'sonnet', effort: 'low' })
+  expect(await recovery.rebuild('old', { threadId: 't1', turnId: 'u2', selection: { harness: 'codex', model: 'gpt', effort: 'low' }, input: text('Now the docs'), basedOn: headSeq, mode: 'queue' }, 'phone')).toEqual({ ok: true })
+  // In the same folder, with the harness the follow-up selected
+  expect(spawned[0]?.request).toMatchObject({ threadId: 't1', cwd: '/code/app', harness: 'codex', model: 'gpt', effort: 'low', approval: 'auto' })
   expect(children.nodeOf('t1')).toBe('new')
 
   // The new child sends up only what's new, and the server's copy carries on
@@ -129,7 +128,7 @@ test('a message to a thread whose container is gone starts it again in a new one
   children.attach(link, 'new')
   expect(link.sent).toEqual([{ type: 'sync', heads: { t1: headSeq } } satisfies ToChild])
   fresh.threads.follow({ t1: headSeq }, (message) => tell(link, message))
-  await vi.waitFor(() => expect(fresh.threads.meta('t1')).toMatchObject({ lastTurn: 'completed', model: 'sonnet', effort: 'low' }))
+  await vi.waitFor(() => expect(fresh.threads.meta('t1')).toMatchObject({ lastTurn: 'completed', harness: 'codex', model: 'gpt', effort: 'low' }))
   await tick()
   const history = children.history('t1')
   expect(history.map((event) => event.seq)).toEqual(history.map((_, index) => index + 1))

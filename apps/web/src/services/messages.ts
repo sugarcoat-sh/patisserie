@@ -669,7 +669,13 @@ export class Messages {
   }
 
   private async sendTurn(thread: Thread, input: UserInput[], mode: 'steer' | 'queue', basedOn: number, options?: ComposerOptions) {
-    const selection = thread.meta?.modelRevision && options?.harness === thread.meta.harness ? options.selection : undefined;
+    const meta = thread.meta;
+    if (options?.selection && options.harness !== meta?.harness && !meta?.switchableHarnesses?.includes(options.harness)) {
+      throw new Error('This thread’s node cannot switch to the selected harness.');
+    }
+    const selection = meta?.modelRevision && options?.selection
+      ? { ...options.selection, harness: options.harness }
+      : undefined;
     const { node, via } = this.threads.route(thread);
     const rpc = await this.reach(node, via);
     return rpc.call('turn.send', { threadId: thread.id, turnId: crypto.randomUUID(), input, basedOn, mode, ...(selection ? { selection } : {}) });
