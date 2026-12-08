@@ -16,6 +16,7 @@ import type { Spawner } from './spawn'
 import type { Threads } from './threads/threads'
 import type { UsageLog } from './threads/usage-log'
 import type { Updater } from './updates'
+import type { Recovery } from './recovery'
 import { giveToThreadUser } from './thread-user'
 
 /** Who is calling. `admin` is read at call time, so a revocation applies to connections already open */
@@ -45,6 +46,8 @@ export type HandlersDeps = {
   children?: ChildThreads
   /** Call a child of ours on the caller's behalf (it takes our word on who that is), waking it if it's asleep */
   callChild?: CallChild
+  /** Takes up a child's thread in a new container when its own is gone, on the next message sent to it */
+  recovery?: Recovery
 }
 
 export type CallChild = <M extends keyof Api & string>(child: Pubkey, caller: Pubkey, method: M, params: Parameters<Api[M]>[0]) => Promise<ReturnType<Api[M]>>
@@ -65,7 +68,7 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, children, callChild }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, children, callChild, recovery }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
@@ -92,7 +95,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
     return childOf(threadId)
   }
   /** A thread method: ours handles it here, a child's is passed on to the child */
-  const onThread = <M extends 'thread.diff' | 'turn.send' | 'turn.interrupt' | 'approval.respond' | 'secret.provide' | 'question.answer' | 'page.state'>(method: M, here: Handlers<Api, Caller>[M]) =>
+  const onThread = <M extends 'thread.diff' | 'turn.interrupt' | 'approval.respond' | 'secret.provide' | 'question.answer' | 'page.state'>(method: M, here: Handlers<Api, Caller>[M]) =>
     (async (params: Parameters<Api[M]>[0], caller: Caller) => {
       const child = await childOrAdopt(params.threadId, caller.pubkey)
       return child ? callChild!(child, caller.pubkey, method, params) : here(params as never, caller)
@@ -156,7 +159,13 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       },
       'thread.diff': onThread('thread.diff', async ({ threadId, turnId }) => ({ files: await threads.diff(threadId, turnId) })),
 
-      'turn.send': onThread('turn.send', (request, caller) => threads.send({ ...request, by: caller.pubkey })),
+      'turn.send': async (request, caller) => {
+        const child = await childOrAdopt(request.threadId, caller.pubkey)
+        if (!child) return threads.send({ ...request, by: caller.pubkey })
+        // Its container gone for good (not asleep): a new one takes the thread up, starting with this message
+        if (recovery && await recovery.lost(child)) return recovery.rebuild(child, request, caller.pubkey)
+        return callChild!(child, caller.pubkey, 'turn.send', request)
+      },
       'turn.interrupt': onThread('turn.interrupt', ({ threadId }) => threads.interrupt(threadId)),
       'approval.respond': onThread('approval.respond', ({ threadId, approvalId, decision }, caller) => threads.respond(threadId, approvalId, decision, caller.pubkey)),
       'secret.provide': onThread('secret.provide', ({ threadId, requestId, value }, caller) => threads.provideSecret(threadId, requestId, value, caller.pubkey)),

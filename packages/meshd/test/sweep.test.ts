@@ -27,6 +27,7 @@ function setup(children: SpawnedChild[], nodes: NodeRecord[], threads: Record<st
 test('a sweep removes revoked children, suspends archived and idle ones, and leaves busy ones', async () => {
   const children: SpawnedChild[] = ['gone', 'archived', 'idle', 'busy', 'fresh'].map((node) => ({ node, threadId: node, state: 'running' }))
   const { spawner, calls } = setup(children, [record('me'), ...['archived', 'idle', 'busy', 'fresh'].map((node) => record(node))], {
+    gone: [meta({ id: 'gone' })],
     archived: [meta({ archived: true, updatedAt: Date.now() })],
     idle: [meta({ updatedAt: Date.now() - 120_000 })],
     busy: [meta({ activity: 'thinking', updatedAt: Date.now() - 120_000 })],
@@ -34,6 +35,15 @@ test('a sweep removes revoked children, suspends archived and idle ones, and lea
   })
   await spawner.sweep()
   expect(calls).toEqual(['stop gone', 'suspend archived', 'suspend idle'])
+})
+
+test('another server’s containers on the same Docker daemon are left alone, even ones this server can’t place in the mesh', async () => {
+  const children: SpawnedChild[] = ['unknown', 'theirs'].map((node) => ({ node, threadId: node, state: 'running' }))
+  const theirs: NodeRecord = { ...record('theirs', now() + 3_600), parent: 'them' }
+  const { spawner, calls, published } = setup(children, [record('me'), theirs], { unknown: [], theirs: [] })
+  await spawner.sweep()
+  expect(calls).toEqual([])
+  expect(published).toEqual([])
 })
 
 test('nothing is swept until the mesh is loaded', async () => {

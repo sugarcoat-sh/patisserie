@@ -29,6 +29,7 @@ import { Logins } from './logins'
 import { serveLocal } from './local'
 import { nodeCommand, sleep, which } from './platform'
 import { Spawner, type ContainerRuntime } from './spawn'
+import { Recovery } from './recovery'
 import { SshBridge } from './ssh'
 import { Checkpoints } from './threads/checkpoints'
 import { ChildLog, ChildThreads } from './threads/children'
@@ -286,6 +287,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const handlers = createHandlers({
     hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits: new PlanLimits({ harnesses, env: () => credentials.env }), usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
     children, callChild,
+    recovery: spawner && new Recovery({ spawner, children, connected: (node) => peers.get(node) !== undefined }),
   })
   const route = createChannelRouter({
     me,
@@ -352,7 +354,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   if (bootThread) void pulled.then(() => {
     if (!stopped && !threads.has(bootThread.threadId)) threads.create(bootThread, config.parent ?? me.pubkey)
   })
-  const bootId = config.bootThreadFromParent
+  const bootId = config.restoreThreadFromParent ?? config.bootThreadFromParent
   if (bootId && config.parent && !threads.has(bootId)) {
     const parent = config.parent
     void (async () => {
@@ -361,7 +363,10 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
         try {
           const client = await rpc(parent)
           const thread = await client.call('thread.boot', {}).finally(() => client.close())
-          if (!stopped && !threads.has(bootId)) threads.create(thread, parent)
+          if (stopped || threads.has(bootId)) return
+          // A thread taken up from a lost container, or a first thread
+          if (thread.restore) threads.restore({ ...thread, restore: thread.restore })
+          else threads.create(thread, parent)
           return
         } catch (error) {
           if (attempt % 10 === 0) console.warn(`Couldn’t get this thread’s first message from the server yet: ${error instanceof Error ? error.message : error}`)

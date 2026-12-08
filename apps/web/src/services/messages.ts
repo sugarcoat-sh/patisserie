@@ -2,7 +2,7 @@ import { BaseStorage } from "@/utils/base-storage";
 import { ref, watch, type Ref } from "vue";
 import {
   eventsChannel, RpcError, turnTimings, turnUsage,
-  type Channel, type Envelope, type FileChange, type Item, type NewThread, type Question, type QuestionAnswers, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput,
+  type Channel, type Envelope, type FileChange, type Item, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput,
 } from "@patisserie/core";
 
 import { projectMessages, type PendingApprovals } from "@/lib/thread-projection";
@@ -45,7 +45,8 @@ export type MessagePart =
   | SecretPart
   | QuestionPart
   | PagePart
-  | ArtifactPart;
+  | ArtifactPart
+  | NoticePart;
 
 /**
  * The agent asking the user something (Claude's AskUserQuestion, Codex's request_user_input, `meshd
@@ -86,6 +87,12 @@ export type PagePart = {
 export type PageVersion = { id: string; path?: string; title?: string; saved?: unknown };
 
 /** A page Claude published to the user's claude.ai account (Claude Code's Artifact tool): a link to it */
+/**
+ * Something meshd told the user that the app shows its own way (see NoticeCode): `container_rebuilt`,
+ * the thread taken up in a new container after its own was lost. `text` says what was kept and lost
+ */
+export type NoticePart = { type: 'notice'; id: string; code: NoticeCode; text: string };
+
 export type ArtifactPart = { type: 'artifact'; id: string; url: string; title: string };
 
 /**

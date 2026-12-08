@@ -44,6 +44,14 @@ and its live stream from the orchestrator, whether or not its container is up:
 - A message, a stop, an approval, a diff or a file read (`fs.*` with a `threadId`) is passed on to
   the child on the device's behalf, waking it if it's asleep. If the child can't be reached, the device
   is told so (`RpcError.UNREACHABLE`) and the app keeps the message in its outbox
+- A message to a thread whose container is gone for good (removed by hand, a prune, another
+  orchestrator on the same Docker without `MESHD_RUNTIME_OWNER`) starts it again in a new container
+  (`meshd/src/recovery.ts`), in the same folder (a new empty one for a thread with no folder). The new
+  child gets the thread's history from the orchestrator (`MESHD_RESTORE_THREAD_FROM_PARENT`, then
+  `thread.boot`) and keeps it with the same seqs, so the orchestrator's copy carries on. Its agent
+  starts a new harness session, told the conversation so far, and the thread records a
+  `container_rebuilt` notice saying what was kept (the folder) and what went with the old container.
+  Each orchestrator only sweeps containers it can show are its own, whether or not they're labelled
 
 Children from before this (an image from an older release) send no events: the orchestrator passes
 the device through to them for those, as it used to. The app does the same with orchestrators from

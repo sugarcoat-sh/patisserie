@@ -1,6 +1,6 @@
 import type { Pubkey } from './keys'
 import type { Capability, Delegation, HarnessId } from './mesh'
-import type { ApprovalPolicy, Decision, FileChange, QuestionAnswers, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
+import type { ApprovalPolicy, Decision, Envelope, FileChange, QuestionAnswers, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
 import type { TurnUsage } from './usage'
 import type { HomeFile, Secret } from './vault'
 
@@ -130,6 +130,28 @@ export type NewThread = {
   parent?: ThreadParent
 }
 
+/**
+ * A thread taken up again in a new container, its old one lost: its history as its server kept it,
+ * and the message that found it gone, to start the first turn there with. The child it lands on keeps
+ * the history as it was (same seqs, so its server's copy carries on from where it was) and starts a
+ * new harness session, told the conversation so far
+ */
+export type RestoredThread = {
+  /** Every durable event of the thread, in order, from `thread.created` */
+  events: Envelope[]
+  /** The turn the message starts */
+  turnId: string
+  by: Pubkey
+  /** Lost with the old container: anything outside the thread's folder; for a thread with no folder, all of it */
+  scratch?: boolean
+}
+
+/**
+ * What a child asks its parent for to start with (`thread.boot`): its first thread, or with
+ * `restore`, a thread taken up from a lost container (`input` is then the message that found it gone)
+ */
+export type BootThread = NewThread & { restore?: RestoredThread }
+
 /** What a thread's agent asks for with `meshd spawn-thread`: the node it lands on picks the folder when none is given */
 export type DelegatedThread = Omit<NewThread, 'cwd'> & { cwd?: string }
 
@@ -234,7 +256,7 @@ export type Api = {
    * A child's first thread, when it was too big to start the child with (a pasted image, a long
    * paste): only that child may ask, and only its parent answers
    */
-  'thread.boot': (params: Record<string, never>) => NewThread
+  'thread.boot': (params: Record<string, never>) => BootThread
 
   'turn.send': (params: { threadId: string; turnId: string; input: UserInput[]; basedOn: number; mode: 'steer' | 'queue' }) => SendResult
   'turn.interrupt': (params: { threadId: string }) => void

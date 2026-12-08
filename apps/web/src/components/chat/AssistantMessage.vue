@@ -79,9 +79,9 @@ const workOpen = ref(false)
 
 /**
  * Parts that stay in sight when the work around them folds, above the reply: pictures, pages and
- * artifacts the agent showed, and a secret or an answer it still waits for
+ * artifacts the agent showed, what meshd told the user (a thread rebuilt), and a secret or an answer it still waits for
  */
-const staysShown = (part: MessagePart) => isShownImage(part) || part.type === 'page' || part.type === 'artifact'
+const staysShown = (part: MessagePart) => isShownImage(part) || part.type === 'page' || part.type === 'artifact' || part.type === 'notice'
   || ((part.type === 'secret' || part.type === 'question') && part.state === 'waiting')
 const workSegments = computed(() => segment(props.message.parts.slice(0, start.value)).filter((entry) => !(entry.type === 'part' && staysShown(entry.part))))
 const shownSegments = computed((): Segment[] => {

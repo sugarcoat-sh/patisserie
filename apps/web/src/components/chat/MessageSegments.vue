@@ -16,6 +16,7 @@
     <QuestionMessagePart v-else-if="entry.part.type === 'question'" :part="entry.part" />
     <PageMessagePart v-else-if="entry.part.type === 'page'" :part="entry.part" />
     <ArtifactMessagePart v-else-if="entry.part.type === 'artifact'" :part="entry.part" />
+    <NoticeMessagePart v-else-if="entry.part.type === 'notice'" :part="entry.part" />
   </template>
 </template>
 
@@ -31,6 +32,7 @@ import SecretMessagePart from '@/components/chat/message-parts/SecretMessagePart
 import QuestionMessagePart from '@/components/chat/message-parts/QuestionMessagePart.vue'
 import PageMessagePart from '@/components/chat/message-parts/PageMessagePart.vue'
 import ArtifactMessagePart from '@/components/chat/message-parts/ArtifactMessagePart.vue'
+import NoticeMessagePart from '@/components/chat/message-parts/NoticeMessagePart.vue'
 
 defineProps<{
   segments: Segment[]

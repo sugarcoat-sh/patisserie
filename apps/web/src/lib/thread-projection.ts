@@ -210,7 +210,7 @@ function itemPart(item: Item, approvalId: string | undefined, durationMs: number
   switch (item.kind) {
     case 'assistant_message': return { type: 'text', text: item.text }
     case 'reasoning': return { type: 'reasoning', text: item.text ?? item.summary ?? '', durationMs }
-    case 'notice': return { type: 'text', text: item.text }
+    case 'notice': return item.code === 'container_rebuilt' ? { type: 'notice', id: item.id, code: item.code, text: item.text } : { type: 'text', text: item.text }
     case 'user_message': return { type: 'text', text: '' }
     case 'command': return tool('command', 'Bash', { command: item.command, ...(item.cwd ? { cwd: item.cwd } : {}) }, item.output, item.exitCode === undefined ? {} : { exitCode: item.exitCode })
     case 'file_change': return tool('edit', 'Edit', { ...rawInput, file: item.changes.map((change) => change.path).join(', ') }, undefined, { changes: item.changes })

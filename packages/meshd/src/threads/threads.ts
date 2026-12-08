@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import {
   PAGE_STATE_MAX, RpcError, SECRET_NAME, pageCall, pageOf, summarize,
   type BackgroundTask, type Channel, type ChildMessage, type Decision, type DeletedThread, type Envelope, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
-  type Question, type QuestionAnswers, type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
+  type Question, type QuestionAnswers, type RestoredThread, type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
 import type { Credentials } from '../credentials'
@@ -15,6 +15,7 @@ import type { Secrets } from '../secrets'
 import type { Checkpoints } from './checkpoints'
 import type { EventLog } from './event-log'
 import { PAGE_MAX_BYTES, pageTitle, type ShownPage } from './pages'
+import { recap } from './recap'
 import { ASK_WAIT_MS, cleanAnswers, describeAnswers, parseAskArgs, withoutSecrets } from './questions'
 
 export type ThreadsDeps = {
@@ -87,6 +88,8 @@ type Thread = {
   deleted?: boolean
   /** The pages its agent showed, read from the log when first needed (`pagesOf`) */
   pages?: Pages
+  /** The conversation so far, for the next turn's agent: a thread restored in a new session (see `restore`) */
+  recap?: string
 }
 
 /** A page the agent showed, as the thread keeps it: what it's called and which version of its file it is */
@@ -177,6 +180,54 @@ export class Threads {
     })
     this.append(thread, { type: 'thread.created', thread: thread.meta })
     void this.startTurn(thread, { turnId: crypto.randomUUID(), input: request.input, by })
+    return thread.meta
+  }
+
+  /**
+   * Take up a thread whose container was lost, from its server's copy of its history: kept as it was
+   * (same seqs, so the server's copy carries on), a turn the loss cut short recorded as failed, and its
+   * first turn here started with the message that found it gone. Its old harness session went with the
+   * container, so the agent starts a new one, told the conversation so far. Restoring one that's here
+   * returns it, so a container that restarts takes it up once
+   */
+  public restore(request: NewThread & { restore: RestoredThread }): ThreadMeta {
+    const existing = this.threads.get(request.threadId)
+    if (existing) return existing.meta
+    if (this.deletedThreads.has(request.threadId)) throw RpcError.invalid('That thread was deleted')
+    this.adapter(request.harness)
+    const { events, turnId, by } = request.restore
+    const [created] = events
+    if (created?.type !== 'thread.created' || events.some((event) => event.threadId !== request.threadId)) {
+      throw RpcError.invalid('A restored thread’s history starts with its creation')
+    }
+    const cwd = request.scratch && !request.cwd ? this.scratchFolder(request.threadId) : request.cwd
+    if (!cwd) throw RpcError.invalid('Pick a folder for the thread to work in')
+
+    let meta: ThreadMeta = created.thread
+    for (const event of events) {
+      this.deps.log.insert(event)
+      meta = summarize(meta, event)
+    }
+    const thread = this.hold({ ...meta, cwd, node: this.deps.node, activity: 'idle' })
+    this.deps.log.saveThread(thread.meta)
+    // Whatever it had running went with the container
+    this.setBackground(thread, [])
+    this.append(thread, { type: 'thread.updated', patch: { node: this.deps.node, cwd } })
+    const unfinished = this.deps.log.unfinishedTurn(request.threadId)
+    if (unfinished) this.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'The thread’s container was lost during this turn' })
+
+    const lost = request.scratch
+      ? 'The folder it worked in went with the old container, so anything it made there is gone.'
+      : 'Files in the thread’s folder are as they were; anything the agent kept outside it, like installed tools, its home folder or tasks it left running, is gone.'
+    const said = recap(events)
+    thread.recap = [
+      `(meshd: this thread’s container was lost, so it was rebuilt and you’re starting a new session. ${request.scratch ? 'Your working directory is new and empty: what you made in the old one is gone.' : 'The files in your working directory are as they were, but anything outside it (installed packages, your home folder, background tasks) is gone.'}`,
+      said ? ` The conversation so far, for context:\n\n<conversation>\n${said}\n</conversation>\n\nThe user’s new message follows.)` : ')',
+    ].join('')
+    void this.startTurn(thread, { turnId, input: request.input, by })
+    // After the message that found it gone (startTurn records it before it first waits on anything)
+    const text = `This thread’s container was lost, so a new one was started and given the conversation so far. ${lost}`
+    this.append(thread, { type: 'item.completed', turnId, item: { id: crypto.randomUUID(), kind: 'notice', level: 'warn', code: 'container_rebuilt', text, status: 'completed' } })
     return thread.meta
   }
 
@@ -554,7 +605,10 @@ export class Threads {
     }
     // A running harness takes the prompt straight away; a new one says `requesting` once it's up
     this.live(thread, { type: 'thread.activity', activity: thread.session ? 'requesting' : 'starting' })
-    this.session(thread).send(this.withPageStates(thread, input))
+    // A restored thread's new session hears the conversation so far first, once
+    const said = thread.recap
+    thread.recap = undefined
+    this.session(thread).send(this.withPageStates(thread, said ? [{ type: 'text', text: said }, ...input] : input))
   }
 
   /**

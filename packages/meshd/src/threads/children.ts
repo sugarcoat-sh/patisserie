@@ -309,6 +309,33 @@ export class ChildThreads {
     for (const meta of metas) this.take(node, meta)
   }
 
+  /** The host folder a child of ours works in, as it was kept here (none for a scratch thread's) */
+  public folder(node: Pubkey): string | undefined {
+    return this.children.get(node)?.folder
+  }
+
+  /** Every durable event of a child's thread kept here, in order */
+  public history(threadId: string): Envelope[] {
+    return this.deps.store.since(threadId, 0)
+  }
+
+  /**
+   * A thread moving to another child (its container lost, it's taken up in a new one): from now on
+   * only that child speaks for it, carrying on from the events kept here. Returns the child it was on
+   */
+  public rehome(threadId: string, node: Pubkey): Pubkey | undefined {
+    const held = this.threads.get(threadId)
+    if (!held) return undefined
+    const before = held.node
+    held.node = node
+    // Its history is here already, so clients are served from it (as for any child that sends its events up)
+    const folder = this.children.get(before)?.folder
+    this.child(node, { ...(folder ? { folder } : {}), mirrored: true })
+    this.deps.store.saveThread(held)
+    this.changed(held)
+    return before
+  }
+
   /** A summary a child sent back (from a call passed on to it): kept like one it reported */
   public report(node: Pubkey, meta: ThreadMeta): ThreadMeta | undefined {
     this.take(node, meta)

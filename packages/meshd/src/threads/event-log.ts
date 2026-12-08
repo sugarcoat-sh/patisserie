@@ -45,6 +45,12 @@ export class EventLog {
     return envelope
   }
 
+  /** An event kept elsewhere, as it was (a thread restored from its server's copy): its seq and time stand */
+  public insert(envelope: Envelope): void {
+    this.query('INSERT INTO events (thread_id, seq, ts, type, body) VALUES (?, ?, ?, ?, ?)')
+      .run(envelope.threadId, envelope.seq, envelope.ts, envelope.type, JSON.stringify(envelope))
+  }
+
   public since(threadId: string, seq: number): Envelope[] {
     return this.rows<{ body: string }>('SELECT body FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq', threadId, seq)
       .map(({ body }) => JSON.parse(body))

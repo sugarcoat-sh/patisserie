@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import {
   forFolder, generateKeypair, matchesScope, now, RpcError, toHex,
-  type Api, type HarnessId, type HomeFile, type Secret, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type ThreadMeta,
+  type Api, type BootThread, type HarnessId, type HomeFile, type Secret, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type RestoredThread, type ThreadMeta,
 } from '@patisserie/core'
 
 import type { MeshdConfig } from './config'
@@ -129,7 +129,7 @@ export class Spawner {
   }
 
   /**
-   * Keep the children tidy:
+   * Keep the children tidy, ours only:
    *  - A child revoked (its thread removed from another device, say) has its container removed
    *  - A running child whose threads are all archived, or all idle for `idleMs`, is suspended: its
    *    container stops but stays, and starts again the next time something asks it to act (`wake`).
@@ -144,12 +144,17 @@ export class Spawner {
     if (!view.nodes.has(me.pubkey)) return
     for (const child of await runtime.list()) {
       const record = view.nodes.get(child.node)
+      // Another server on the same Docker daemon lists its containers too, unless each labels its own
+      // (MESHD_RUNTIME_OWNER). One we can't place in the mesh is removed only if it's ours: we keep its
+      // threads. Otherwise a server whose view of the mesh is behind would remove every other
+      // server's containers, threads working and all
+      if (record ? record.parent !== me.pubkey : !threadsOf?.(child.node).length) continue
       if (!record) {
         console.log(`Removing the container of thread ${child.threadId}: its node is no longer in the mesh`)
         await runtime.stop(child.node).then(() => this.removed(child.node)).catch((error: Error) => console.warn(`Couldn’t remove it: ${error.message}`))
         continue
       }
-      if (record.parent === me.pubkey && record.expires !== undefined && record.expires - now() < RENEW_BEFORE_SECONDS) {
+      if (record.expires !== undefined && record.expires - now() < RENEW_BEFORE_SECONDS) {
         await mesh.publish({ ...record, expires: now() + CHILD_LIFETIME_SECONDS })
       }
       if (child.state !== 'running' || !runtime.suspend) continue
@@ -186,7 +191,21 @@ export class Spawner {
     return waking
   }
 
-  public async spawnThread(request: NewThread & { image?: string }): Promise<SpawnedChild> {
+  /**
+   * Whether a child of ours has no container any more (removed outside us, say), so nothing can wake
+   * it: its threads can only be taken up in a new one (see Recovery). Not when the runtime can't say
+   */
+  public async lost(node: Pubkey): Promise<boolean> {
+    const children = await this.deps.runtime.list().catch(() => undefined)
+    return children !== undefined && !children.some((child) => child.node === node)
+  }
+
+  /**
+   * Start a thread in a container of its own. With `restore`, the thread is one taken up from a lost
+   * container: the child asks for it (history and all) rather than starting it new. `beforeRun` hears
+   * the child's key before its container starts, so what it says as it comes up finds it expected
+   */
+  public async spawnThread(request: NewThread & { image?: string }, { restore, beforeRun }: { restore?: RestoredThread; beforeRun?: (node: Pubkey) => void } = {}): Promise<SpawnedChild> {
     const { me, config, mesh, credentials, runtime, harnesses } = this.deps
     const grant = mesh.view.spawners.get(me.pubkey)
     if (!grant) throw RpcError.forbidden('This node has no spawn grant. Allow it to start thread containers in Settings.')
@@ -219,9 +238,10 @@ export class Spawner {
     // container works in its /workspace, which has nothing mounted on it (and is where an image from
     // before scratch threads works too); one not in a container is left to the child to place
     const { image, ...first } = request
-    const thread: NewThread = folder === undefined
+    const thread: BootThread = folder === undefined
       ? { ...first, cwd: runtime.workspaceFor ? '' : '/workspace', scratch: true }
       : { ...first, cwd: runtime.workspaceFor?.(folder) ?? '/workspace' }
+    beforeRun?.(child.pubkey)
     await runtime.run({
       node: child.pubkey,
       threadId: request.threadId,
@@ -239,7 +259,7 @@ export class Spawner {
         ...(runtime.isolated ? { MESHD_ISOLATED: '1' } : {}),
         MESHD_NODE_KEY: toHex(child.secret),
         MESHD_MESH_KEY: mesh.meshKeys.map(toHex).join(','),
-        ...await this.boot(child.pubkey, thread),
+        ...await (restore ? this.bootRestored(child.pubkey, { ...thread, restore }) : this.boot(child.pubkey, thread)),
         ...(sshKey ? { MESHD_SSH: '1', MESHD_SSH_KEY: sshKey.privateKey } : { MESHD_SSH: '0' }),
       },
     })
@@ -259,10 +279,17 @@ export class Spawner {
     return { MESHD_BOOT_THREAD_FROM_PARENT: thread.threadId }
   }
 
-  /** `thread.boot`: a child of ours asking for its first thread */
-  public async bootThread(child: Pubkey): Promise<NewThread> {
+  /** A restored thread always waits here for the child to ask: its history is no size for an environment */
+  private async bootRestored(child: Pubkey, thread: BootThread): Promise<Record<string, string>> {
+    await mkdir(this.bootDir, { recursive: true, mode: 0o700 })
+    await writeFile(this.bootFile(child), JSON.stringify(thread), { mode: 0o600 })
+    return { MESHD_RESTORE_THREAD_FROM_PARENT: thread.threadId }
+  }
+
+  /** `thread.boot`: a child of ours asking for its first thread, or one to take up from a lost container */
+  public async bootThread(child: Pubkey): Promise<BootThread> {
     try {
-      return JSON.parse(await readFile(this.bootFile(child), 'utf8')) as NewThread
+      return JSON.parse(await readFile(this.bootFile(child), 'utf8')) as BootThread
     } catch {
       throw RpcError.notFound('No first thread is waiting for this node')
     }

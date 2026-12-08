@@ -128,9 +128,20 @@ export type Item = ItemBase & (
   | { kind: 'web_search'; query: string; results?: unknown }
   | { kind: 'plan'; steps: { text: string; status: 'pending' | 'in_progress' | 'done' }[] }
   | { kind: 'subagent'; description: string }
-  | { kind: 'notice'; level: 'info' | 'warn' | 'error'; text: string }
+  /**
+   * Something meshd tells the user. `code` says which, for an app that shows it its own way; one from
+   * before it (or that doesn't know the code) shows `text`
+   */
+  | { kind: 'notice'; level: 'info' | 'warn' | 'error'; text: string; code?: NoticeCode }
   | ({ kind: 'image' } & ImageItem)
 )
+
+/**
+ * A notice an app may show its own way. `container_rebuilt`: the thread's container was lost (removed,
+ * say), so its server started a new one and gave it the conversation; what was in the old one outside
+ * the thread's folder is gone
+ */
+export type NoticeCode = 'container_rebuilt'
 
 /**
  * A page the agent made to show the user (`meshd show-page`): a chart, an interactive demo, a mockup.

@@ -61,6 +61,12 @@ export type MeshdConfig = {
   bootThread?: NewThread
   /** The first thread's id, when it was too big to come in the environment: the parent has it */
   bootThreadFromParent?: string
+  /**
+   * A thread to take up from the parent, its container lost (see `RestoredThread`): asked for like a
+   * first thread too big for the environment. Its own variable, so an image from before restoring
+   * doesn't start it as a new thread over the history its server holds
+   */
+  restoreThreadFromParent?: string
 }
 
 const inContainer = existsSync('/.dockerenv') || existsSync('/run/.containerenv')
@@ -103,6 +109,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     sshKey: env.MESHD_SSH_KEY,
     bootThread: env.MESHD_BOOT_THREAD ? JSON.parse(env.MESHD_BOOT_THREAD) : undefined,
     bootThreadFromParent: env.MESHD_BOOT_THREAD_FROM_PARENT,
+    restoreThreadFromParent: env.MESHD_RESTORE_THREAD_FROM_PARENT,
   }
 }
 
