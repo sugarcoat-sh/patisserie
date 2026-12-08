@@ -1,6 +1,6 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { reactive, watch } from "vue";
-import type { HarnessId, HarnessInfo } from "@patisserie/core";
+import type { HarnessId, HarnessInfo, TurnModel } from "@patisserie/core";
 import { videoType } from "@/lib/file-links";
 
 import type { Servers } from "./servers";
@@ -58,6 +58,8 @@ export type ComposerOptions = {
   harness: HarnessId;
   effort: ReasoningEffort;
   approval: ApprovalMode;
+  /** An explicit choice on a thread that already exists */
+  selection?: TurnModel;
 }
 
 export type Attachment = {
@@ -69,6 +71,8 @@ export type Attachment = {
 
 /** Everything typed into a thread's composer but not sent yet */
 export type ComposerState = ComposerOptions & {
+  /** The revision this choice replaces, so a later switch from any device takes precedence */
+  selectionBase?: number;
   draft: string;
   attachments: Attachment[];
 }
@@ -149,23 +153,56 @@ export class Composer {
     const thread = this.threads.get(threadId);
     const info = thread && this.servers.get(thread.serverId)?.info;
     const offered = info ? modelsOf(info.harnesses) : [];
-    return offered.length > 0 ? offered : FALLBACK_MODELS;
+    const meta = thread?.meta;
+    if (!meta) return offered.length > 0 ? offered : FALLBACK_MODELS;
+    const models = offered.filter((model) => model.harness === meta.harness);
+    if (!models.some((model) => model.id === (meta.model ?? ''))) {
+      models.unshift({ id: meta.model ?? '', label: meta.model ?? 'Harness default', harness: meta.harness, reasoning: [], defaultReasoning: meta.effort ?? '' });
+    }
+    return models;
   }
 
   /** The model the next message goes to: the chosen one, if the server still offers it */
   public model(threadId: string): Model {
-    return findModel(this.models(threadId), this.for(threadId).model);
+    const models = this.models(threadId);
+    const options = this.options(threadId);
+    return models.find((model) => model.id === options.model) ?? {
+      id: options.model, label: options.model, harness: options.harness, reasoning: [], defaultReasoning: options.effort,
+    };
   }
 
   /** The options to send with, checked against what the server offers right now */
   public options(threadId: string): ComposerOptions {
-    const { model, harness, effort, approval } = this.for(threadId);
+    const state = this.for(threadId);
+    const { model, harness, effort, approval } = state;
+    const meta = this.threads.get(threadId)?.meta;
+    if (meta) {
+      if (meta.modelRevision && state.selection && state.selectionBase === meta.modelRevision) {
+        return { ...state.selection, harness: meta.harness, approval, selection: { ...state.selection } };
+      }
+      return { model: meta.model ?? '', effort: meta.effort ?? '', harness: meta.harness, approval };
+    }
     return withValidChoice({ model, harness, effort, approval }, this.models(threadId));
   }
 
   public setOption<K extends keyof ComposerOptions>(threadId: string, key: K, value: ComposerOptions[K]): void {
-    const state: ComposerOptions = this.for(threadId);
-    state[key] = value;
+    const state = this.for(threadId);
+    const meta = this.threads.get(threadId)?.meta;
+    if (meta && (key === 'model' || key === 'effort')) {
+      if (!meta.modelRevision) return;
+      const options = this.options(threadId);
+      options[key] = value;
+      const model = this.models(threadId).find((model) => model.id === options.model);
+      if (!model?.id) return;
+      if (!model.reasoning.some((level) => level.id === options.effort)) options.effort = model.defaultReasoning;
+      state.selection = { model: model.id, effort: options.effort };
+      state.selectionBase = meta.modelRevision;
+      this.defaults = { ...this.defaults, ...state.selection, harness: meta.harness };
+      void this.storage.set('defaults', this.defaults);
+      return;
+    }
+    const options: ComposerOptions = state;
+    options[key] = value;
     // Switching model picks its harness, and may drop the current effort level
     if (key === 'model') withValidChoice(state, this.models(threadId));
     this.defaults = { ...this.defaults, [key]: value, ...(key === 'model' ? { harness: state.harness, effort: state.effort } : {}) };

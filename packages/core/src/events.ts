@@ -85,6 +85,8 @@ export type ThreadMeta = {
   /** `cwd` is a folder of the thread's own, not one of the user's (see NewThread's `scratch`) */
   scratch?: boolean
   harness: HarnessId
+  /** Sequence of the latest model settings, present when the owner supports switching on follow-ups */
+  modelRevision?: number
   model?: string
   effort?: string
   approval: ApprovalPolicy

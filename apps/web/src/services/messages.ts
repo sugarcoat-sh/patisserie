@@ -173,6 +173,7 @@ type Stream = {
 
 /** A message that didn't make it into the thread: the node turned it down, or sending failed */
 export type Unsent = {
+  options?: ComposerOptions;
   parts: MessagePart[];
   /**
    * `stale`: something happened first. `turn_ended`: it was meant to steer a turn that has finished.
@@ -382,12 +383,12 @@ export class Messages {
     // Files to upload go to the server now: they can't wait in the outbox, which a reload empties of them
     if (parts.some(needsUpload)) {
       if (!navigator.onLine || this.queued.value[threadId]?.length) {
-        this.unsent.value[threadId] = { parts, reason: 'failed' };
+        this.unsent.value[threadId] = { parts, options, reason: 'failed' };
         this.failures.value[threadId] = 'Attachments other than images go straight to the server: send this once it can be reached.';
         return;
       }
       await this.deliver(thread.id, parts, null, options, () => {
-        this.unsent.value[threadId] = { parts, reason: 'failed' };
+        this.unsent.value[threadId] = { parts, options, reason: 'failed' };
         this.failures.value[threadId] = 'Couldn’t reach the server to upload the attachments.';
       });
       return;
@@ -396,7 +397,7 @@ export class Messages {
     try {
       input = await Promise.all(parts.map(toInput));
     } catch (error) {
-      this.unsent.value[threadId] = { parts, reason: 'failed' };
+      this.unsent.value[threadId] = { parts, options, reason: 'failed' };
       this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
       return;
     }
@@ -486,13 +487,13 @@ export class Messages {
       else {
         // What the user left its pages in goes first, so the agent hears of it with this message
         await this.flushPageStates(threadId);
-        await this.continue(thread, input, parts);
+        await this.continue(thread, input, parts, options);
       }
     } catch (error) {
       delete this.pending.value[threadId];
       // The server is there, but the thread's container isn't, and the message never reached it: it waits too
       if (error instanceof Unreachable || (error instanceof RpcError && error.code === RpcError.UNREACHABLE)) return unreachable();
-      this.unsent.value[threadId] = { parts, reason: 'failed' };
+      this.unsent.value[threadId] = { parts, options, reason: 'failed' };
       this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
     }
   }
@@ -607,9 +608,10 @@ export class Messages {
     delete this.failures.value[threadId];
     try {
       const parts = await this.upload(thread, unsent.parts);
-      const result = await this.sendTurn(thread, await Promise.all(parts.map(toInput)), 'queue', thread.meta?.headSeq ?? 0);
-      if ('error' in result) this.unsent.value[threadId] = { parts, reason: result.error };
+      const result = await this.sendTurn(thread, await Promise.all(parts.map(toInput)), 'queue', thread.meta?.headSeq ?? 0, unsent.options);
+      if ('error' in result) this.unsent.value[threadId] = { ...unsent, parts, reason: result.error };
     } catch (error) {
+      this.unsent.value[threadId] = { ...unsent, reason: 'failed' };
       this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
     }
   }
@@ -657,19 +659,20 @@ export class Messages {
   }
 
   /** Steer the running turn, or start the next. If the thread moved on meanwhile, the user decides what to do */
-  private async continue(thread: Thread, input: UserInput[], parts: MessagePart[]): Promise<void> {
+  private async continue(thread: Thread, input: UserInput[], parts: MessagePart[], options: ComposerOptions): Promise<void> {
     const running = thread.meta?.activity !== 'idle';
-    const result = await this.sendTurn(thread, input, running ? 'steer' : 'queue', thread.meta?.headSeq ?? 0);
+    const result = await this.sendTurn(thread, input, running ? 'steer' : 'queue', thread.meta?.headSeq ?? 0, options);
     if ('error' in result) {
       delete this.pending.value[thread.id];
-      this.unsent.value[thread.id] = { parts, reason: result.error };
+      this.unsent.value[thread.id] = { parts, options, reason: result.error };
     }
   }
 
-  private async sendTurn(thread: Thread, input: UserInput[], mode: 'steer' | 'queue', basedOn: number) {
+  private async sendTurn(thread: Thread, input: UserInput[], mode: 'steer' | 'queue', basedOn: number, options?: ComposerOptions) {
+    const selection = thread.meta?.modelRevision && options?.harness === thread.meta.harness ? options.selection : undefined;
     const { node, via } = this.threads.route(thread);
     const rpc = await this.reach(node, via);
-    return rpc.call('turn.send', { threadId: thread.id, turnId: crypto.randomUUID(), input, basedOn, mode });
+    return rpc.call('turn.send', { threadId: thread.id, turnId: crypto.randomUUID(), input, basedOn, mode, ...(selection ? { selection } : {}) });
   }
 
   /**

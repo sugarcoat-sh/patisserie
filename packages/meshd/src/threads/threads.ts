@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import {
   PAGE_STATE_MAX, RpcError, SECRET_NAME, pageCall, pageOf, summarize,
   type BackgroundTask, type Channel, type ChildMessage, type Decision, type DeletedThread, type Envelope, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
-  type Question, type QuestionAnswers, type RestoredThread, type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnStatus, type UserInput,
+  type Question, type QuestionAnswers, type RestoredThread, type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnModel, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
 import type { Credentials } from '../credentials'
@@ -51,7 +51,10 @@ export type ThreadsDeps = {
 /** How long `meshd request-secret` waits for the user before saying it's still waiting: inside a harness's usual command timeout (Claude Code's is 2 minutes) */
 export const SECRET_WAIT_MS = 100_000
 
-type Turn = { turnId: string; input: UserInput[]; by: Pubkey }
+type Turn = { selection?: TurnModel; turnId: string; input: UserInput[]; by: Pubkey }
+
+const changesModel = (selection: TurnModel | undefined, meta: ThreadMeta): selection is TurnModel =>
+  !!selection && (selection.model !== meta.model || selection.effort !== meta.effort)
 
 /** A question the agent waits on the user to answer, and where the answer goes: its harness, or a `meshd ask-user` */
 type Asked = { threadId: string; questions: Question[]; deliver: (answers: QuestionAnswers) => void }
@@ -79,7 +82,7 @@ type Thread = {
   /** The credentials the session started with; when they change, the next turn starts a fresh one */
   sessionEnv: Record<string, string> | null
   sessionGeneration?: number
-  turn: { id: string; before?: string } | null
+  turn: { id: string; before?: string; starting?: boolean } | null
   queued: Turn[]
   /** Items still streaming, for subscribers who join partway through one */
   inProgress: Map<string, Item>
@@ -134,6 +137,7 @@ export class Threads {
     for (const deleted of deps.log.deleted()) threads.deletedThreads.set(deleted.id, deleted)
     for (const meta of deps.log.threads()) {
       const thread = threads.hold({ ...meta, activity: 'idle' })
+      if (!meta.modelRevision) threads.append(thread, { type: 'thread.updated', patch: { modelRevision: meta.headSeq + 1, updatedAt: meta.updatedAt } })
       const unfinished = deps.log.unfinishedTurn(meta.id)
       if (unfinished) threads.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'meshd restarted during this turn' })
       threads.setBackground(thread, [])
@@ -166,6 +170,7 @@ export class Threads {
       cwd,
       ...(request.scratch ? { scratch: true } : {}),
       harness: request.harness,
+      modelRevision: 1,
       model: request.model,
       effort: request.effort,
       approval: request.approval,
@@ -212,10 +217,13 @@ export class Threads {
     this.deps.log.saveThread(thread.meta)
     // Whatever it had running went with the container
     this.setBackground(thread, [])
-    this.append(thread, { type: 'thread.updated', patch: { node: this.deps.node, cwd } })
     const unfinished = this.deps.log.unfinishedTurn(request.threadId)
     if (unfinished) this.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'The thread’s container was lost during this turn' })
 
+    this.append(thread, { type: 'thread.updated', patch: {
+      node: this.deps.node, cwd, modelRevision: thread.meta.headSeq + 1,
+      model: request.model ?? meta.model, effort: request.effort ?? meta.effort,
+    } })
     const lost = request.scratch
       ? 'The folder it worked in went with the old container, so anything it made there is gone.'
       : 'Files in the thread’s folder are as they were; anything the agent kept outside it, like installed tools, its home folder or tasks it left running, is gone.'
@@ -283,7 +291,7 @@ export class Threads {
    * Optimistic concurrency: `steer` joins the running turn, so it fails once that turn has ended;
    * `queue` starts the next turn, so it fails if the thread moved on since the sender last looked.
    */
-  public send({ threadId, turnId, input, by, basedOn, mode }: Turn & { threadId: string; basedOn: number; mode: 'steer' | 'queue' }): SendResult {
+  public send({ threadId, turnId, input, by, basedOn, mode, selection }: Turn & { threadId: string; basedOn: number; mode: 'steer' | 'queue' }): SendResult {
     const thread = this.get(threadId)
     // Someone using a page meanwhile isn't the thread moving on: that the message would be news to the agent is
     if (mode === 'queue' && basedOn !== thread.meta.headSeq && (basedOn > thread.meta.headSeq || !this.deps.log.since(threadId, basedOn).every((event) => event.type === 'page.state'))) {
@@ -294,15 +302,15 @@ export class Threads {
     if (thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
     if (mode === 'steer') {
       if (!thread.turn) return { error: 'turn_ended' }
-      // A harness that can't steer gets the input as the next turn. Never interrupt-and-resend: that loses work
-      if (this.adapter(thread.meta.harness).supports.steer) {
+      // A different model needs a fresh turn. Let the current turn finish before resuming the conversation.
+      if (!thread.turn.starting && !changesModel(selection, thread.meta) && thread.session && this.adapter(thread.meta.harness).supports.steer) {
         this.append(thread, userMessage(thread.turn.id, input))
-        thread.session?.send(this.withPageStates(thread, input))
+        thread.session.send(this.withPageStates(thread, input))
         return { ok: true }
       }
     }
 
-    const turn = { turnId, input, by }
+    const turn = { turnId, input, by, selection }
     if (thread.turn) thread.queued.push(turn)
     else void this.startTurn(thread, turn)
     return { ok: true }
@@ -332,7 +340,7 @@ export class Threads {
     const thread = this.get(threadId)
     const input: UserInput[] = [{ type: 'text', text }]
     if (answers && thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
-    if (thread.turn && this.adapter(thread.meta.harness).supports.steer && thread.session) {
+    if (thread.turn && !thread.turn.starting && this.adapter(thread.meta.harness).supports.steer && thread.session) {
       this.append(thread, userMessage(thread.turn.id, input))
       thread.session.send(this.withPageStates(thread, input))
       return thread.turn.id
@@ -583,26 +591,28 @@ export class Threads {
     for (const thread of this.threads.values()) this.closeSession(thread)
   }
 
-  private async startTurn(thread: Thread, { turnId, input, by }: Turn): Promise<void> {
+  private async startTurn(thread: Thread, { turnId, input, by, selection }: Turn): Promise<void> {
     if (thread.deleted) return
     // Claim the turn before anything awaits, so a send that arrives meanwhile queues behind it
-    thread.turn = { id: turnId }
+    thread.turn = { id: turnId, starting: true }
+    const switching = changesModel(selection, thread.meta)
+    if (switching) this.append(thread, { type: 'thread.updated', patch: { modelRevision: thread.meta.headSeq + 1, model: selection.model, effort: selection.effort } })
     this.append(thread, { type: 'turn.started', turnId, input, basedOn: thread.meta.headSeq, by })
     this.append(thread, userMessage(turnId, input))
     thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
-    // Deleted meanwhile: no harness for it
-    if (thread.deleted) return
-    // New credentials (a sign-in, say) reach a harness only through a new process; it resumes the conversation.
+    if (thread.deleted || thread.turn?.id !== turnId) return
+    // A model or credential change reaches the harness in a new process that resumes the conversation.
     // What the old one had running in the background stops with it, which the agent should know
-    if (thread.sessionEnv !== this.deps.credentials.env || thread.sessionGeneration !== this.deps.credentials.generation) {
+    if (switching || thread.sessionEnv !== this.deps.credentials.env || thread.sessionGeneration !== this.deps.credentials.generation) {
       const stopped = thread.session ? thread.meta.background?.length ?? 0 : 0
       this.closeSession(thread)
       if (stopped > 0) {
-        const text = `The agent was restarted with new credentials, which stopped ${stopped === 1 ? 'the task' : `the ${stopped} tasks`} it had running in the background.`
+        const text = `The agent was restarted ${switching ? 'to change model settings' : 'with new credentials'}, which stopped ${stopped === 1 ? 'the task' : `the ${stopped} tasks`} it had running in the background.`
         this.append(thread, { type: 'item.completed', turnId, item: { id: crypto.randomUUID(), kind: 'notice', level: 'warn', text, status: 'completed' } })
         input = [...input, { type: 'text', text: `(meshd: ${text})` }]
       }
     }
+    thread.turn.starting = false
     // A running harness takes the prompt straight away; a new one says `requesting` once it's up
     this.live(thread, { type: 'thread.activity', activity: thread.session ? 'requesting' : 'starting' })
     // A restored thread's new session hears the conversation so far first, once
@@ -694,11 +704,11 @@ export class Threads {
   private async pump(thread: Thread, session: HarnessSession): Promise<void> {
     let savedToken = this.deps.log.resumeToken(thread.meta.id)
     for await (const event of session.events) {
+      if (thread.session !== session) continue
       if (session.resumeToken && session.resumeToken !== savedToken) {
         savedToken = session.resumeToken
         this.deps.log.saveResumeToken(thread.meta.id, savedToken)
       }
-      if (thread.session !== session) continue
       // A name can come once the turn is over; it belongs to the thread, not a turn
       if (event.type === 'title') {
         this.retitle(thread, event.title)

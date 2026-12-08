@@ -49,18 +49,22 @@ const props = defineProps<{
   threadId: string
 }>()
 
-const composer = useAppService().composer
+const { composer, threads } = useAppService()
+const enabled = computed(() => {
+  const meta = threads.get(props.threadId)?.meta
+  return (!meta || meta.modelRevision) && levels.value.length > 0
+})
 
 const levels = computed(() => composer.model(props.threadId).reasoning)
 
 const effort = computed<ReasoningEffort>({
-  get: () => composer.for(props.threadId).effort,
+  get: () => composer.options(props.threadId).effort,
   set: (value) => composer.setOption(props.threadId, 'effort', value),
 })
 
 const isOpen = ref(false)
 const open = () => {
-  isOpen.value = true
+  if (enabled.value) isOpen.value = true
 }
 const close = () => {
   isOpen.value = false
@@ -91,7 +95,7 @@ const reset = () => {
 }
 
 const onPointerDown = (event: PointerEvent) => {
-  if (event.pointerType === 'mouse') return
+  if (!enabled.value || event.pointerType === 'mouse') return
   swallowClick = false
   startX = event.clientX
   startY = event.clientY
@@ -115,8 +119,8 @@ const onPointerMove = (event: PointerEvent) => {
   const dx = event.clientX - startX
   if (Math.abs(dx) > SLOP_PX) scrubbed = true
   const level = Math.min(Math.max(startLevel + Math.round(dx / STEP_PX), 0), levels.value.length - 1)
-  const next = levels.value[level]!.id
-  if (next !== effort.value) {
+  const next = levels.value[level]?.id
+  if (next && next !== effort.value) {
     effort.value = next
     vibrate(5)
   }

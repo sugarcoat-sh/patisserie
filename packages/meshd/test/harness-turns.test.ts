@@ -7,7 +7,7 @@ import type { Envelope, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../src/async-queue'
 import type { Credentials } from '../src/credentials'
-import type { HarnessAdapter, HarnessEvent } from '../src/harness/harness'
+import type { HarnessAdapter, HarnessEvent, StartOptions } from '../src/harness/harness'
 import type { Checkpoints } from '../src/threads/checkpoints'
 import { EventLog } from '../src/threads/event-log'
 import { Threads } from '../src/threads/threads'
@@ -21,16 +21,18 @@ import { Threads } from '../src/threads/threads'
 /** A harness that answers each send with "echo: <input>", and that a test can drive between turns */
 function scripted() {
   let events = new AsyncQueue<HarnessEvent>()
+  const starts: StartOptions[] = []
   const harness: HarnessAdapter = {
     id: 'claude',
-    supports: { steer: false, approvals: false, resume: false },
+    supports: { steer: false, approvals: false, resume: true },
     probe: async () => ({ id: 'claude', installed: true, authed: true, models: [], supports: harness.supports }),
-    start: () => {
+    start: (options) => {
+      starts.push(options)
       events = new AsyncQueue<HarnessEvent>()
       const mine = events
       return {
         events: mine,
-        resumeToken: undefined,
+        resumeToken: 'conversation',
         send: (input: UserInput[]) => {
           const text = `echo: ${input.map((part) => (part.type === 'text' ? part.text : '')).join('')}`
           mine.push({ type: 'item.completed', item: { id: crypto.randomUUID(), kind: 'assistant_message', status: 'completed', text } })
@@ -42,12 +44,12 @@ function scripted() {
       }
     },
   }
-  return { harness, emit: (...emitted: HarnessEvent[]) => { for (const event of emitted) events.push(event) }, exit: () => events.end() }
+  return { starts, harness, emit: (...emitted: HarnessEvent[]) => { for (const event of emitted) events.push(event) }, exit: () => events.end() }
 }
 
 async function setUp() {
   const dir = await mkdtemp(join(tmpdir(), 'harness-turns-'))
-  const { harness, emit, exit } = scripted()
+  const { starts, harness, emit, exit } = scripted()
   const ended: string[] = []
   let log: EventLog
   const open = () => Threads.open({
@@ -62,7 +64,7 @@ async function setUp() {
   const threads = open()
   threads.create({ threadId: 't1', cwd: '/work', harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'watch the deploy' }] }, 'phone')
   await vi.waitFor(() => expect(threads.meta('t1')?.lastTurn).toBe('completed'))
-  return { threads, reopen: open, emit, exit, ended, history: () => log.since('t1', 0) as Envelope[] }
+  return { starts, harness, threads, reopen: open, emit, exit, ended, history: () => log.since('t1', 0) as Envelope[] }
 }
 
 const monitor = { id: 'w', kind: 'monitor', description: 'Watch the deploy' }
@@ -131,4 +133,23 @@ test('what runs in the background is recorded as it changes, and cleared when th
   const restarted = reopen()
   expect(restarted.meta('t1')?.background).toEqual([])
   expect(restarted.meta('t1')?.lastTurn).toBe('failed')
+})
+
+test('a model change sent during a turn resumes the conversation after that turn finishes', async () => {
+  const { threads, starts, harness, reopen, emit, ended } = await setUp()
+  harness.supports.steer = true
+  emit({ type: 'turn.began' })
+  await vi.waitFor(() => expect(threads.meta('t1')?.activity).toBe('thinking'))
+  const selection = { model: 'second', effort: 'high' }
+  const send = { threadId: 't1', input: [{ type: 'text' as const, text: 'follow up' }], by: 'phone', selection }
+  expect(threads.send({ ...send, turnId: 'next', basedOn: 0, mode: 'steer' })).toEqual({ ok: true })
+  expect(starts).toHaveLength(1)
+  expect(threads.meta('t1')?.model).toBeUndefined()
+  emit({ type: 'turn.ended', status: 'completed' })
+  await vi.waitFor(() => expect(ended).toHaveLength(3))
+  expect(starts[1]).toMatchObject({ ...selection, resume: 'conversation' })
+  threads.send({ ...send, turnId: 'again', basedOn: threads.meta('t1')!.headSeq, mode: 'queue' })
+  await vi.waitFor(() => expect(ended).toHaveLength(4))
+  expect(starts).toHaveLength(2)
+  expect(reopen().meta('t1')).toMatchObject(selection)
 })

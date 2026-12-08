@@ -103,9 +103,8 @@ export type TurnUsage = {
 const NOT_TOOLS = new Set(['user_message', 'assistant_message', 'reasoning', 'notice'])
 
 /**
- * Every turn `events` shows finishing, and what it used. `thread` names it: the harness and model
- * are the thread's, as it stands. Events from part way through a thread are fine, but a turn whose
- * start isn't among them counts no time
+ * Every finished turn and what it used. For partial histories, the supplied thread provides the
+ * starting model, and a turn whose start is missing counts no time
  */
 export function turnUsage(events: Envelope[], thread: { title: string; harness?: HarnessId; model?: string }): TurnUsage[] {
   const timings = turnTimings(events)
@@ -113,7 +112,10 @@ export function turnUsage(events: Envelope[], thread: { title: string; harness?:
   for (const event of events) {
     if (event.type === 'item.started' && !NOT_TOOLS.has(event.item.kind)) tools.set(event.turnId, (tools.get(event.turnId) ?? 0) + 1)
   }
+  let model = thread.model
   return events.flatMap((event): TurnUsage[] => {
+    if (event.type === 'thread.created') model = event.thread.model
+    if (event.type === 'thread.updated' && 'model' in event.patch) model = event.patch.model
     if (event.type !== 'turn.completed') return []
     const timing = timings.get(event.turnId)
     return [{
@@ -121,7 +123,7 @@ export function turnUsage(events: Envelope[], thread: { title: string; harness?:
       turnId: event.turnId,
       title: thread.title,
       ...(thread.harness ? { harness: thread.harness } : {}),
-      ...(thread.model ? { model: thread.model } : {}),
+      ...(model ? { model } : {}),
       at: event.ts,
       durationMs: timing ? workedMs(timing) : 0,
       status: event.status,

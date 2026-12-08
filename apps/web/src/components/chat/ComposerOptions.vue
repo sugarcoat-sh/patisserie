@@ -29,11 +29,11 @@
             <DropdownMenuRadioGroup :model-value="model.id" @update:model-value="(v) => set('model', String(v))">
               <template v-for="group in modelGroups" :key="group.harness">
                 <DropdownMenuLabel v-if="modelGroups.length > 1" class="text-xs font-normal text-muted-foreground">{{ group.name }}</DropdownMenuLabel>
-                <DropdownMenuRadioItem v-for="option in group.models" :key="option.id" :value="option.id">{{ option.label }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem v-for="option in group.models" :key="option.id" :value="option.id" :disabled="!canSwitch || !option.id">{{ option.label }}</DropdownMenuRadioItem>
               </template>
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem @select="reasoningRequested = true">
+            <DropdownMenuItem :disabled="!canSwitch || !levels.length" @select="reasoningRequested = true">
               <RiBrain2Line size="16" />
               Reasoning effort
               <span class="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -130,10 +130,10 @@
             <DropdownMenuRadioGroup :model-value="model.id" @update:model-value="(v) => set('model', String(v))">
               <template v-for="group in modelGroups" :key="group.harness">
                 <DropdownMenuLabel v-if="modelGroups.length > 1" class="text-xs font-normal text-muted-foreground">{{ group.name }}</DropdownMenuLabel>
-                <DropdownMenuRadioItem v-for="option in group.models" :key="option.id" :value="option.id">{{ option.label }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem v-for="option in group.models" :key="option.id" :value="option.id" :disabled="!canSwitch || !option.id">{{ option.label }}</DropdownMenuRadioItem>
               </template>
             </DropdownMenuRadioGroup>
-            <DropdownMenuItem @select="reasoningRequested = true">
+            <DropdownMenuItem :disabled="!canSwitch || !levels.length" @select="reasoningRequested = true">
               <RiBrain2Line size="16" />
               Reasoning effort
               <span class="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -215,10 +215,11 @@ const props = defineProps<{
 
 const app = useAppService()
 
-const state = computed(() => app.composer.for(props.thread.id))
+const state = computed(() => app.composer.options(props.thread.id))
 const server = computed(() => app.servers.get(props.thread.serverId))
 /** Only a draft can change server: a thread's files and history are where it started */
 const draft = computed(() => isDraft(props.thread))
+const canSwitch = computed(() => draft.value || !!props.thread.meta?.modelRevision)
 const model = computed(() => app.composer.model(props.thread.id))
 const modelGroups = computed(() => {
   const groups = new Map<Model['harness'], Model[]>()

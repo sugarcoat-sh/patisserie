@@ -3,6 +3,7 @@ import { ref } from 'vue'
 
 import { RpcError } from '@patisserie/core'
 
+import { Composer } from '../src/services/composer'
 import { Messages } from '../src/services/messages'
 import type { Thread } from '../src/services/threads'
 import { BaseStorage } from '../src/utils/base-storage'
@@ -28,6 +29,7 @@ function setup(storage = new MemoryStorage(), { inContainer = false } = {}) {
     id: 't1', name: 'Thread', description: '', status: 'idle' as never, serverId: 's1', nodeId: inContainer ? 'c1' : 's1', folder: '/code',
     updatedAt: 0, seenAt: null, archivedAt: null, meta: { headSeq: 0, activity: 'idle' } as never,
   }
+  const requests: unknown[] = []
   const sent: string[] = []
   const server = { up: false, container: true }
   const reached: string[] = []
@@ -39,6 +41,7 @@ function setup(storage = new MemoryStorage(), { inContainer = false } = {}) {
         call: async (_method: string, params: { input: { text: string }[] }) => {
           // The server is up, but the thread's container can't be reached: nothing was sent
           if (!server.container) throw new RpcError(RpcError.UNREACHABLE, 'Couldn’t reach the thread’s container')
+          requests.push(params)
           sent.push(params.input[0]!.text)
           return { ok: true }
         },
@@ -52,7 +55,7 @@ function setup(storage = new MemoryStorage(), { inContainer = false } = {}) {
     route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
   }
   const messages = new Messages({ storage, threads: threads as never, servers: {} as never, connections: connections as never })
-  return { messages, sent, server, storage, reached, threads }
+  return { thread, requests, messages, sent, server, storage, reached, threads }
 }
 
 describe('the outbox', () => {
@@ -121,6 +124,28 @@ describe('the outbox', () => {
     server.container = true
     await vi.advanceTimersByTimeAsync(5_000)
     expect(sent).toEqual(['later'])
+  })
+
+  it('delivers the model chosen while offline only to an owner that supports switching', async () => {
+    const { messages, thread, threads, requests, server, storage } = setup()
+    Object.assign(thread.meta!, { modelRevision: 1, harness: 'codex', model: 'original', effort: 'low' })
+    const models = ['original', 'second'].map((id) => ({ id, label: id, efforts: [{ id: 'high' }], defaultEffort: 'high' }))
+    const servers = { get: () => ({ info: { harnesses: ['claude', 'codex'].map((id) => ({ id, installed: true, authed: true, models })) } }) }
+    const composer = new Composer({ threads: threads as never, servers: servers as never, storage })
+    expect(composer.options('t1')).toMatchObject({ model: 'original', effort: 'low' })
+    expect(composer.models('t1').map((model) => model.harness)).toEqual(['codex', 'codex'])
+    await messages.start()
+    const selection = { model: 'second', effort: 'high' }
+    composer.setOption('t1', 'model', 'second')
+    const chosen = composer.options('t1')
+    await messages.send('t1', text('later'), chosen)
+    server.up = true
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(requests[0]).toMatchObject({ selection, mode: 'queue' })
+    delete thread.meta!.modelRevision
+    await messages.send('t1', text('older owner'), chosen)
+    expect(requests[1]).toBeDefined()
+    expect(requests[1]).not.toHaveProperty('selection')
   })
 
   it('drops a thread’s waiting messages and cached history when it’s deleted', async () => {

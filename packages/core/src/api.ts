@@ -130,6 +130,9 @@ export type NewThread = {
   parent?: ThreadParent
 }
 
+/** The model and reasoning effort chosen for a follow-up turn within its thread’s harness */
+export type TurnModel = { model: string; effort: string }
+
 /**
  * A thread taken up again in a new container, its old one lost: its history as its server kept it,
  * and the message that found it gone, to start the first turn there with. The child it lands on keeps
@@ -273,7 +276,7 @@ export type Api = {
    */
   'thread.boot': (params: Record<string, never>) => BootThread
 
-  'turn.send': (params: { threadId: string; turnId: string; input: UserInput[]; basedOn: number; mode: 'steer' | 'queue' }) => SendResult
+  'turn.send': (params: { threadId: string; turnId: string; input: UserInput[]; basedOn: number; mode: 'steer' | 'queue'; selection?: TurnModel }) => SendResult
   'turn.interrupt': (params: { threadId: string }) => void
   'approval.respond': (params: { threadId: string; approvalId: string; decision: Decision }) => void
 

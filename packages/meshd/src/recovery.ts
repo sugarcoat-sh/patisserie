@@ -1,4 +1,4 @@
-import { RpcError, type Pubkey, type SendResult, type UserInput } from '@patisserie/core'
+import { RpcError, type Pubkey, type SendResult, type Api } from '@patisserie/core'
 
 import type { Spawner } from './spawn'
 import type { ChildThreads } from './threads/children'
@@ -10,7 +10,7 @@ export type RecoveryDeps = {
   connected: (node: Pubkey) => boolean
 }
 
-type Send = { threadId: string; turnId: string; input: UserInput[]; basedOn: number; mode: 'steer' | 'queue' }
+type Send = Parameters<Api['turn.send']>[0]
 
 /**
  * Threads whose containers are gone for good (removed by hand, a prune, another server sweeping a
@@ -48,7 +48,7 @@ export class Recovery {
     return rebuilding
   }
 
-  private async start(node: Pubkey, { threadId, turnId, input, basedOn }: Send, by: Pubkey): Promise<SendResult> {
+  private async start(node: Pubkey, { threadId, turnId, input, basedOn, selection }: Send, by: Pubkey): Promise<SendResult> {
     const { spawner, children } = this.deps
     const meta = children.meta(threadId)
     if (!meta) throw RpcError.notFound(`No thread ${threadId} here`)
@@ -66,7 +66,7 @@ export class Recovery {
     try {
       // A steer has no turn to join: it's the new container's first turn either way
       await spawner.spawnThread(
-        { threadId, cwd: folder ?? '', ...(meta.scratch ? { scratch: true } : {}), harness: meta.harness, model: meta.model, effort: meta.effort, approval: meta.approval, input, ...(meta.parent ? { parent: meta.parent } : {}) },
+        { threadId, cwd: folder ?? '', ...(meta.scratch ? { scratch: true } : {}), harness: meta.harness, model: selection?.model ?? meta.model, effort: selection?.effort ?? meta.effort, approval: meta.approval, input, ...(meta.parent ? { parent: meta.parent } : {}) },
         {
           restore: { events: history, turnId, by, ...(meta.scratch ? { scratch: true } : {}) },
           // Before the container starts: what it sends up as it comes up belongs to this thread
