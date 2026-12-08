@@ -16,6 +16,12 @@ describe('estimateRefreshInterval', () => {
     expect(estimateRefreshInterval(intervals)).toBeCloseTo(at120)
   })
 
+  it('finds the display\'s rate when many frames came late', () => {
+    // A stuttering motion at 120Hz: under half the frames on time
+    const intervals = [...Array.from({ length: 14 }, () => at120), ...Array.from({ length: 16 }, () => at120 * 2)]
+    expect(estimateRefreshInterval(intervals)).toBeCloseTo(at120)
+  })
+
   it('needs enough frames, and ignores a hidden tab\'s gaps', () => {
     expect(estimateRefreshInterval([at60, at60, at60])).toBeNull()
     expect(estimateRefreshInterval(Array.from({ length: 20 }, () => 1000))).toBeNull()

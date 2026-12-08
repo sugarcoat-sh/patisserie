@@ -66,14 +66,29 @@ const MAX_MOTION_MS = 10_000;
  * visibilitychange; a freeze of a second or two is just what the HUD is for, so it's counted
  */
 const MAX_INTERVAL_MS = 5_000;
+/**
+ * After something that may start a motion (a touch, a key, a scroll, a transition), frames are
+ * watched at least this long before the HUD stops asking for them
+ */
+const WAKE_MS = 500;
+/** When switched on, frames are watched this long to measure the display's rate */
+const FIRST_SAMPLE_MS = 1_000;
+/** Frame intervals gathered before the display's rate is (re)estimated from them */
+const REFRESH_SAMPLES = 60;
 
 /**
- * Developer mode's performance HUD: how smoothly the app draws. While on it watches every frame
- * (requestAnimationFrame) and, whenever something moves (a scene transition like the mobile
- * drawer, a CSS transition like the desktop sidebar's width, a drag, a scroll), records that
- * motion's frames from start to settle: frame rate, frames dropped against the display's refresh
- * rate, the worst frames, and (in Chromium) what the long ones spent their time on. Each motion is
- * also marked in the browser's Performance panel (`performance.measure`) to dig into further.
+ * Developer mode's performance HUD: how smoothly the app draws. Whenever something moves (a scene
+ * transition like the mobile drawer, a CSS transition like the desktop sidebar's width, a drag, a
+ * scroll), it watches every frame (requestAnimationFrame) and records that motion from start to
+ * settle: frame rate, frames dropped against the display's refresh rate, the worst frames, and (in
+ * Chromium) what the long ones spent their time on. Each motion is also marked in the browser's
+ * Performance panel (`performance.measure`) to dig into further.
+ *
+ * It only asks for frames while something moves, or might be about to (just after a touch or a
+ * key, whose handler may be the hitch), and stops once things settle: a page asking for a frame
+ * every frame keeps a variable-rate display (ProMotion) at its top rate, so watching all the time
+ * would hide the idle drop it should show. A motion's first frame is timed from the touch or key
+ * that woke it, so work done before anything moves still counts.
  *
  * Nothing runs while it's off. Live numbers update a few times a second, and the list only when a
  * motion ends, so the HUD itself doesn't re-render mid-animation.
@@ -84,8 +99,10 @@ export class Perf {
 
   /** On only in developer mode, with the HUD switched on in Settings → Developer */
   public readonly enabled: ComputedRef<boolean>;
-  /** Frames per second over the last half second */
+  /** Frames per second over the last quarter second, while awake */
   public readonly fps: Ref<number> = ref(0);
+  /** Nothing moving, so no frames asked for (and the display free to slow down) */
+  public readonly idle: Ref<boolean> = ref(true);
   /** The display's frame interval, once measured */
   public readonly refreshMs: Ref<number | null> = ref(null);
   /** Recorded motions, newest first */
@@ -100,10 +117,19 @@ export class Perf {
   private historyHead = 0;
 
   private frame = 0;
+  /** Asking for frames */
+  private awake = false;
+  /** Frames are asked for at least until then */
+  private awakeUntil = 0;
+  /** The last frame; just woken, when it woke; asleep, nothing */
   private lastFrameAt: number | null = null;
+  /** The next frame is the first since waking: its interval runs from the wake, not a frame */
+  private firstFrame = false;
   private fpsWindow: number[] = [];
   private fpsWindowStart = 0;
-  private idleIntervals: number[] = [];
+  private refreshSamples: number[] = [];
+  /** Called each frame while awake (the live graph) */
+  private readonly frameListeners = new Set<() => void>();
 
   /** Running CSS transitions and finite animations, per element: what keeps a motion going */
   private readonly running = new Map<Element, Set<string>>();
@@ -138,6 +164,12 @@ export class Perf {
     return out;
   }
 
+  /** Calls `listener` after each frame watched; returns how to stop */
+  public onFrame(listener: () => void): () => void {
+    this.frameListeners.add(listener);
+    return () => this.frameListeners.delete(listener);
+  }
+
   public clear(): void {
     this.motions.value = [];
   }
@@ -156,9 +188,6 @@ export class Perf {
   }
 
   private start(): void {
-    this.lastFrameAt = null;
-    this.frame = requestAnimationFrame(this.tick);
-
     const options = { capture: true, passive: true } as const;
     document.addEventListener('transitionrun', this.onAnimationStart, options);
     document.addEventListener('animationstart', this.onAnimationStart, options);
@@ -168,6 +197,7 @@ export class Perf {
     document.addEventListener('pointerup', this.onPointerUp, options);
     document.addEventListener('pointercancel', this.onPointerUp, options);
     document.addEventListener('scroll', this.onScroll, options);
+    document.addEventListener('keydown', this.onKeyDown, options);
     document.addEventListener('visibilitychange', this.onVisibility);
 
     this.stopWatchingScene = watch(
@@ -176,6 +206,7 @@ export class Perf {
       (operations) => {
         this.sceneOperations = operations;
         for (const name of operations) this.sceneSources.add(name);
+        if (operations.length > 0) this.wake();
       },
     );
 
@@ -188,10 +219,13 @@ export class Perf {
       });
       this.observer.observe({ type: 'long-animation-frame', buffered: false });
     }
+
+    // A first look, for the display's rate
+    this.wake(FIRST_SAMPLE_MS);
   }
 
   private stop(): void {
-    cancelAnimationFrame(this.frame);
+    this.sleep();
     document.removeEventListener('transitionrun', this.onAnimationStart, true);
     document.removeEventListener('animationstart', this.onAnimationStart, true);
     for (const type of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) document.removeEventListener(type, this.onAnimationEnd, true);
@@ -200,6 +234,7 @@ export class Perf {
     document.removeEventListener('pointerup', this.onPointerUp, true);
     document.removeEventListener('pointercancel', this.onPointerUp, true);
     document.removeEventListener('scroll', this.onScroll, true);
+    document.removeEventListener('keydown', this.onKeyDown, true);
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.stopWatchingScene?.();
     this.observer?.disconnect();
@@ -210,31 +245,66 @@ export class Perf {
     this.sceneSources.clear();
     this.pointer = null;
     this.historyCount = 0;
+    this.refreshSamples = [];
+  }
+
+  /** Watches frames from now for at least `holdMs` (longer if something moves meanwhile) */
+  private wake(holdMs = WAKE_MS): void {
+    const now = performance.now();
+    this.awakeUntil = Math.max(this.awakeUntil, now + holdMs);
+    if (this.awake) return;
+    this.awake = true;
+    this.idle.value = false;
+    // The first frame is timed from here: a tap's handler, or a mount, before it is the hitch to see
+    this.lastFrameAt = now;
+    this.firstFrame = true;
+    this.frame = requestAnimationFrame(this.tick);
+  }
+
+  /** Stops asking for frames, so the display can slow down */
+  private sleep(): void {
+    cancelAnimationFrame(this.frame);
+    this.awake = false;
+    this.idle.value = true;
+    this.lastFrameAt = null;
     this.fpsWindow = [];
-    this.idleIntervals = [];
+    this.current = null;
+    this.sources.clear();
+    this.sceneSources.clear();
+    if (this.refreshSamples.length >= REFRESH_SAMPLES / 3) this.estimateRefresh();
+  }
+
+  private estimateRefresh(): void {
+    this.refreshMs.value = estimateRefreshInterval(this.refreshSamples) ?? this.refreshMs.value;
+    this.refreshSamples = [];
   }
 
   private readonly tick = (now: number): void => {
-    this.frame = requestAnimationFrame(this.tick);
-    const last = this.lastFrameAt;
+    const last = this.lastFrameAt ?? now;
+    const first = this.firstFrame;
     this.lastFrameAt = now;
-    if (last === null) return;
+    this.firstFrame = false;
     const interval = now - last;
     if (interval > MAX_INTERVAL_MS) {
-      this.current = null;
+      this.sleep();
       return;
     }
 
-    this.history[this.historyHead] = interval;
-    this.historyHead = (this.historyHead + 1) % HISTORY;
-    this.historyCount = Math.min(this.historyCount + 1, HISTORY);
+    // Only whole frames (not the wait since waking) go in the graph, the rate and the display's rate
+    if (!first) {
+      this.history[this.historyHead] = interval;
+      this.historyHead = (this.historyHead + 1) % HISTORY;
+      this.historyCount = Math.min(this.historyCount + 1, HISTORY);
 
-    // Live frame rate, twice a second
-    if (this.fpsWindow.length === 0) this.fpsWindowStart = last;
-    this.fpsWindow.push(interval);
-    if (now - this.fpsWindowStart >= 500) {
-      this.fps.value = Math.round((this.fpsWindow.length * 1000) / (now - this.fpsWindowStart));
-      this.fpsWindow = [];
+      if (this.fpsWindow.length === 0) this.fpsWindowStart = last;
+      this.fpsWindow.push(interval);
+      if (now - this.fpsWindowStart >= 250) {
+        this.fps.value = Math.round((this.fpsWindow.length * 1000) / (now - this.fpsWindowStart));
+        this.fpsWindow = [];
+      }
+
+      this.refreshSamples.push(interval);
+      if (this.refreshSamples.length >= REFRESH_SAMPLES) this.estimateRefresh();
     }
 
     // A transition whose element left the page never ends: stop waiting for it
@@ -243,24 +313,25 @@ export class Perf {
     const active = this.isActive(now);
     if (active) this.noteSources();
 
-    if (!this.current) {
-      if (!active) {
-        // Still frames tell the display's rate
-        this.idleIntervals.push(interval);
-        if (this.idleIntervals.length >= 60) {
-          this.refreshMs.value = estimateRefreshInterval(this.idleIntervals) ?? this.refreshMs.value;
-          this.idleIntervals = [];
-        }
-        return;
+    // The first frame since waking is timed from the wake (a tap, say), so it includes whatever the
+    // tap set off (its handler, a mount): kept when that took longer than a frame, as the hitch it
+    // is; otherwise it's no frame at all (a scroll wakes the HUD just before the frame it's in)
+    const counted = !first || interval > (this.refreshMs.value ?? 1000 / 60);
+    if (!this.current && active) this.current = { startMs: counted ? last : now, intervals: [], lastActiveAt: now, frameTimes: [] };
+    if (this.current) {
+      if (counted) {
+        this.current.intervals.push(interval);
+        this.current.frameTimes.push(now);
       }
-      // This frame's interval includes whatever started the motion (the click's handler, the re-render)
-      this.current = { startMs: last, intervals: [], lastActiveAt: now, frameTimes: [] };
+      if (active) this.current.lastActiveAt = now;
+      if ((!active && now - this.current.lastActiveAt >= SETTLE_MS) || now - this.current.startMs > MAX_MOTION_MS) this.finish();
     }
 
-    this.current.intervals.push(interval);
-    this.current.frameTimes.push(now);
-    if (active) this.current.lastActiveAt = now;
-    if ((!active && now - this.current.lastActiveAt >= SETTLE_MS) || now - this.current.startMs > MAX_MOTION_MS) this.finish();
+    for (const listener of this.frameListeners) listener();
+
+    // Keep watching while something moves or a motion is being recorded; otherwise let the display rest
+    if (active || this.current || now < this.awakeUntil) this.frame = requestAnimationFrame(this.tick);
+    else this.sleep();
   };
 
   private isActive(now: number): boolean {
@@ -327,6 +398,7 @@ export class Perf {
     const keys = this.running.get(target) ?? new Set();
     keys.add(key);
     this.running.set(target, keys);
+    this.wake();
   };
 
   private readonly onAnimationEnd = (event: Event): void => {
@@ -341,12 +413,17 @@ export class Perf {
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (!event.isPrimary || (event.target instanceof Element && event.target.closest(HUD))) return;
     this.pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false, target: event.target instanceof Element ? describe(event.target) : 'page' };
+    // What the touch sets off (a drawer mounting, say) may be the motion's first, slowest frame
+    this.wake();
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
     const pointer = this.pointer;
     if (!pointer || pointer.dragging || event.pointerId !== pointer.id) return;
-    if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) >= DRAG_PX) pointer.dragging = true;
+    if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) >= DRAG_PX) {
+      pointer.dragging = true;
+      this.wake();
+    }
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
@@ -356,15 +433,17 @@ export class Perf {
   private readonly onScroll = (event: Event): void => {
     this.scrollUntil = performance.now() + SCROLL_HOLD_MS;
     this.scrollTarget = event.target instanceof Element ? describe(event.target) : 'page';
+    this.wake();
+  };
+
+  /** A shortcut (Ctrl+B for the sidebar) may start a motion */
+  private readonly onKeyDown = (): void => {
+    this.wake();
   };
 
   private readonly onVisibility = (): void => {
-    // Coming back, the gap since the last frame isn't a dropped frame
-    this.lastFrameAt = null;
-    this.fpsWindow = [];
-    this.current = null;
-    this.sources.clear();
-    this.sceneSources.clear();
+    // Hidden, no frames come; coming back, the gap isn't a dropped frame. Either way, start afresh
+    this.sleep();
   };
 }
 

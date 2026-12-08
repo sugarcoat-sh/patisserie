@@ -8,14 +8,15 @@
 const REFRESH_RATES = [30, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240];
 
 /**
- * The display's frame interval, from frames measured while nothing much was happening: their
- * median (dropped frames are the outliers above it), snapped to a common refresh rate so the
+ * The display's frame interval, from frames measured: a low percentile of them (frames can come
+ * late, dropping some, but never sooner than the display refreshes, so the quick end is the
+ * display's rate even with some motion stuttering), snapped to a common refresh rate so the
  * jitter of rAF timestamps doesn't count as a drop. Null with too few frames to tell.
  */
 export function estimateRefreshInterval(intervals: readonly number[]): number | null {
   const usable = intervals.filter((interval) => interval > 2 && interval < 100);
   if (usable.length < 10) return null;
-  const rate = 1000 / median(usable);
+  const rate = 1000 / percentile([...usable].sort((a, b) => a - b), 0.25);
   const nearest = REFRESH_RATES.reduce((best, candidate) => (Math.abs(candidate - rate) < Math.abs(best - rate) ? candidate : best));
   return 1000 / nearest;
 }

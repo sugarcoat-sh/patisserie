@@ -2,7 +2,8 @@
  Frame times as bars, one per frame, for the performance HUD. A bar's height is how long its frame
  took; the guides mark one and two refreshes of the display. Bars are coloured by the frames they
  cost: on time, one dropped, or more.
- Live (`source` given), it redraws every frame from the source; otherwise it draws `intervals` once.
+ Live (`source` and `subscribe` given), it redraws from the source on each frame the HUD watches,
+ and so not at all while nothing moves; otherwise it draws `intervals` once.
  Drawing reads nothing of the page's layout or styles (its size and colours are cached as they
  change): a read would force the frame's pending layout to run inside the HUD's callback, which
  both adds work and makes the layout look like the HUD's script.
@@ -19,14 +20,16 @@ const props = defineProps<{
   refreshMs: number
   /** A finished stretch of frames */
   intervals?: number[]
-  /** Live frames, read every frame */
+  /** Live frames, read on each tick */
   source?: () => number[]
+  /** Calls back on each frame watched (`Perf.onFrame`); returns how to stop */
+  subscribe?: (listener: () => void) => () => void
   /** Bars across the width (default: the frames given) */
   slots?: number
 }>()
 
 const canvas = useTemplateRef<HTMLCanvasElement>('canvas')
-let frame = 0
+let unsubscribe: (() => void) | undefined
 let width = 0
 let height = 0
 /** The app's colours, so it reads in light and dark: guides, then on time, one dropped, more */
@@ -43,13 +46,18 @@ const resized = new ResizeObserver(([entry]) => {
   if (!entry) return
   width = entry.contentRect.width
   height = entry.contentRect.height
-  if (!props.source) draw(props.intervals ?? [])
+  redraw()
 })
 // The theme is a class on <html>
 const themed = new MutationObserver(() => {
   readColors()
-  if (!props.source) draw(props.intervals ?? [])
+  redraw()
 })
+
+/** What there is to show now: live frames, or the stretch given */
+function redraw() {
+  draw(props.source ? props.source() : props.intervals ?? [])
+}
 
 function draw(intervals: number[]) {
   const element = canvas.value
@@ -88,22 +96,15 @@ function draw(intervals: number[]) {
   })
 }
 
-function loop() {
-  frame = requestAnimationFrame(loop)
-  if (props.source) draw(props.source())
-}
-
 onMounted(() => {
   readColors()
   resized.observe(canvas.value!)
   themed.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-  if (props.source) loop()
+  unsubscribe = props.subscribe?.(redraw)
 })
-watch(() => [props.intervals, props.refreshMs], () => {
-  if (!props.source) draw(props.intervals ?? [])
-})
+watch(() => [props.intervals, props.refreshMs], redraw)
 onBeforeUnmount(() => {
-  cancelAnimationFrame(frame)
+  unsubscribe?.()
   resized.disconnect()
   themed.disconnect()
 })

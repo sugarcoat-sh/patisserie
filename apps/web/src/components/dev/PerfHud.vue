@@ -1,6 +1,7 @@
 <!--
  Developer mode's performance HUD (Settings → Developer → Performance HUD), floating over the app.
- Folded, it's the live frame rate. Open, it graphs the last frames and lists each motion recorded
+ Folded, it's the live frame rate, or "idle" while nothing moves (it then asks for no frames, so a
+ variable-rate display can slow down). Open, it graphs the last frames and lists each motion recorded
  (the drawer opening, the sidebar collapsing, a drag, a scroll) with how smoothly it ran: frame
  rate, frames dropped, the worst frame, and the long frames' causes where the browser reports them.
  Drag it by its header out of the way of what you're measuring; Copy hands the lot over as JSON.
@@ -24,8 +25,9 @@
       @pointerup="endDrag"
       @pointercancel="endDrag"
     >
-      <span :class="cn('size-2 shrink-0 rounded-full', tone(liveSmoothness))" />
-      <span class="tabular-nums">{{ perf.fps.value }} fps</span>
+      <span :class="cn('size-2 shrink-0 rounded-full', perf.idle.value ? 'bg-muted-foreground/40' : tone(liveSmoothness))" />
+      <span v-if="perf.idle.value" class="text-muted-foreground">idle</span>
+      <span v-else class="tabular-nums">{{ perf.fps.value }} fps</span>
       <span v-if="hz" class="text-muted-foreground">{{ hz }} Hz</span>
       <span class="ml-auto flex items-center">
         <template v-if="open">
@@ -43,7 +45,7 @@
     </div>
 
     <div v-if="open" class="flex flex-col gap-2 border-t px-3 pt-2 pb-3">
-      <FrameGraph :refresh-ms="refreshMs" :source="() => perf.recentIntervals(LIVE_FRAMES)" :slots="LIVE_FRAMES" />
+      <FrameGraph :refresh-ms="refreshMs" :source="() => perf.recentIntervals(LIVE_FRAMES)" :subscribe="(listener) => perf.onFrame(listener)" :slots="LIVE_FRAMES" />
 
       <p v-if="perf.motions.value.length === 0" class="py-2 text-center text-muted-foreground">
         Animate something (open the sidebar, drag the drawer, scroll) and it's measured here.
@@ -87,7 +89,7 @@ import { useAppService } from '@/services/app'
 
 import FrameGraph from '@/components/dev/FrameGraph.vue'
 
-/** Frames in the live graph: two seconds at 60Hz */
+/** Frames in the live graph: the last ones watched, two seconds' worth at 60Hz */
 const LIVE_FRAMES = 120
 
 const app = useAppService()
