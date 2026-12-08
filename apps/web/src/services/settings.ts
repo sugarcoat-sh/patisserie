@@ -41,8 +41,10 @@ export class Settings {
   public archiveHeightMode: Ref<'auto' | 'custom'> = ref('auto');
   /** Custom archive height as a fraction of the thread list (0-0.5), so it adapts to window size */
   public archiveHeight: Ref<number> = ref(0.35);
-  /** Developer mode: transcripts to copy or download. Turned on by tapping the logo 7 times */
+  /** Developer mode: transcripts to copy or download, the performance HUD. Turned on by tapping the logo 7 times */
   public devMode: Ref<boolean> = ref(false);
+  /** Developer mode: the performance HUD (frame rate, and how smoothly each animation ran) */
+  public perfHud: Ref<boolean> = ref(false);
   /** Under a finished turn: the files it changed, with lines added and removed */
   public showTurnChanges: Ref<boolean> = ref(true);
   /** Fold a finished turn's steps (thinking, tools) away behind one line, leaving its reply */
@@ -95,6 +97,7 @@ export class Settings {
       await this.storage.set('devMode', value);
     });
 
+    watch(this.perfHud, (value) => void this.storage.set('perfHud', value));
     watch(this.showTurnChanges, (value) => void this.storage.set('showTurnChanges', value));
     watch(this.collapseFinishedWork, (value) => void this.storage.set('collapseFinishedWork', value));
     watch(this.settingsTab, (value) => void this.storage.set('settingsTab', value));
@@ -121,6 +124,7 @@ export class Settings {
     const archiveHeightMode = await this.storage.get('archiveHeightMode');
     const archiveHeight = await this.storage.get('archiveHeight');
     const devMode = await this.storage.get('devMode');
+    const perfHud = await this.storage.get('perfHud');
     const showTurnChanges = await this.storage.get('showTurnChanges');
     const collapseFinishedWork = await this.storage.get('collapseFinishedWork');
     const settingsTab = await this.storage.get('settingsTab');
@@ -136,6 +140,7 @@ export class Settings {
     this.threadsArchiveOpen.value = threadsArchiveOpen ?? false;
     this.archiveHeightMode.value = archiveHeightMode === 'custom' ? 'custom' : 'auto';
     this.devMode.value = devMode === true;
+    this.perfHud.value = perfHud === true;
     this.showTurnChanges.value = showTurnChanges !== false;
     this.collapseFinishedWork.value = collapseFinishedWork !== false;
     this.settingsTab.value = typeof settingsTab === 'string' ? settingsTab : 'general';

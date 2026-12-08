@@ -10,6 +10,7 @@ import { scene } from '@/scene'
 import WelcomePage from '@/pages/onboarding/WelcomePage.vue'
 import { Button } from '@/components/ui/button'
 import { updateReady } from '@/lib/app-update'
+import PerfHud from '@/components/dev/PerfHud.vue'
 
 const identity = useAppService().identity
 
@@ -65,6 +66,9 @@ const reload = () => window.location.reload()
         </div>
       </div>
     </Transition>
+
+    <!-- Developer mode: frame rate and how smoothly each animation ran -->
+    <PerfHud />
   </TooltipProvider>
 </template>
 

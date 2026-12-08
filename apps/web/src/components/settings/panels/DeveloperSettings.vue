@@ -12,6 +12,13 @@
         </div>
         <Button variant="outline" size="sm" @click="settings.devMode.value = false">Turn off</Button>
       </div>
+      <label class="flex items-center gap-3 px-4 py-3">
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-medium">Performance HUD</span>
+          <span class="block text-sm text-muted-foreground">Frame rate, and how smoothly each animation, drag and scroll ran: frames dropped, the worst ones, and (in Chromium) what held them up.</span>
+        </span>
+        <input v-model="settings.perfHud.value" type="checkbox" class="size-4 shrink-0 accent-brand">
+      </label>
     </SettingsSection>
 
     <NostrSection v-if="settings.devMode.value" />

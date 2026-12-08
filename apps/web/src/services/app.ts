@@ -19,6 +19,7 @@ import { UsageStats } from "./usage";
 import { Files } from "./files";
 import { Desktop } from "./desktop";
 import { Dev } from "./dev";
+import { Perf } from "./perf";
 import { Nostr } from "./nostr";
 import type { PageName } from "@/scene";
 import { inject, watch } from "vue";
@@ -41,6 +42,7 @@ export type AppDeps = {
   dictation: Dictation;
   navigation: Navigation<PageName>;
   dev: Dev;
+  perf: Perf;
   desktop: Desktop;
   nostr: Nostr;
 }
@@ -66,6 +68,8 @@ export class App {
   public dictation: Dictation;
   public navigation: Navigation<PageName>;
   public dev: Dev;
+  /** Developer mode's performance HUD: frame rate and how smoothly each animation ran */
+  public perf: Perf;
   /** The desktop app's servers on this computer (`available` is false in a browser) */
   public desktop: Desktop;
   /** How the relays are treating this device, and what went to and from them */
@@ -89,6 +93,7 @@ export class App {
     this.dictation = deps.dictation;
     this.navigation = deps.navigation;
     this.dev = deps.dev;
+    this.perf = deps.perf;
     this.desktop = deps.desktop;
     this.nostr = deps.nostr;
   }
@@ -129,13 +134,14 @@ export class App {
     const navigation = await Navigation.from({ ...scene, isDesktop: settings.isDesktop });
 
     const dev = new Dev({ settings, threads, servers, messages });
+    const perf = new Perf({ settings, scene: scene.scene });
 
     const desktop = new Desktop({ identity, mesh, settings });
     const files = new Files({ storage: new StorageIndexedDB('changes'), threads, servers, connections, desktop });
 
     const nostr = new Nostr({ relays, identity, mesh });
 
-    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, dictation, navigation, dev, desktop, nostr });
+    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, dictation, navigation, dev, perf, desktop, nostr });
   }
 }
 
