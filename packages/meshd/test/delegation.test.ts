@@ -3,6 +3,7 @@ import { addUsage, summarize, type Envelope, type ThreadMeta } from '@patisserie
 
 import { fromParent, parseSendArgs, parseSpawnArgs, report } from '../src/delegation'
 import { turnUsage } from '../src/harness/codex/codex'
+import { costOf, priceOf } from '../src/harness/codex/pricing'
 
 describe('spawn-thread arguments', () => {
   it('takes options anywhere, and the rest as the prompt', () => {
@@ -58,6 +59,18 @@ describe('usage', () => {
     const at = (input: number, cached: number, output: number) => ({ totalTokens: 0, inputTokens: input, cachedInputTokens: cached, cacheWriteInputTokens: 0, outputTokens: output, reasoningOutputTokens: 0 })
     expect(turnUsage(at(1_500, 800, 90), at(1_000, 600, 40))).toEqual({ inputTokens: 500, outputTokens: 50, cacheReadTokens: 200, cacheWriteTokens: 0 })
     expect(turnUsage(at(10, 0, 1), null)).toMatchObject({ inputTokens: 10, outputTokens: 1 })
+  })
+
+  it("prices a Codex turn from OpenAI's list price, cache reads and writes netted out of input", () => {
+    const at = { totalTokens: 0, inputTokens: 1_000_000, cachedInputTokens: 600_000, cacheWriteInputTokens: 100_000, outputTokens: 10_000, reasoningOutputTokens: 4_000 }
+    const price = priceOf('gpt-6.2-sol')!
+    // 300k fresh at $2, 600k read at $0.10, 100k written at $2.50, 10k out at $10
+    expect(turnUsage(at, null, price).costUsd).toBeCloseTo(0.6 + 0.06 + 0.25 + 0.1)
+    // Writes cost the same as input where there's no separate price for them
+    expect(costOf({ inputTokens: 100, outputTokens: 0, cacheWriteTokens: 100 }, priceOf('gpt-5.4')!)).toBeCloseTo(100 * 2.5 / 1_000_000)
+    expect(priceOf('gpt-5-2025-08-07')).toEqual(priceOf('gpt-5'))
+    expect(priceOf('some-local-model')).toBeUndefined()
+    expect(turnUsage(at, null).costUsd).toBeUndefined()
   })
 
   it('adds up across turns in the thread summary, cost only when priced', () => {

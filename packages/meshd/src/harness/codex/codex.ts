@@ -11,6 +11,7 @@ import { JsonlProcess } from '../jsonl-process'
 import { imagesIn, withoutImageData } from '../images'
 import { describeAnswers } from '../../threads/questions'
 import { startCodexLogin } from './codex-login'
+import { costOf, priceOf, type Price } from './pricing'
 import type { InitializeParams } from './protocol/InitializeParams'
 import type { InitializeResponse } from './protocol/InitializeResponse'
 import type { AgentMessageDeltaNotification } from './protocol/v2/AgentMessageDeltaNotification'
@@ -278,6 +279,8 @@ class CodexSession implements HarnessSession {
   /** The thread's running totals: as they stood when the turn began, and now. A turn's usage is the difference */
   private totalAtTurnStart: TokenUsageBreakdown | null = null
   private total: TokenUsageBreakdown | null = null
+  /** What the thread's model costs on OpenAI's API, to price its turns; undefined for another provider's model, or one we don't know */
+  private price: Price | undefined
   private plan: Item | null = null
   private readonly approvals = new Map<string, (decision: Decision) => void>()
   /** request_user_input calls waiting on the user, by request id */
@@ -333,10 +336,13 @@ class CodexSession implements HarnessSession {
     void server.exited.then(() => this.events.end())
 
     const settings = { cwd, model, ...POLICIES[approval], developerInstructions: context || null, config: CONFIG }
-    const { thread } = resume
+    const { thread, model: running, modelProvider } = resume
       ? await server.request('thread/resume', { threadId: resume, ...settings, excludeTurns: true })
       : await server.request('thread/start', settings)
     this.resumeToken = thread.id
+    // Priced by the model it actually runs (Codex's default when none was chosen), and only when it's
+    // OpenAI's: another provider's model of the same name may cost something else. Older Codex may not say
+    if (!modelProvider || modelProvider === 'openai') this.price = priceOf(running || model)
     return { server, threadId: thread.id }
   }
 
@@ -386,7 +392,7 @@ class CodexSession implements HarnessSession {
       case 'thread/tokenUsage/updated': {
         const { total } = notification.params.tokenUsage
         this.total = total
-        this.usage = turnUsage(total, this.totalAtTurnStart)
+        this.usage = turnUsage(total, this.totalAtTurnStart, this.price)
       }
     }
   }
@@ -517,13 +523,18 @@ function toCodexInput(input: UserInput): CodexInput {
     : { type: 'image', url: `data:${input.mimeType};base64,${input.data}` }
 }
 
-/** What a turn used: the thread's totals now, less what they were when it began. Codex counts cached input within input */
-export function turnUsage(total: TokenUsageBreakdown, before: TokenUsageBreakdown | null): Usage {
-  const less = (key: keyof TokenUsageBreakdown) => Math.max(0, total[key] - (before?.[key] ?? 0))
-  return {
+/**
+ * What a turn used: the thread's totals now, less what they were when it began. Codex counts cached
+ * input within input. Codex doesn't say what it cost, so it's priced from `price` when there is one
+ */
+export function turnUsage(total: TokenUsageBreakdown, before: TokenUsageBreakdown | null, price?: Price): Usage {
+  const less = (key: keyof TokenUsageBreakdown) => Math.max(0, (total[key] ?? 0) - (before?.[key] ?? 0))
+  const usage: Usage = {
     inputTokens: less('inputTokens'),
     outputTokens: less('outputTokens'),
     cacheReadTokens: less('cachedInputTokens'),
     cacheWriteTokens: less('cacheWriteInputTokens'),
   }
+  if (price) usage.costUsd = costOf(usage, price)
+  return usage
 }

@@ -8,7 +8,8 @@
  Each server keeps what the turns of its threads used, deleted threads' too, so every device shows
  the same (see UsageStats); one from before that, or that hasn't answered yet, counts what this device
  has seen of its threads. Asked for on opening and every minute while open. Cost is what the harness
- reported: Claude and pi price their turns; Codex reports tokens only.
+ reported: Claude and pi price their turns; Codex reports tokens only, so its node prices them at
+ OpenAI's API list prices (nodes from before that don't, and leave them unpriced).
 -->
 <template>
   <PageShell title="Usage">
@@ -102,7 +103,7 @@
       </section>
 
       <p class="px-1 text-xs text-muted-foreground">
-        Input includes prompt-cache reads and writes. Cost is as the harness reported it: Codex reports tokens but not cost, so its turns show “–”.
+        Input includes prompt-cache reads and writes. Cost is as the harness reported it, except Codex's, which is worked out from OpenAI's API prices for its model. Turns nothing priced show “–”.
       </p>
     </template>
   </PageShell>

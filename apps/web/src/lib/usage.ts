@@ -11,7 +11,7 @@ export type Totals = {
   outputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
-  /** Only what the harnesses priced (Claude and pi do; Codex doesn't say) */
+  /** Only what the harnesses priced (Claude and pi say; meshd prices Codex's turns from OpenAI's list prices, on nodes since it began to) */
   costUsd: number
   /** Turns that said what they cost */
   pricedTurns: number
