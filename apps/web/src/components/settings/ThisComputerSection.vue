@@ -1,7 +1,7 @@
 <!--
  Desktop app only: the local environments (servers) running on this computer, and the environment
  they run on, which the app installs and updates by itself. Each one's state, how its threads run,
- its workspace, and start/stop, logs and remove. They join the account by themselves (see the
+ its workspace, the agents it offers, and start/stop, logs and remove. They join the account by themselves (see the
  Desktop service), so they also show under Servers once adopted.
 -->
 <template>
@@ -37,6 +37,9 @@
             <Button v-else variant="ghost" size="sm" :disabled="server.status === 'stopping'" @click="run(() => desktop.start(server.id))">
               <RiPlayLine /> Start
             </Button>
+            <Button variant="ghost" size="sm" :aria-expanded="choosingAgents === server.id" @click="choosingAgents = choosingAgents === server.id ? null : server.id">
+              <RiRobot2Line /> Agents
+            </Button>
             <Button variant="ghost" size="sm" @click="showLogs(server.id)">
               <RiFileTextLine /> Logs
             </Button>
@@ -45,6 +48,22 @@
               <Button variant="destructive" size="sm" @click="remove(server.id)">Remove</Button>
             </template>
             <Button v-else variant="ghost" size="sm" class="text-muted-foreground" @click="confirming = server.id">Remove</Button>
+          </div>
+          <div v-if="choosingAgents === server.id" class="flex w-full flex-col gap-2">
+            <div class="flex flex-wrap gap-1.5">
+              <Button
+                v-for="harness in agentChoices" :key="harness"
+                :variant="server.harnesses.includes(harness) ? 'secondary' : 'outline'" size="sm"
+                :aria-pressed="server.harnesses.includes(harness)"
+                :disabled="changingAgents || (server.harnesses.length === 1 && server.harnesses.includes(harness))"
+                @click="toggleAgent(server, harness)"
+              >
+                <RiCheckLine v-if="server.harnesses.includes(harness)" /> {{ harnessLabels[harness] }}
+              </Button>
+            </div>
+            <p class="text-xs text-muted-foreground">
+              {{ changingAgents ? 'Changing its agents…' : 'Changing them restarts it, stopping what its threads are doing. One this computer doesn’t have yet downloads first.' }}
+            </p>
           </div>
           <p v-if="confirming === server.id" class="w-full text-xs text-muted-foreground">
             Removing it stops it, deletes its threads’ containers and its data on this computer, and takes it out of your account.
@@ -123,7 +142,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-import { RiAddLine, RiComputerLine, RiFileTextLine, RiPlayLine, RiRestartLine, RiStopLine } from '@remixicon/vue'
+import { RiAddLine, RiCheckLine, RiComputerLine, RiFileTextLine, RiPlayLine, RiRestartLine, RiRobot2Line, RiStopLine } from '@remixicon/vue'
 
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
@@ -199,6 +218,24 @@ const run = async (action: () => Promise<unknown>) => {
     await action()
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
+  }
+}
+
+/**
+ * Changing the agents a server offers, after it's set up: the app downloads any it doesn't have yet,
+ * then restarts the server with them. Antigravity only from an app that knows it (API 4 on)
+ */
+const choosingAgents = ref<string | null>(null)
+const changingAgents = ref(false)
+const agentChoices = computed<HarnessId[]>(() => ['claude', 'codex', 'pi', ...(desktop.knowsAntigravity ? ['antigravity' as const] : [])])
+const toggleAgent = async (server: LocalServer, harness: HarnessId) => {
+  const picked = server.harnesses.includes(harness) ? server.harnesses.filter((other) => other !== harness) : [...server.harnesses, harness]
+  if (picked.length === 0) return
+  changingAgents.value = true
+  try {
+    await run(() => desktop.update(server.id, { harnesses: agentChoices.value.filter((choice) => picked.includes(choice)) }))
+  } finally {
+    changingAgents.value = false
   }
 }
 

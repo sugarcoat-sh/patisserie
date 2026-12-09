@@ -1,6 +1,7 @@
 //! The installer and the supervisor, end to end, without a window: installs the environment from
 //! the feed (in development, tools/environment.mjs's output) into a fresh folder, with Codex only,
-//! then has the supervisor run a server without containers. Downloads Node.js and npm packages, so:
+//! then has the supervisor run a server without containers, then adds Antigravity to that server, as
+//! Settings does. Downloads Node.js and npm packages, so:
 //!
 //!   npm run environment && cargo test -- --ignored --nocapture
 
@@ -15,7 +16,7 @@ use crate::supervisor::Supervisor;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "downloads Node.js and npm packages"]
-async fn installs_codex_only_and_runs_a_server() {
+async fn installs_codex_only_and_runs_a_server_then_adds_antigravity() {
     let root = std::env::temp_dir().join(format!("patisserie-install-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let paths = Paths::new(&root);
@@ -52,23 +53,41 @@ async fn installs_codex_only_and_runs_a_server() {
 
     let server = supervisor.call("add", json!([{ "name": "Test", "runtime": "host", "workspace": workspace, "autoStart": true, "harnesses": ["codex"] }])).await.expect("added");
     let id = server["id"].as_str().unwrap().to_string();
-    let mut status = Value::Null;
-    for _ in 0..60 {
-        let state = supervisor.state().unwrap();
-        status = state["servers"][0]["status"].clone();
-        if status == "running" || status == "error" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    let logs = supervisor.call("logs", json!([id])).await.unwrap();
-    println!("server: {}\nlogs:\n{}", supervisor.state().unwrap()["servers"][0], logs.as_str().unwrap_or_default());
-    assert_eq!(status, "running");
-    assert!(logs.as_str().unwrap().contains("(host; codex)"));
+    let logs = running(&supervisor, &id, "(host; codex)").await;
+    assert!(!logs.contains("antigravity"));
+
+    // Antigravity has nothing to download here (its server installs it with Google's installer), so
+    // adding it to the environment runs no npm install
+    environment.install_harnesses(&["antigravity".into()]).await.expect("Antigravity added");
+    environment.reset_state(None);
+    assert_eq!(environment.state().harnesses, vec!["codex".to_string(), "antigravity".to_string()]);
+    assert!(!std::fs::read_to_string(paths.log()).unwrap_or_default().contains("Antigravity"), "no npm install for it");
+    supervisor.call("setInstalled", json!([["codex", "antigravity"]])).await.expect("told what's installed");
+    // The running server, given it as well, restarts to offer it
+    supervisor.call("update", json!([id, { "harnesses": ["codex", "antigravity"] }])).await.expect("updated");
+    running(&supervisor, &id, "(host; codex, antigravity)").await;
 
     supervisor.stop().await;
     assert!(!supervisor.running().await);
     let saved: Value = serde_json::from_slice(&std::fs::read(paths.servers()).unwrap()).unwrap();
-    assert_eq!(saved["servers"][0]["harnesses"], json!(["codex"]));
+    assert_eq!(saved["servers"][0]["harnesses"], json!(["codex", "antigravity"]));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Waits for the server to run, having started with these harnesses (in its logs), and returns its logs
+async fn running(supervisor: &Supervisor, id: &str, started: &str) -> String {
+    let mut status = Value::Null;
+    let mut logs = String::new();
+    for _ in 0..120 {
+        status = supervisor.state().unwrap()["servers"][0]["status"].clone();
+        logs = supervisor.call("logs", json!([id])).await.unwrap().as_str().unwrap_or_default().to_string();
+        if status == "error" || (status == "running" && logs.contains(started)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    println!("server: {}\nlogs:\n{logs}", supervisor.state().unwrap()["servers"][0]);
+    assert_eq!(status, "running");
+    assert!(logs.contains(started), "started {started}");
+    logs
 }
