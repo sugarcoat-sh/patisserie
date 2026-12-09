@@ -14,7 +14,7 @@ export type RuntimeStatus = {
 }
 
 /** The coding agents a server can offer. Each is installed into the local environment when first picked */
-export type HarnessId = 'claude' | 'codex' | 'pi'
+export type HarnessId = 'claude' | 'codex' | 'pi' | 'antigravity'
 
 /** A server on this computer, as the user set it up */
 export type LocalServerSpec = {

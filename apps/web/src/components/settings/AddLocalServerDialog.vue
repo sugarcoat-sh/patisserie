@@ -40,7 +40,7 @@
 
           <div class="flex flex-col gap-1.5">
             <span class="text-sm font-medium">Agents</span>
-            <ul class="grid gap-2 sm:grid-cols-3">
+            <ul :class="cn('grid gap-2', harnessOptions.length > 3 ? 'sm:grid-cols-2' : 'sm:grid-cols-3')">
               <li v-for="harness in harnessOptions" :key="harness.id">
                 <label
                   :class="cn(
@@ -173,16 +173,20 @@ const environment = computed(() => desktop.environment.value)
 const installedHarnesses = computed(() => (environment.value?.status === 'ready' || environment.value?.status === 'installing' ? environment.value.harnesses : []))
 const installing = computed(() => creating.value && environment.value?.status === 'installing')
 
-const harnessOptions: { id: HarnessId; label: string; description: string }[] = [
+/** `ownInstaller`: the server installs it itself, with its maker's installer, the first time it's used */
+type HarnessOption = { id: HarnessId; label: string; description: string; ownInstaller?: boolean }
+const harnessOptions = computed<HarnessOption[]>(() => [
   { id: 'claude', label: 'Claude Code', description: 'Anthropic’s coding agent.' },
   { id: 'codex', label: 'Codex', description: 'OpenAI’s coding agent.' },
   { id: 'pi', label: 'pi', description: 'A small agent for any model.' },
-]
+  // A desktop app from before it refuses it
+  ...(desktop.knowsAntigravity ? [{ id: 'antigravity' as const, label: 'Antigravity', description: 'Google’s coding agent, the Antigravity CLI.', ownInstaller: true }] : []),
+])
 const harnesses = ref<HarnessId[]>([])
 
 /** What pressing the button will download first, if anything */
 const toInstall = computed(() => {
-  const missing = harnessOptions.filter((harness) => harnesses.value.includes(harness.id) && !installedHarnesses.value.includes(harness.id)).map((harness) => harness.label)
+  const missing = harnessOptions.value.filter((harness) => harnesses.value.includes(harness.id) && !installedHarnesses.value.includes(harness.id) && !harness.ownInstaller).map((harness) => harness.label)
   const base = environment.value?.status !== 'ready'
   if (!base && missing.length === 0) return ''
   const agents = missing.length ? missing.join(' and ') : ''

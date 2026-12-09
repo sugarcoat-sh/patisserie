@@ -44,7 +44,7 @@ export const SEND_USAGE = `Usage: meshd send-thread [--wait] <id> <message…>  
 
 export const SPAWN_USAGE = `Usage: meshd spawn-thread [options] <prompt…>   (or a prompt on stdin with -)
   --on <node>        where it runs: a node you're linked to (default: this node's spawner, or this node)
-  --harness <id>     claude, codex or pi (default: this thread's)
+  --harness <id>     claude, codex, pi or antigravity (default: this thread's)
   --model <id>       the model (default: this thread's, when the harness is the same)
   --cwd <path>       the folder, as that node names it (default: this thread's folder, or that node's workspace)
   --no-folder        no folder of the user's: an empty one of its own, to answer questions or work on other nodes
@@ -357,7 +357,7 @@ export function parseSpawnArgs(argv: string[]): SpawnArgs {
       case '--on': args.on = value(); break
       case '--harness': {
         const harness = value()
-        if (!['claude', 'codex', 'pi'].includes(harness)) throw new Error(`--harness takes claude, codex or pi, not ${harness}`)
+        if (!['claude', 'codex', 'pi', 'antigravity'].includes(harness)) throw new Error(`--harness takes claude, codex, pi or antigravity, not ${harness}`)
         args.harness = harness as HarnessId
         break
       }

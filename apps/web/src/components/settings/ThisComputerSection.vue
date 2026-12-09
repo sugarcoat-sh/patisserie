@@ -141,7 +141,7 @@ const confirming = ref<string | null>(null)
 const error = ref<string | null>(null)
 
 const runtimeLabels: Record<RuntimeId, string> = { apple: 'Apple containers', docker: 'Docker', host: 'No container' }
-const harnessLabels: Record<HarnessId, string> = { claude: 'Claude Code', codex: 'Codex', pi: 'pi' }
+const harnessLabels: Record<HarnessId, string> = { claude: 'Claude Code', codex: 'Codex', pi: 'pi', antigravity: 'Antigravity' }
 
 const environment = desktop.environment
 const environmentText = computed(() => {

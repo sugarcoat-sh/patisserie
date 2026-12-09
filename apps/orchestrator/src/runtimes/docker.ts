@@ -7,7 +7,7 @@ import type { Pubkey, SpawnedChild } from '@patisserie/core'
 import type { ChildSpec, ContainerRuntime } from '@patisserie/meshd'
 
 import { cli, ImageBuilder } from './cli'
-import { childVolume, hostPath, inspectSelf, type Self } from './docker-self'
+import { childVolume, hostPath, inspectSelf, sharedFolder, type Self } from './docker-self'
 
 export type DockerRuntimeDeps = {
   docker: Docker
@@ -65,6 +65,12 @@ export class DockerRuntime implements ContainerRuntime {
 
   public prepareImage(image: string): Promise<void> {
     return this.images.ensure(image)
+  }
+
+  public async sharedFolder(childPath: string): Promise<string | undefined> {
+    this.self ??= inspectSelf(this.deps.docker)
+    const self = await this.self
+    return sharedFolder(self?.mounts ?? null, this.deps.volumes ?? [], childPath)
   }
 
   public async run({ node, threadId, folder, image = this.deps.image, env }: ChildSpec): Promise<void> {

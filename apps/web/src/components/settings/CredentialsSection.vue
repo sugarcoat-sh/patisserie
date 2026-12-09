@@ -4,13 +4,20 @@
  the containers they start. Values are hidden until edited. Agents can read these (they're in their
  environment): what an agent should use without seeing goes in Secrets.
 
- Claude Code and Codex can be signed in from here, through a server (see HarnessSignIn).
+ Claude Code, Codex and Antigravity can be signed in from here, through a server (see HarnessSignIn).
 -->
 <template>
   <SettingsSection title="Credentials" :icon="RiKey2Line">
     <div class="divide-y border-b">
       <HarnessSignIn harness="claude" title="Claude Code" account="Claude" />
       <HarnessSignIn harness="codex" title="Codex" account="ChatGPT" per-server />
+      <HarnessSignIn
+        harness="antigravity"
+        title="Antigravity"
+        account="Google"
+        per-server
+        no-servers="Connect a server to sign in with your Google AI subscription, or add a GEMINI_API_KEY below."
+      />
     </div>
     <ul v-if="rows.length" class="divide-y">
       <li v-for="(row, index) in rows" :key="index" class="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center">
@@ -29,7 +36,8 @@
     </ul>
     <p v-else class="px-4 py-3 text-sm text-muted-foreground">
       None yet. Claude Code takes <span class="font-mono">CLAUDE_CODE_OAUTH_TOKEN</span> (from <span class="font-mono">claude setup-token</span>)
-      or <span class="font-mono">ANTHROPIC_API_KEY</span>; Codex and pi take <span class="font-mono">OPENAI_API_KEY</span>.
+      or <span class="font-mono">ANTHROPIC_API_KEY</span>; Codex and pi take <span class="font-mono">OPENAI_API_KEY</span>;
+      Antigravity takes <span class="font-mono">GEMINI_API_KEY</span> (from Google AI Studio).
     </p>
     <div class="flex flex-wrap items-center gap-2 px-4 py-3">
       <Button variant="outline" size="sm" @click="rows.push({ name: '', value: '', revealed: true })">

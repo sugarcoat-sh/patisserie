@@ -84,5 +84,5 @@ async function shutDown(): Promise<void> {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void shutDown())
 
 function harnessList(value: string | undefined): HarnessId[] {
-  return (value ?? '').split(',').map((item) => item.trim()).filter((item): item is HarnessId => item === 'claude' || item === 'codex' || item === 'pi')
+  return (value ?? '').split(',').map((item) => item.trim()).filter((item): item is HarnessId => item === 'claude' || item === 'codex' || item === 'pi' || item === 'antigravity')
 }

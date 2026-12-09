@@ -38,7 +38,7 @@ const FALLBACK_MODELS: Model[] = [
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5', harness: 'claude', reasoning: [OFF, LOW, MEDIUM], defaultReasoning: 'off' },
 ];
 
-export const HARNESS_NAMES: Record<HarnessId, string> = { claude: 'Claude Code', codex: 'Codex', pi: 'pi' };
+export const HARNESS_NAMES: Record<HarnessId, string> = { claude: 'Claude Code', codex: 'Codex', pi: 'pi', antigravity: 'Antigravity' };
 
 /** Models a server's harnesses offer, counting only harnesses that are installed and signed in */
 const modelsOf = (harnesses: HarnessInfo[]): Model[] => harnesses

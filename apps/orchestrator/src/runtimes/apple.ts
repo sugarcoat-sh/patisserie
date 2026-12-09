@@ -6,6 +6,7 @@ import type { Pubkey, SpawnedChild } from '@patisserie/core'
 import type { ChildSpec, ContainerRuntime } from '@patisserie/meshd'
 
 import { cli, ImageBuilder } from './cli'
+import { sharedFolder } from './docker-self'
 
 export type AppleRuntimeDeps = {
   /** The image a thread runs in unless the request names one */
@@ -60,6 +61,11 @@ export class AppleRuntime implements ContainerRuntime {
   public prepareImage(image: string): Promise<void> {
     return this.images.ensure(image)
   }
+  /** It runs on the Mac itself, so a shared volume's folder is the host folder it binds */
+  public async sharedFolder(childPath: string): Promise<string | undefined> {
+    return sharedFolder(null, this.deps.volumes ?? [], childPath)
+  }
+
 
   public async run({ node, threadId, folder, image = this.deps.image, env }: ChildSpec): Promise<void> {
     if (folder !== undefined && !isAbsolute(folder)) throw new Error(`Thread folders must be absolute paths, not ${folder}`)

@@ -9,7 +9,7 @@ import type { Settings } from "./settings";
  */
 export type RuntimeId = 'apple' | 'docker' | 'host';
 export type RuntimeStatus = { id: RuntimeId; available: boolean; reason?: string; version?: string };
-export type HarnessId = 'claude' | 'codex' | 'pi';
+export type HarnessId = 'claude' | 'codex' | 'pi' | 'antigravity';
 export type LocalServerSpec = { id: string; name: string; runtime: RuntimeId; workspace: string; autoStart: boolean; harnesses?: HarnessId[] };
 export type LocalServerStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
 export type LocalServer = LocalServerSpec & {
@@ -182,6 +182,11 @@ export class Desktop {
   /** Whether this app can show files in the file manager (API 3 on) */
   public get canRevealFiles(): boolean {
     return this.available && (this.state.value?.api ?? 0) >= 3 && Boolean(window.patisserieDesktop?.revealPath);
+  }
+
+  /** Whether this app can run the Antigravity CLI on its servers (API 4 on): an older one refuses it */
+  public get knowsAntigravity(): boolean {
+    return this.available && (this.state.value?.api ?? 0) >= 4;
   }
 
   /** Show a file on this computer in the file manager */

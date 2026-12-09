@@ -47,6 +47,7 @@ export function dockerRunCommand(options: ServerOptions, image: string): string 
     '-v patisserie:/var/lib/meshd',
     '-v patisserie-harnesses:/opt/harnesses',
     '-v patisserie-codex:/root/.codex',
+    '-v patisserie-antigravity:/root/.gemini',
     // At the same path as on the host, so folders look the same in the app (any path works)
     `-v ${path}:${path}`,
     '--tmpfs /run/meshd:mode=0700',
@@ -77,6 +78,7 @@ export function composeService(options: ServerOptions, image: string): string {
       - patisserie:/var/lib/meshd
       - patisserie-harnesses:/opt/harnesses
       - patisserie-codex:/root/.codex
+      - patisserie-antigravity:/root/.gemini
       # At the same path as on the host, so folders look the same in the app (any path works)
       - ${yaml(`${folder}:${folder}`)}
     tmpfs:
@@ -89,6 +91,8 @@ volumes:
     name: patisserie-harnesses
   patisserie-codex:
     name: patisserie-codex
+  patisserie-antigravity:
+    name: patisserie-antigravity
 `
 }
 

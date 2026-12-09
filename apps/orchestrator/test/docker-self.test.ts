@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { childVolume, hostPath, type Mount } from '../src/runtimes/docker-self'
+import { childVolume, hostPath, sharedFolder, type Mount } from '../src/runtimes/docker-self'
 
 const mounts: Mount[] = [
   { destination: '/root/Media', source: '/mnt/storage/Media' },
@@ -28,4 +28,17 @@ test('a folder in no bind mount has no host path', () => {
 test('children share what the orchestrator has at a shared volume’s path', () => {
   expect(childVolume(mounts, 'patisserie-harnesses:/opt/harnesses')).toBe('/srv/agent/data/harnesses:/opt/harnesses')
   expect(childVolume(mounts, 'patisserie-codex:/root/.codex')).toBe('patisserie-codex:/root/.codex')
+})
+
+test('a folder shared with the children is the orchestrator’s own when it mounts it, or the host’s', () => {
+  const volumes = ['patisserie-harnesses:/opt/harnesses', 'patisserie-antigravity:/root/.gemini']
+  // In a container that mounts it: the same path
+  expect(sharedFolder([...mounts, { destination: '/root/.gemini', source: 'patisserie-antigravity' }], volumes, '/root/.gemini')).toBe('/root/.gemini')
+  // In one started before it was added: nothing it could sign in for them
+  expect(sharedFolder(mounts, volumes, '/root/.gemini')).toBeUndefined()
+  // On the host: the folder bound into the children, but not a named volume it can't reach
+  expect(sharedFolder(null, ['/Users/me/Library/patisserie/antigravity:/root/.gemini'], '/root/.gemini')).toBe('/Users/me/Library/patisserie/antigravity')
+  expect(sharedFolder(null, volumes, '/root/.gemini')).toBeUndefined()
+  // Not shared with them at all
+  expect(sharedFolder(null, ['patisserie-harnesses:/opt/harnesses'], '/root/.gemini')).toBeUndefined()
 })

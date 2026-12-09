@@ -1,6 +1,6 @@
 # Patisserie
 
-A decentralised mesh of agent nodes, driven from a web app. Nodes find each other through Nostr relays, talk over WebRTC, and run coding agents (Claude Code, Codex, pi) in threads you can watch and steer from any of your devices. There is no central server: relays and STUN are interchangeable and yours to choose.
+A decentralised mesh of agent nodes, driven from a web app. Nodes find each other through Nostr relays, talk over WebRTC, and run coding agents (Claude Code, Codex, pi, Google's Antigravity CLI) in threads you can watch and steer from any of your devices. There is no central server: relays and STUN are interchangeable and yours to choose.
 
 ## Layout
 
@@ -46,7 +46,7 @@ MESHD_ACCOUNT=npub1… MESHD_RELAYS=ws://localhost:7777 npm run meshd
 
 ## Using it
 
-- **Harnesses.** Claude Code runs through its SDK. Codex (`codex app-server`) and pi (`pi --mode rpc`) are used from the PATH, or installed into the harness cache the first time a node starts. The app lists the models each server actually offers.
+- **Harnesses.** Claude Code runs through its SDK. Codex (`codex app-server`) and pi (`pi --mode rpc`) are used from the PATH, or installed into the harness cache the first time a node starts. The Antigravity CLI (`agy acp`, the Agent Client Protocol) is used from the PATH or `~/.local/bin`, or installed into the harness cache with Google's own install script; it signs in with its own Google sign-in (a Google AI subscription; Settings → Credentials signs a server in, its thread containers sharing it as they share Codex's) or a `GEMINI_API_KEY` from the vault (see meshd's README for what Google's terms allow). The app lists the models each server actually offers.
 - **Credentials.** Settings → Credentials is the vault: environment variables such as `CLAUDE_CODE_OAUTH_TOKEN` or `OPENAI_API_KEY`, readable by your devices and no node. Saving pushes them to your servers, which hand them to the containers they start. Harnesses run with them, so agents can read them too.
 - **Secrets.** Settings → Secrets holds what agents should use without seeing: each one reaches a thread as a file (`$MESHD_SECRETS/<NAME>`), which the agent reads only inside the command that needs it, and can be limited to folders. An SSH private key is used by git too: add a deploy key's public half to GitHub and paste the private half here, and threads can clone and push. An agent that needs a secret it doesn't have runs `meshd request-secret <NAME> "<why>"`: the app asks you privately, and the value goes to the thread's server only, never into the conversation. This keeps secrets out of transcripts and the model's context; it doesn't stop an agent that sets out to read one.
 - **Questions.** When an agent needs you to decide something, it asks in the conversation: Claude with its AskUserQuestion tool, Codex with request_user_input, and any harness with `meshd ask-user "<question>" --option "<label>: <meaning>" …`. Pick an option or write your own answer; a password question's answer goes to the agent and isn't kept in the thread. Writing to the agent in the chat instead answers it too.

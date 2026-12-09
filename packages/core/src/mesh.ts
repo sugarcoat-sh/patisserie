@@ -12,7 +12,7 @@ import { KIND, now } from './nostr'
  * Every peer reads the same records and folds them into the same MeshView.
  */
 
-export type HarnessId = 'claude' | 'codex' | 'pi'
+export type HarnessId = 'claude' | 'codex' | 'pi' | 'antigravity'
 
 /** What a peer says it can do. Saying so grants nothing: authority comes from signed records */
 /** `update`: it updates itself from the release feed (see UpdateStatus) */

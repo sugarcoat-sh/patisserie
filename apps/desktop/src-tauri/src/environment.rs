@@ -28,7 +28,7 @@ use url::Url;
 
 use crate::paths::Paths;
 
-pub const HARNESSES: [&str; 3] = ["claude", "codex", "pi"];
+pub const HARNESSES: [&str; 4] = ["claude", "codex", "pi", "antigravity"];
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Manifest {
@@ -269,10 +269,14 @@ impl Environment {
         if !dir.join("package.json").exists() {
             fs::write(dir.join("package.json"), "{ \"private\": true }\n").map_err(|error| error.to_string())?;
         }
-        self.step(&format!("Installing {}", harnesses.iter().map(|harness| display_name(harness)).collect::<Vec<_>>().join(" and ")));
-        let mut args = vec!["install", "--no-audit", "--no-fund"];
-        args.extend(packages.iter().map(String::as_str));
-        self.npm(&self.paths.node_dir(), &dir, &args).await?;
+        // A harness with no npm packages (the Antigravity CLI) is installed by its server, with its
+        // maker's own installer, the first time it's used: there's nothing to download here
+        if !packages.is_empty() {
+            self.step(&format!("Installing {}", harnesses.iter().map(|harness| display_name(harness)).collect::<Vec<_>>().join(" and ")));
+            let mut args = vec!["install", "--no-audit", "--no-fund"];
+            args.extend(packages.iter().map(String::as_str));
+            self.npm(&self.paths.node_dir(), &dir, &args).await?;
+        }
         for harness in harnesses {
             if !installed.harnesses.contains(harness) {
                 installed.harnesses.push(harness.clone());
@@ -377,6 +381,7 @@ pub fn display_name(harness: &str) -> &str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "pi" => "pi",
+        "antigravity" => "Antigravity",
         other => other,
     }
 }

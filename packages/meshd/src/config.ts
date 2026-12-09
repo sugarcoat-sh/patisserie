@@ -127,9 +127,9 @@ function minutes(value: string | undefined, fallback: number): number {
   return parsed
 }
 
-const HARNESS_IDS: readonly HarnessId[] = ['claude', 'codex', 'pi']
+const HARNESS_IDS: readonly HarnessId[] = ['claude', 'codex', 'pi', 'antigravity']
 
-/** MESHD_HARNESSES: some of claude, codex and pi, comma separated */
+/** MESHD_HARNESSES: some of claude, codex, pi and antigravity, comma separated */
 function harnessList(value: string): HarnessId[] {
   const ids = list(value)
   const unknown = ids.filter((id) => !HARNESS_IDS.includes(id as HarnessId))

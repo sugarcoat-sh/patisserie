@@ -1,11 +1,33 @@
 # @patisserie/meshd
 
-The node runtime. It joins an account's mesh, serves RPC and event streams to the account's devices, and runs coding-agent harnesses in threads: Claude Code through its SDK, Codex through `codex app-server`, and pi through `pi --mode rpc`. It also bridges SSH along links, handles link requests (`meshd request-link`), and spawns child nodes through a pluggable `ContainerRuntime`. A node that spawns children answers for their threads too: each child sends its threads' events up to it, it keeps them (`src/threads/children.ts`), and devices only ever talk to it (see the orchestrator's README).
+The node runtime. It joins an account's mesh, serves RPC and event streams to the account's devices, and runs coding-agent harnesses in threads: Claude Code through its SDK, Codex through `codex app-server`, pi through `pi --mode rpc`, and Google's Antigravity CLI through `agy acp` (the Agent Client Protocol). It also bridges SSH along links, handles link requests (`meshd request-link`), and spawns child nodes through a pluggable `ContainerRuntime`. A node that spawns children answers for their threads too: each child sends its threads' events up to it, it keeps them (`src/threads/children.ts`), and devices only ever talk to it (see the orchestrator's README).
 
 A follow-up message can select another model, reasoning effort or harness. If a turn is running, the
 message waits for it to finish. Within one harness the node resumes its native session. When changing
 harnesses it starts a fresh session in the same folder, with a bounded recap of prior user messages
 and assistant replies. Switching back includes the intervening turns. Background tasks in the old process stop with it.
+
+The Antigravity CLI (`agy`, `src/harness/antigravity.ts`) is driven the way an editor drives it,
+through `agy acp`: meshd sends the user's prompts and shows what agy reports, and agy runs the agent
+itself, with its own sign-in, tools and model calls. That is what Google's Antigravity terms allow
+("running the unmodified Antigravity harness through its supported interfaces … including wrapping it
+with a third-party UI (for example, via Agent Client Protocol)"); they forbid using its sign-in or
+tokens outside it, modifying it, using it as a raw model proxy, and sharing one person's plan between
+people. So meshd never reads agy's credentials or calls Google itself (so there's no usage reading),
+and installs agy, when it isn't on the PATH or in `~/.local/bin`, with Google's own install script,
+unchanged, into the harness cache. agy uses a `GEMINI_API_KEY` from the vault, or else its own Google
+sign-in, which works with a Google AI subscription: `agy` run on the machine, or `agy acp --login`
+from the app (`harness.login`, a Google link out and its code back in; agy keeps what it gets). A server
+whose threads run in containers shares one agy folder with them at `/root/.gemini` (a volume, like
+Codex's `/root/.codex`), found with the runtime's `sharedFolder`: meshd runs agy with
+`--gemini-dir <that folder>` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, agy's own switch to keep its
+sign-in in a file there rather than a keychain the containers can't see. So signing in once on the
+server signs in its threads, all of them one person's. A server whose containers don't share that
+folder (a `docker run` from before it) doesn't offer the sign-in, and takes only a key. The models and
+thinking levels come from a session agy is asked to make, never prompted. Approvals map onto agy's
+modes (`accept-edits` for `risky`, `default` for `ask`, `--dangerously-skip-permissions` for `auto`),
+meshd's context goes in through agy's `_meta.antigravity.systemPrompt.append`, and model errors, which
+agy reports as text in the reply, fail the turn.
 
 Threads can start threads. From an agent's shell, `meshd spawn-thread "<prompt>"` starts another thread
 on this node's spawner (or this node), or with `--on <node>` on any node it's linked to (see

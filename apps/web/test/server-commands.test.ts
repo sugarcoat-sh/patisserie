@@ -25,6 +25,9 @@ describe('server commands', () => {
     expect(args).toContain('MESHD_WORKSPACE=/home/me/my code/$PWD')
     expect(args).toContain('MESHD_RELAYS=wss://relay.damus.io,wss://nos.lol')
     expect(args).toContain('MESHD_HARNESSES=claude,codex')
+    // The harnesses' sign-ins its thread containers share
+    expect(args).toContain('patisserie-codex:/root/.codex')
+    expect(args).toContain('patisserie-antigravity:/root/.gemini')
     expect(args.at(-1)).toBe('ghcr.io/x/orchestrator:latest')
   })
 

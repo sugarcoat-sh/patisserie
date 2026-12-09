@@ -4,7 +4,7 @@ Patisserie for macOS and Linux: the hosted web app (https://patisserie.sugarcoat
 
 - **Node.js**, from nodejs.org, checked against the SHA-256 in the environment's manifest
 - **the package**: the supervisor, the orchestrator and meshd (about 250 KB of JavaScript, the same on every platform), `npm install`ed on the user's machine so its native module (WebRTC) suits it, and the thread image's build folder
-- **the agents picked**: Claude Code, Codex and/or pi, `npm install`ed into the harness folder. Only the ones picked: a server set up with Codex alone never downloads Claude Code
+- **the agents picked**: Claude Code, Codex and/or pi, `npm install`ed into the harness folder (Antigravity isn't on npm: its servers install it with Google's own install script when they first use it). Only the ones picked: a server set up with Codex alone never downloads Claude Code
 
 So the app is small (a 5 MB `.deb`), only it needs signing and notarizing (Node.js comes signed and notarized by its publisher; the rest is JavaScript), and the environment updates on its own schedule.
 
@@ -18,7 +18,7 @@ Settings → This computer → *Add local environment*: a name, the folder it's 
 
 One button (*Install and start*) installs whatever's missing, with its progress shown, then starts the server. A server joins your account by itself: the app tells it the account and relays, and adopts it the moment it advertises, with a spawn grant covering its folder. Its agents are its own: meshd offers only those (`MESHD_HARNESSES`), and its threads too. Closing the window keeps servers running behind the tray (menu bar) icon; quitting stops them and their threads, and starting the app starts them (and their threads) again.
 
-The thread image isn't pulled from a registry: Docker or `container build` builds `patisserie/node:desktop-<environment version>` from the package's `image/` the first time a server needs it, which takes a few minutes. Containers share a harness cache volume and the app's own Codex sign-in (in the app's data folder, `codex/`; never this computer's `~/.codex`). Servers without a container use your own `~/.codex`.
+The thread image isn't pulled from a registry: Docker or `container build` builds `patisserie/node:desktop-<environment version>` from the package's `image/` the first time a server needs it, which takes a few minutes. Containers share a harness cache volume and the app's own Codex and Antigravity sign-ins (in the app's data folder, `codex/` and `antigravity/`; never this computer's `~/.codex` or `~/.gemini`, and Antigravity's kept in a file there rather than the Keychain). Servers without a container use your own `~/.codex` and Antigravity sign-in.
 
 ## How it fits together
 
@@ -39,7 +39,7 @@ Data is where the Electron app kept it (`~/.config/Patisserie`, `~/Library/Appli
 
 ### The web app
 
-The window loads `PATISSERIE_WEB_URL` (when the app runs, else as it was built), by default the hosted app: https://patisserie.sugarcoat.sh in a release build, the development server (https://www.patisserie.harvmaster.com) in a debug one. Only that origin can call the app: a capability added at startup (`allow_web_app` in `src-tauri/src/lib.rs`) grants it `desktop_call` and the state event, and Tauri refuses commands from any other page; links elsewhere open in the browser. `bridge.js` defines `window.patisserieDesktop` on every load, and the web app uses it when it's there, as before. Because the web app and the app now update separately, `state()` says which API the app has (`api`: 2 has the environment and the choice of agents), and the app accepts a server without agents from an older web app (it gets all of them). To work on the web app and the desktop app together, run the web app's dev server and point the window at it: `PATISSERIE_WEB_URL=http://localhost:5173 npm run dev`.
+The window loads `PATISSERIE_WEB_URL` (when the app runs, else as it was built), by default the hosted app: https://patisserie.sugarcoat.sh in a release build, the development server (https://www.patisserie.harvmaster.com) in a debug one. Only that origin can call the app: a capability added at startup (`allow_web_app` in `src-tauri/src/lib.rs`) grants it `desktop_call` and the state event, and Tauri refuses commands from any other page; links elsewhere open in the browser. `bridge.js` defines `window.patisserieDesktop` on every load, and the web app uses it when it's there, as before. Because the web app and the app now update separately, `state()` says which API the app has (`api`: 2 has the environment and the choice of agents, 4 the Antigravity CLI among them), and the app accepts a server without agents from an older web app (it gets all of them). To work on the web app and the desktop app together, run the web app's dev server and point the window at it: `PATISSERIE_WEB_URL=http://localhost:5173 npm run dev`.
 
 ## Building
 

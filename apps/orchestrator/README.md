@@ -84,7 +84,7 @@ docker compose up -d              # add --profile local-relay for a relay of you
 
 Adopt it in the app; the fingerprint is in `docker compose logs orchestrator`.
 
-The orchestrator reaches Docker only through a socket proxy limited to the container and image APIs. Each thread gets its folder (under `CODE_DIR`) mounted at `/workspace`. Children share two volumes with it: the harness install cache, and Codex's login (`docker compose exec orchestrator codex login --device-auth` signs them all in).
+The orchestrator reaches Docker only through a socket proxy limited to the container and image APIs. Each thread gets its folder (under `CODE_DIR`) mounted at `/workspace`. Children share three volumes with it: the harness install cache, Codex's login (`docker compose exec orchestrator codex login --device-auth` signs them all in), and Antigravity's (`/root/.gemini`, signed in from Settings → Credentials in the app).
 
 ## Running it on a machine
 

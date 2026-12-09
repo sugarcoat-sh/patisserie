@@ -71,3 +71,18 @@ export function childVolume(mounts: Mount[], volume: string): string {
   const own = mounts.find((mount) => mount.destination === path)
   return own ? `${own.source}:${path}` : volume
 }
+
+/**
+ * The folder this orchestrator has that every child has at `childPath`, through one of the volumes it
+ * shares with them all (`name:/path`): `childPath` itself when it mounts that volume there too, or,
+ * when it runs on the host (`mounts` null), the host folder the volume binds. None when no shared
+ * volume is at `childPath`, or when it is one this orchestrator can't reach (a named volume it doesn't
+ * mount, as with a container started before the volume was added)
+ */
+export function sharedFolder(mounts: Mount[] | null, volumes: string[], childPath: string): string | undefined {
+  const volume = volumes.find((candidate) => candidate.slice(candidate.indexOf(':') + 1) === childPath)
+  if (!volume) return undefined
+  if (mounts) return mounts.some((mount) => mount.destination === childPath) ? childPath : undefined
+  const source = volume.slice(0, volume.indexOf(':'))
+  return posix.isAbsolute(source) ? source : undefined
+}

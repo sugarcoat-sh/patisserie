@@ -106,8 +106,8 @@ impl Desktop {
             "hostname": gethostname::gethostname().to_string_lossy(),
             "home": std::env::var("HOME").unwrap_or_default(),
             // What this app's API offers, for a web app newer or older than it: 2 has the environment and harness
-            // choice, 3 revealing and opening files (revealPath, openPath)
-            "api": 3,
+            // choice, 3 revealing and opening files (revealPath, openPath), 4 the antigravity harness
+            "api": 4,
         })
     }
 
@@ -166,9 +166,9 @@ impl Desktop {
             "addServer" => {
                 let server = arg(0);
                 let mut server = server;
-                // From a web app older than the choice: all of them, as servers offered before
+                // From a web app older than the choice: all there were then, as servers offered before
                 if server.get("harnesses").is_none_or(Value::is_null) {
-                    server["harnesses"] = json!(HARNESSES);
+                    server["harnesses"] = json!(["claude", "codex", "pi"]);
                 }
                 let harnesses = harness_list(&server["harnesses"])?;
                 if harnesses.is_empty() {

@@ -17,6 +17,7 @@ import { Credentials } from './credentials'
 import { PlanLimits } from './limits'
 import { Delegation } from './delegation'
 import { createHandlers, type CallChild } from './handlers'
+import { AntigravityHarness } from './harness/antigravity'
 import { ClaudeHarness } from './harness/claude'
 import { CodexHarness } from './harness/codex/codex'
 import type { HarnessAdapter } from './harness/harness'
@@ -57,12 +58,35 @@ export type MeshdOptions = {
 
 /**
  * The harnesses a node offers when not told otherwise: the ones MESHD_HARNESSES names, else all of
- * them. Codex and pi install on first use if they aren't on the PATH
+ * them. Codex, pi and the Antigravity CLI install on first use if they aren't on the PATH.
+ * `containers`: its threads run in containers of their own, not on this machine. `antigravity`: the
+ * folder the Antigravity CLI keeps its state and sign-in in, when not the agent's own ~/.gemini
  */
-const defaultHarnesses = (config: MeshdConfig): HarnessAdapter[] => {
+const defaultHarnesses = (config: MeshdConfig, containers: boolean, antigravity: string | undefined): HarnessAdapter[] => {
   const installer = new Installer(config.harnessDir)
-  const all = [new ClaudeHarness(config.harnessDir, { limitsDir: join(config.stateDir, 'claude-limits') }), new CodexHarness(installer), new PiHarness(installer, join(config.stateDir, 'pi'))]
+  const all = [
+    new ClaudeHarness(config.harnessDir, { limitsDir: join(config.stateDir, 'claude-limits') }),
+    new CodexHarness(installer),
+    new PiHarness(installer, join(config.stateDir, 'pi')),
+    // Its sign-in here is its threads' when they run here, or when it's in the folder they share
+    new AntigravityHarness(installer, { signsInHere: !containers || antigravity !== undefined, dir: antigravity }),
+  ]
   return config.harnesses ? all.filter((harness) => config.harnesses!.includes(harness.id)) : all
+}
+
+/** Where a thread container has the Antigravity CLI's folder its server shares with it (root's ~/.gemini) */
+const ANTIGRAVITY_SHARED = '/root/.gemini'
+
+/**
+ * The Antigravity CLI's folder, when it isn't the agent's own ~/.gemini. A server whose threads run
+ * in containers shares one with them (a volume at ANTIGRAVITY_SHARED, like Codex's ~/.codex), so
+ * signing in once there signs them all in; that's the folder, on the server and in each container.
+ * Nowhere else: a server whose threads run on its machine uses the user's own agy and sign-in
+ */
+async function antigravityFolder(config: MeshdConfig, runtime: ContainerRuntime | undefined): Promise<string | undefined> {
+  if (config.isolated) return existsSync(ANTIGRAVITY_SHARED) ? ANTIGRAVITY_SHARED : undefined
+  if (!runtime?.isolated) return undefined
+  return runtime.sharedFolder?.(ANTIGRAVITY_SHARED).catch(() => undefined)
 }
 
 /** Start the node runtime. Everything is composed here; the modules only know what they're handed */
@@ -76,10 +100,11 @@ export type Meshd = {
 
 export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}): Promise<Meshd> {
   const { onadopted, updater } = options
+  const antigravity = config.bridge ? undefined : await antigravityFolder(config, options.runtime)
   // A bridge only carries other nodes' connections, which every node does: it offers nothing else
   const { runtime, harnesses } = config.bridge
     ? { runtime: undefined, harnesses: [] }
-    : { runtime: options.runtime, harnesses: options.harnesses ?? defaultHarnesses(config) }
+    : { runtime: options.runtime, harnesses: options.harnesses ?? defaultHarnesses(config, options.runtime?.isolated === true, antigravity) }
   await mkdir(config.stateDir, { recursive: true, mode: 0o700 })
   await mkdir(config.runDir, { recursive: true, mode: 0o700 })
   // The agent runs as the folder's owner, when the server asked: it needs a way to what's handed to it
@@ -95,6 +120,11 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       letThreadUserThrough(homedir())
       giveTreeToThreadUser(codex)
       process.env.CODEX_HOME = codex
+    }
+    // And the Antigravity CLI's folder, Google sign-in and all (it refreshes that itself too)
+    if (antigravity === ANTIGRAVITY_SHARED) {
+      letThreadUserThrough(homedir())
+      giveTreeToThreadUser(antigravity)
     }
     console.log(`Agents here run as ${user.name} (${user.uid}:${user.gid}), the owner of the thread’s folder`)
   }

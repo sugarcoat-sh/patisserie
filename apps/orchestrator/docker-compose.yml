@@ -17,8 +17,8 @@ services:
       MESHD_NAME: ${MESHD_NAME:-orchestrator}
       MESHD_WORKSPACE: /code
       MESHD_CHILD_IMAGE: patisserie/node
-      # Shared with every thread container: harness CLIs installed on first use, and Codex's login
-      MESHD_CHILD_VOLUMES: patisserie-harnesses:/opt/harnesses,patisserie-codex:/root/.codex
+      # Shared with every thread container: harness CLIs installed on first use, and Codex's and Antigravity's logins
+      MESHD_CHILD_VOLUMES: patisserie-harnesses:/opt/harnesses,patisserie-codex:/root/.codex,patisserie-antigravity:/root/.gemini
       MESHD_HARNESS_DIR: /opt/harnesses
       DOCKER_HOST: tcp://docker:2375
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
@@ -29,6 +29,8 @@ services:
       - harnesses:/opt/harnesses
       # `docker compose exec orchestrator codex login --device-auth` signs every thread container in
       - codex:/root/.codex
+      # Antigravity signed in from the app (on this server) signs every thread container in
+      - antigravity:/root/.gemini
       # Threads get folders from in here (the orchestrator finds their host paths from its own mounts)
       - ${CODE_DIR:?set CODE_DIR in .env}:/code
     tmpfs:
@@ -74,6 +76,8 @@ volumes:
     name: patisserie-harnesses
   codex:
     name: patisserie-codex
+  antigravity:
+    name: patisserie-antigravity
 
 networks:
   patisserie:

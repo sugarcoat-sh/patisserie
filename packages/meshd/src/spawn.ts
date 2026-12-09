@@ -53,6 +53,12 @@ export interface ContainerRuntime {
   resume?(node: Pubkey): Promise<void>
   /** Have an image ready to run threads in (pulled, or built), ahead of an update that will use it */
   prepareImage?(image: string): Promise<void>
+  /**
+   * The folder on this node that every child has at `childPath` (a volume shared with them all), if
+   * there is one this node can reach: what's written there reaches its threads, such as a harness's
+   * sign-in
+   */
+  sharedFolder?(childPath: string): Promise<string | undefined>
 }
 
 export type SpawnerDeps = {

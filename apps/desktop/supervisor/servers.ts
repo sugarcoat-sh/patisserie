@@ -145,6 +145,10 @@ export class LocalServers {
     // shouldn't get the user's own sign-in. Without containers, threads are the user anyway: theirs
     const codexHome = spec.runtime === 'host' ? null : join(paths.data, 'codex')
     if (codexHome) mkdirSync(codexHome, { recursive: true, mode: 0o700 })
+    // The Antigravity CLI's folder, Google sign-in and all, the same way: the server finds it among
+    // the volumes it shares with its containers (at root's ~/.gemini) and keeps agy's sign-in there
+    const antigravityHome = spec.runtime === 'host' ? null : join(paths.data, 'antigravity')
+    if (antigravityHome) mkdirSync(antigravityHome, { recursive: true, mode: 0o700 })
 
     this.set(id, { status: 'starting', error: undefined, activity: undefined })
     this.log(id, `— Starting ${spec.name} (${spec.runtime}; ${harnesses.join(', ')}) —`)
@@ -170,9 +174,12 @@ export class LocalServers {
         // Tagged with the environment's version, so an update builds the image again
         MESHD_CHILD_IMAGE: `patisserie/node:desktop-${paths.version}`,
         MESHD_IMAGE_CONTEXT: paths.imageContext,
-        // Shared by every container: harness CLIs installed on first use, and Codex's sign-in (so
-        // signing in once, on any server in containers, covers them all and their threads)
-        ...(codexHome ? { CODEX_HOME: codexHome, MESHD_CHILD_VOLUMES: `patisserie-harnesses:/opt/harnesses,${codexHome}:/root/.codex` } : {}),
+        // Shared by every container: harness CLIs installed on first use, and Codex's and Antigravity's
+        // sign-ins (so signing in once, on any server in containers, covers them all and their threads)
+        ...(codexHome && antigravityHome ? {
+          CODEX_HOME: codexHome,
+          MESHD_CHILD_VOLUMES: `patisserie-harnesses:/opt/harnesses,${codexHome}:/root/.codex,${antigravityHome}:/root/.gemini`,
+        } : {}),
       },
     })
 

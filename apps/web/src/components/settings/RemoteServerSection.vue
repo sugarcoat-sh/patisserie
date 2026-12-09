@@ -114,6 +114,7 @@ const agentOptions: { id: HarnessId, label: string }[] = [
   { id: 'claude', label: 'Claude Code' },
   { id: 'codex', label: 'Codex' },
   { id: 'pi', label: 'pi' },
+  { id: 'antigravity', label: 'Antigravity' },
 ]
 
 const options = computed<ServerOptions>(() => ({

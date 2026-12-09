@@ -4,6 +4,10 @@
     code it shows. The token goes in the vault, so every server and container uses it.
   - Codex: the server runs `codex login --device-auth`; you type the code shown here in at OpenAI.
     Codex keeps that sign-in on the server (and the thread containers it starts), so it's per server.
+  - Antigravity: the server runs `agy acp --login`; you sign in at Google and paste back the code it
+    shows. agy keeps that sign-in on the server, in the folder it shares with its thread containers
+    (or the user's own, when threads run on the machine), so it's per server too. A server in Docker
+    set up before that folder was shared can't offer it.
 -->
 <template>
   <div class="flex flex-col gap-3 px-4 py-3">
@@ -87,6 +91,8 @@ const props = defineProps<{
   account: string
   /** Signed in per server (Codex) rather than for every server through the vault (Claude Code) */
   perServer?: boolean
+  /** What to say when no connected server can sign it in */
+  noServers?: string
 }>()
 
 const vault = useAppService().vault
@@ -109,7 +115,7 @@ const status = computed(() => {
   if (props.perServer) {
     const names = signedInOn.value.map((server) => server.name)
     if (names.length) return `Signed in on ${names.join(', ')}, and the containers it starts.`
-    return servers.value.length ? `Sign in with your ${props.account} account, on one server at a time.` : 'Connect a server to sign in.'
+    return servers.value.length ? `Sign in with your ${props.account} account, on one server at a time.` : props.noServers ?? 'Connect a server to sign in.'
   }
   if (signedIn.value) return 'Signed in. Your servers and their containers use this account.'
   return servers.value.length ? `Sign in with your ${props.account} account.` : 'Connect a server to sign in.'

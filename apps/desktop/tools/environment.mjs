@@ -25,8 +25,10 @@
  *   node                     { version, platforms: { "<os>-<arch>": { url, sha256 } } }: Node.js
  *                            from nodejs.org (PATISSERIE_NODE_VERSION, else the one building this),
  *                            checked against its SHASUMS256.txt here, so the app checks the download
- *   harnesses                { claude: ["<npm package>@<version>", …], codex: […], pi: […] }: what
- *                            installing each one means, pinned to the versions tested here
+ *   harnesses                { claude: ["<npm package>@<version>", …], codex: […], pi: […], antigravity: [] }:
+ *                            what installing each one means, pinned to the versions tested here.
+ *                            The Antigravity CLI isn't on npm: its server installs it with Google's
+ *                            own install script the first time it's used, so it has nothing here
  *
  * Upload the folder to where the app's environment feed points (PATISSERIE_ENVIRONMENT_FEED when
  * building the app, see tools/dist.mjs). In development, the app installs straight from this folder.
@@ -111,6 +113,7 @@ const manifest = {
     claude: [`${SDK}@${installedVersion(SDK)}`],
     codex: [`@openai/codex@${installedVersion('@openai/codex') ?? npmLatest('@openai/codex')}`],
     pi: [`@mariozechner/pi-coding-agent@${installedVersion('@mariozechner/pi-coding-agent')}`],
+    antigravity: [],
   },
 }
 writeFileSync(join(out, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)

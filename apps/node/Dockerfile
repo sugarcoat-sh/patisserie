@@ -8,7 +8,7 @@
 #   --target node    (the default) meshd with sshd, socat and git on Node: what an orchestrator starts
 #   --target alpine  meshd on node:alpine, for small images
 #
-# Harness CLIs (Codex, pi) install on first use into MESHD_HARNESS_DIR; the Claude CLI comes with meshd.
+# Harness CLIs (Codex, pi, the Antigravity CLI) install on first use into MESHD_HARNESS_DIR; the Claude CLI comes with meshd.
 
 FROM node:22-alpine AS alpine
 # util-linux-misc: `script`, the terminal Claude Code's sign-in needs
@@ -34,7 +34,7 @@ COPY dist/ /opt/meshd/app/
 RUN printf '#!/bin/sh\nexec node /opt/meshd/app/meshd.mjs "$@"\n' > /usr/local/bin/meshd && chmod +x /usr/local/bin/meshd
 # The container is the sandbox: let Claude Code run without approvals as root
 ENV IS_SANDBOX=1
-# Codex and pi install here on first use; mount a volume to share the cache between containers
+# Codex, pi and the Antigravity CLI install here on first use; mount a volume to share the cache between containers
 ENV MESHD_HARNESS_DIR=/opt/harnesses
 WORKDIR /workspace
 VOLUME /var/lib/meshd

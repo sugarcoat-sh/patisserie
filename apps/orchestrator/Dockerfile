@@ -19,12 +19,12 @@ RUN cd /app && npm install --omit=dev --no-audit --no-fund && npm cache clean --
 COPY dist/ /app/
 ENV IS_SANDBOX=1
 # The image threads run in, and what they share with it: harness CLIs installed on first use, and
-# Codex's sign-in (`docker exec <it> codex login --device-auth` signs them all in). Mount these
-# volumes by these names
+# Codex's and the Antigravity CLI's sign-ins (`docker exec <it> codex login --device-auth`, or signing
+# in from the app, signs them all in). Mount these volumes by these names
 ARG CHILD_IMAGE=patisserie/node
 ENV MESHD_CHILD_IMAGE=$CHILD_IMAGE
 ENV MESHD_HARNESS_DIR=/opt/harnesses
-ENV MESHD_CHILD_VOLUMES=patisserie-harnesses:/opt/harnesses,patisserie-codex:/root/.codex
+ENV MESHD_CHILD_VOLUMES=patisserie-harnesses:/opt/harnesses,patisserie-codex:/root/.codex,patisserie-antigravity:/root/.gemini
 WORKDIR /workspace
 VOLUME /var/lib/meshd
 # The launcher runs the orchestrator: the newest release it updated itself to (kept in

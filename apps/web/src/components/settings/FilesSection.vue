@@ -90,6 +90,7 @@ const MANAGED: Record<string, string> = {
   '~/.claude/.credentials.json': 'Claude Code',
   '~/.codex/auth.json': 'Codex',
   '~/.pi/agent/auth.json': 'pi',
+  '~/.gemini/antigravity-cli/antigravity-oauth-token': 'Antigravity',
 }
 const managed = (path: string) => MANAGED[path.trim()]
 

@@ -19,7 +19,7 @@ describe('spawn-thread arguments', () => {
   it('refuses no prompt, unknown options and unknown harnesses', () => {
     expect(() => parseSpawnArgs(['--wait'])).toThrow(/What should the thread do/)
     expect(() => parseSpawnArgs(['--fast', 'go'])).toThrow(/Unknown option --fast/)
-    expect(() => parseSpawnArgs(['--harness', 'gpt', 'go'])).toThrow(/claude, codex or pi/)
+    expect(() => parseSpawnArgs(['--harness', 'gpt', 'go'])).toThrow(/claude, codex, pi or antigravity/)
     expect(() => parseSpawnArgs(['go', '--on'])).toThrow(/--on needs a value/)
   })
 })
