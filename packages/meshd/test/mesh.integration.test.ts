@@ -255,6 +255,8 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   // Home files for its folder too, kept to write if it were in a container of its own (it isn't, so it doesn't)
   expect(JSON.parse(readFileSync(join(childRunDirs[0]!, 'files.json'), 'utf8'))).toEqual([{ path: '~/.claude/settings.json', content: '{}', folders: [workspace] }])
   expect(childEnvs[0]).not.toHaveProperty('MESHD_ISOLATED')
+  // Nor an Antigravity folder to share: its threads use the user's own sign-in, on this machine
+  expect(childEnvs[0]).not.toHaveProperty('MESHD_ANTIGRAVITY_DIR')
 
   // Its agent asks for one it doesn't have: the request reaches the device through the node, and the answer goes back the same way
   const asking = callLocal(childSocket, 'request-secret', [childThread, 'ELSEWHERE', 'to reach the other place'])

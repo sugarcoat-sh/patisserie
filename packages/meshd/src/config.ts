@@ -28,6 +28,11 @@ export type MeshdConfig = {
   ssh: boolean
   /** Where harness CLIs that aren't on the PATH get installed on first use */
   harnessDir: string
+  /**
+   * In a thread container, the folder of the Antigravity CLI's its server shares with it
+   * (MESHD_ANTIGRAVITY_DIR, set by the server), Google sign-in and all
+   */
+  antigravityDir?: string
   /** The harnesses this node offers (MESHD_HARNESSES); all of them when not set */
   harnesses?: HarnessId[]
   /**
@@ -99,6 +104,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     ssh: env.MESHD_SSH ? env.MESHD_SSH === '1' : inContainer && existsSync('/usr/sbin/sshd'),
     harnessDir: env.MESHD_HARNESS_DIR ?? join(stateDir, 'harnesses'),
     harnesses: env.MESHD_HARNESSES ? harnessList(env.MESHD_HARNESSES) : undefined,
+    antigravityDir: env.MESHD_ANTIGRAVITY_DIR || undefined,
     bridge: env.MESHD_BRIDGE === '1',
     childIdleMinutes: minutes(env.MESHD_CHILD_IDLE_MINUTES, 30),
     parent: env.MESHD_PARENT ? parsePubkey(env.MESHD_PARENT) : undefined,

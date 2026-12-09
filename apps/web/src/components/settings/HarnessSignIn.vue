@@ -6,8 +6,8 @@
     Codex keeps that sign-in on the server (and the thread containers it starts), so it's per server.
   - Antigravity: the server runs `agy acp --login`; you sign in at Google and paste back the code it
     shows. agy keeps that sign-in on the server, in the folder it shares with its thread containers
-    (or the user's own, when threads run on the machine), so it's per server too. A server in Docker
-    set up before that folder was shared can't offer it.
+    (or the user's own, when threads run on the machine), so it's per server too. `unavailable` says
+    why other servers can't (Credentials works it out).
 -->
 <template>
   <div class="flex flex-col gap-3 px-4 py-3">
@@ -15,6 +15,7 @@
       <div class="min-w-0 flex-1">
         <p class="text-sm font-medium">{{ title }}</p>
         <p class="text-sm text-muted-foreground">{{ status }}</p>
+        <p v-if="unavailable" class="mt-1 text-xs text-muted-foreground">{{ unavailable }}</p>
       </div>
       <template v-if="!login">
         <select
@@ -93,6 +94,8 @@ const props = defineProps<{
   perServer?: boolean
   /** What to say when no connected server can sign it in */
   noServers?: string
+  /** Why connected servers that can't sign it in can't, when they could be made to */
+  unavailable?: string
 }>()
 
 const vault = useAppService().vault

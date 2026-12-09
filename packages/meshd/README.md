@@ -18,12 +18,14 @@ and installs agy, when it isn't on the PATH or in `~/.local/bin`, with Google's 
 unchanged, into the harness cache. agy uses a `GEMINI_API_KEY` from the vault, or else its own Google
 sign-in, which works with a Google AI subscription: `agy` run on the machine, or `agy acp --login`
 from the app (`harness.login`, a Google link out and its code back in; agy keeps what it gets). A server
-whose threads run in containers shares one agy folder with them at `/root/.gemini` (a volume, like
-Codex's `/root/.codex`), found with the runtime's `sharedFolder`: meshd runs agy with
+whose threads run in containers shares one agy folder with them, found with the runtime's
+`sharedFolder`: a volume at `/root/.gemini` (like Codex's `/root/.codex`), or else `antigravity/` in the
+harness cache they share already, so it needs no setting up; each container is told which
+(`MESHD_ANTIGRAVITY_DIR`). meshd runs agy with
 `--gemini-dir <that folder>` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, agy's own switch to keep its
 sign-in in a file there rather than a keychain the containers can't see. So signing in once on the
-server signs in its threads, all of them one person's. A server whose containers don't share that
-folder (a `docker run` from before it) doesn't offer the sign-in, and takes only a key. The models and
+server signs in its threads, all of them one person's. A server whose containers share neither
+doesn't offer the sign-in, and takes only a key; the app says which servers can't, and why. The models and
 thinking levels come from a session agy is asked to make, never prompted. Approvals map onto agy's
 modes (`accept-edits` for `risky`, `default` for `ask`, `--dangerously-skip-permissions` for `auto`),
 meshd's context goes in through agy's `_meta.antigravity.systemPrompt.append`, and model errors, which

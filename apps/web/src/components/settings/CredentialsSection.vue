@@ -16,7 +16,8 @@
         title="Antigravity"
         account="Google"
         per-server
-        no-servers="Connect a server to sign in with your Google AI subscription, or add a GEMINI_API_KEY below."
+        :no-servers="antigravityServers ? 'None of your servers can sign it in yet. Or add a GEMINI_API_KEY below.' : 'Connect a server to sign in with your Google AI subscription, or add a GEMINI_API_KEY below.'"
+        :unavailable="antigravityUnavailable"
       />
     </div>
     <ul v-if="rows.length" class="divide-y">
@@ -55,13 +56,38 @@ import { computed, ref, watch } from 'vue'
 import { RiAddLine, RiKey2Line } from '@remixicon/vue'
 
 import { useAppService } from '@/services/app'
+import type { Server } from '@/services/servers'
 
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import HarnessSignIn from '@/components/settings/HarnessSignIn.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
-const vault = useAppService().vault
+const app = useAppService()
+const vault = app.vault
+
+/**
+ * Antigravity signs in on servers one at a time, and only those that run it and can share the
+ * sign-in with their thread containers: which connected servers can't, and what would let them
+ */
+const connectedServers = computed(() => app.servers.servers.value.filter((server) => server.state === 'connected' && server.info && !server.bridge))
+const antigravityServers = computed(() => connectedServers.value.length > 0)
+const antigravityUnavailable = computed(() => {
+  const names = (servers: { name: string }[]) => servers.length < 2
+    ? servers[0]?.name ?? ''
+    : `${servers.slice(0, -1).map((server) => server.name).join(', ')} and ${servers.at(-1)!.name}`
+  const offering = (server: Server) => server.info!.harnesses.find((harness) => harness.id === 'antigravity')
+  const local = app.desktop.local.value
+  const without = connectedServers.value.filter((server) => !offering(server))
+  const here = without.filter((server) => local.has(server.id))
+  const elsewhere = without.filter((server) => !local.has(server.id))
+  const stuck = connectedServers.value.filter((server) => offering(server) && !offering(server)!.canLogin)
+  return [
+    here.length ? `${names(here)} ${here.length === 1 ? 'doesn’t' : 'don’t'} run Antigravity: turn it on under This computer → Agents.` : '',
+    elsewhere.length ? `${names(elsewhere)} ${elsewhere.length === 1 ? 'doesn’t' : 'don’t'} run Antigravity: add antigravity to MESHD_HARNESSES where ${elsewhere.length === 1 ? 'it’s' : 'they’re'} set up (on 0.1.46 or later).` : '',
+    stuck.length ? `${names(stuck)} ${stuck.length === 1 ? 'runs' : 'run'} it but can’t share a sign-in with ${stuck.length === 1 ? 'its' : 'their'} thread containers: update to 0.1.46 or later.` : '',
+  ].filter(Boolean).join(' ')
+})
 
 type Row = { name: string; value: string; revealed: boolean }
 const toRows = (env: Record<string, string>): Row[] => Object.entries(env).map(([name, value]) => ({ name, value, revealed: false }))

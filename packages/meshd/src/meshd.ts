@@ -74,19 +74,30 @@ const defaultHarnesses = (config: MeshdConfig, containers: boolean, antigravity:
   return config.harnesses ? all.filter((harness) => config.harnesses!.includes(harness.id)) : all
 }
 
-/** Where a thread container has the Antigravity CLI's folder its server shares with it (root's ~/.gemini) */
+/** Where a thread container has the Antigravity CLI's folder of its own volume (root's ~/.gemini) */
 const ANTIGRAVITY_SHARED = '/root/.gemini'
+/** Where a thread container has the harness cache, which its server shares with it (the node image's MESHD_HARNESS_DIR) */
+const CHILD_HARNESS_DIR = '/opt/harnesses'
 
 /**
- * The Antigravity CLI's folder, when it isn't the agent's own ~/.gemini. A server whose threads run
- * in containers shares one with them (a volume at ANTIGRAVITY_SHARED, like Codex's ~/.codex), so
- * signing in once there signs them all in; that's the folder, on the server and in each container.
- * Nowhere else: a server whose threads run on its machine uses the user's own agy and sign-in
+ * The Antigravity CLI's folder, when it isn't the agent's own ~/.gemini: `here` on this node, `there`
+ * in its thread containers. A server whose threads run in containers shares one with them, so
+ * signing in once there signs them all in: a volume of its own at ANTIGRAVITY_SHARED (like Codex's
+ * ~/.codex), or else a folder in the harness cache, which every such server shares with its threads
+ * already, so it takes no setting up. A container is told which (MESHD_ANTIGRAVITY_DIR); one from a
+ * server from before that uses ANTIGRAVITY_SHARED if it's there. Nowhere else: a server whose
+ * threads run on its machine uses the user's own agy and sign-in
  */
-async function antigravityFolder(config: MeshdConfig, runtime: ContainerRuntime | undefined): Promise<string | undefined> {
-  if (config.isolated) return existsSync(ANTIGRAVITY_SHARED) ? ANTIGRAVITY_SHARED : undefined
-  if (!runtime?.isolated) return undefined
-  return runtime.sharedFolder?.(ANTIGRAVITY_SHARED).catch(() => undefined)
+export async function antigravityFolder(config: MeshdConfig, runtime: ContainerRuntime | undefined): Promise<{ here: string; there: string } | undefined> {
+  if (config.isolated) {
+    const dir = config.antigravityDir ?? (existsSync(ANTIGRAVITY_SHARED) ? ANTIGRAVITY_SHARED : undefined)
+    return dir ? { here: dir, there: dir } : undefined
+  }
+  if (!runtime?.isolated || !runtime.sharedFolder) return undefined
+  const own = await runtime.sharedFolder(ANTIGRAVITY_SHARED).catch(() => undefined)
+  if (own) return { here: own, there: ANTIGRAVITY_SHARED }
+  const cache = await runtime.sharedFolder(CHILD_HARNESS_DIR).catch(() => undefined)
+  return cache ? { here: join(cache, 'antigravity'), there: `${CHILD_HARNESS_DIR}/antigravity` } : undefined
 }
 
 /** Start the node runtime. Everything is composed here; the modules only know what they're handed */
@@ -101,10 +112,12 @@ export type Meshd = {
 export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}): Promise<Meshd> {
   const { onadopted, updater } = options
   const antigravity = config.bridge ? undefined : await antigravityFolder(config, options.runtime)
+  // agy makes what it needs in it, but not the folder itself
+  if (antigravity) await mkdir(antigravity.here, { recursive: true, mode: 0o700 }).catch(() => undefined)
   // A bridge only carries other nodes' connections, which every node does: it offers nothing else
   const { runtime, harnesses } = config.bridge
     ? { runtime: undefined, harnesses: [] }
-    : { runtime: options.runtime, harnesses: options.harnesses ?? defaultHarnesses(config, options.runtime?.isolated === true, antigravity) }
+    : { runtime: options.runtime, harnesses: options.harnesses ?? defaultHarnesses(config, options.runtime?.isolated === true, antigravity?.here) }
   await mkdir(config.stateDir, { recursive: true, mode: 0o700 })
   await mkdir(config.runDir, { recursive: true, mode: 0o700 })
   // The agent runs as the folder's owner, when the server asked: it needs a way to what's handed to it
@@ -122,9 +135,10 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       process.env.CODEX_HOME = codex
     }
     // And the Antigravity CLI's folder, Google sign-in and all (it refreshes that itself too)
-    if (antigravity === ANTIGRAVITY_SHARED) {
-      letThreadUserThrough(homedir())
-      giveTreeToThreadUser(antigravity)
+    if (config.isolated && antigravity && existsSync(antigravity.here)) {
+      // In root's home, which it can't otherwise get through (the harness cache it can already)
+      if (antigravity.here === ANTIGRAVITY_SHARED) letThreadUserThrough(homedir())
+      giveTreeToThreadUser(antigravity.here)
     }
     console.log(`Agents here run as ${user.name} (${user.uid}:${user.gid}), the owner of the thread’s folder`)
   }
@@ -239,6 +253,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const spawner: Spawner | undefined = runtime && new Spawner({
     me, config, mesh, credentials, runtime, rpc,
     harnesses: harnesses.map((harness) => harness.id),
+    antigravityDir: antigravity?.there,
     threadsOf: (node) => children.threadsOf(node),
     idleMs: config.childIdleMinutes * 60_000,
     onspawned: (node, thread, folder) => children.spawned(node, thread, folder),

@@ -69,6 +69,8 @@ export type SpawnerDeps = {
   runtime: ContainerRuntime
   /** What children run: the same harnesses as their spawner */
   harnesses: HarnessId[]
+  /** Where children have the Antigravity CLI's folder their spawner shares with them, if it does */
+  antigravityDir?: string
   /** An RPC client on a child, to pass it new credentials */
   rpc: (node: Pubkey) => Promise<RpcClient<Api>>
   /** What a child last reported of its threads (see ThreadFeed); empty until it has */
@@ -260,6 +262,7 @@ export class Spawner {
         MESHD_RELAYS: config.relays.join(','),
         MESHD_STUN: config.stun.join(','),
         ...(config.harnesses ? { MESHD_HARNESSES: config.harnesses.join(',') } : {}),
+        ...(this.deps.antigravityDir ? { MESHD_ANTIGRAVITY_DIR: this.deps.antigravityDir } : {}),
         MESHD_NAME: name,
         MESHD_PARENT: me.pubkey,
         ...(runtime.isolated ? { MESHD_ISOLATED: '1' } : {}),
