@@ -38,6 +38,7 @@ const label = computed(() => {
     case 'requesting': return 'Sending request'
     case 'approval': return 'Waiting for you'
     case 'working': return `Working for ${elapsed.value}`
+    case 'compacting': return 'Compacting the conversation'
   }
 })
 </script>

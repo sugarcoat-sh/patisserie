@@ -2,7 +2,7 @@ import { BaseStorage } from "@/utils/base-storage";
 import { ref, watch, type Ref } from "vue";
 import {
   eventsChannel, fileInput, RpcError, turnTimings, turnUsage,
-  type Channel, type Envelope, type FileChange, type Item, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput,
+  type Channel, type CompactionResult, type Envelope, type FileChange, type Item, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput,
 } from "@patisserie/core";
 
 import { projectMessages, type PendingApprovals } from "@/lib/thread-projection";
@@ -106,9 +106,10 @@ export type PageVersion = { id: string; path?: string; title?: string; saved?: u
 /** A page Claude published to the user's claude.ai account (Claude Code's Artifact tool): a link to it */
 /**
  * Something meshd told the user that the app shows its own way (see NoticeCode): `container_rebuilt`,
- * the thread taken up in a new container after its own was lost. `text` says what was kept and lost
+ * the thread taken up in a new container after its own was lost (`text` says what was kept and lost);
+ * `compacted`, the conversation compacted (`compaction` says how much), or being compacted (`state`)
  */
-export type NoticePart = { type: 'notice'; id: string; code: NoticeCode; text: string };
+export type NoticePart = { type: 'notice'; id: string; code: NoticeCode; text: string; compaction?: CompactionResult; state: 'working' | 'done' | 'error' };
 
 export type ArtifactPart = { type: 'artifact'; id: string; url: string; title: string };
 
@@ -155,6 +156,8 @@ export type Message = {
   turnDone?: boolean;
   /** The first message of a turn the agent started itself, with nothing sent (a background task it was watching woke it) */
   woken?: boolean;
+  /** Of a turn that only compacted the conversation (`origin: 'compact'`): it shows as the compaction alone */
+  compaction?: boolean;
   /** A message of the user's in the outbox: written while the server couldn't be reached, sent once it can */
   queued?: boolean;
 }
@@ -212,7 +215,7 @@ class Unreachable extends Error {}
  */
 /** `uploading`: the message's attachments are on their way to the thread's folder, `loaded` of `total` bytes */
 export type Progress =
-  | { stage: 'setup' | 'starting' | 'requesting' | 'working' | 'approval'; since: number }
+  | { stage: 'setup' | 'starting' | 'requesting' | 'working' | 'compacting' | 'approval'; since: number }
   | { stage: 'uploading'; since: number; loaded: number; total: number };
 
 export type MessagesDeps = {
@@ -362,6 +365,12 @@ export class Messages {
     const running = [...turnTimings(stream?.events ?? []).values()].filter((turn) => !turn.ended).at(-1);
     const since = running ? running.startedAt + running.waitedMs : pending?.sentAt ?? Date.now();
     if (running?.waitingSince !== undefined) return { stage: 'approval', since: running.waitingSince };
+    // Compacting the conversation (by itself, or asked to): since it began
+    const compacting = [...(stream?.live.values() ?? [])].find((item) => item.kind === 'notice' && item.code === 'compacted' && item.status === 'in_progress');
+    if (compacting && running) {
+      const began = stream?.events.find((event) => event.type === 'item.started' && event.item.id === compacting.id)?.ts;
+      return { stage: 'compacting', since: began ?? since };
+    }
     switch (activity) {
       case 'starting': return { stage: 'starting', since };
       case 'idle':
@@ -678,7 +687,9 @@ export class Messages {
       : undefined;
     const { node, via } = this.threads.route(thread);
     const rpc = await this.reach(node, via);
-    return rpc.call('turn.send', { threadId: thread.id, turnId: crypto.randomUUID(), input, basedOn, mode, ...(selection ? { selection } : {}) });
+    // Not compacting is for a turn this starts: steering joins one whose say is had
+    const compact = options?.autoCompact === false && mode === 'queue' ? { autoCompact: false } : {};
+    return rpc.call('turn.send', { threadId: thread.id, turnId: crypto.randomUUID(), input, basedOn, mode, ...(selection ? { selection } : {}), ...compact });
   }
 
   /**

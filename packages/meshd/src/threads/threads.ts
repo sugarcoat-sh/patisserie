@@ -3,7 +3,7 @@ import { basename, join } from 'node:path'
 
 import {
   PAGE_STATE_MAX, RpcError, SECRET_NAME, pageCall, pageOf, summarize,
-  type BackgroundTask, type Channel, type ChildMessage, type Decision, type DeletedThread, type Envelope, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
+  type BackgroundTask, type Channel, type ChildMessage, type Compaction, type ContextUsage, type Decision, type DeletedThread, type Envelope, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
   type Question, type QuestionAnswers, type RestoredThread, type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnModel, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
@@ -46,12 +46,33 @@ export type ThreadsDeps = {
   pageDir?: string
   /** What an agent whose harness has no question tool of its own is told about `meshd ask-user` */
   askContext?: string
+  /**
+   * The smallest context worth compacting while idle, before the cache runs out (IDLE_COMPACT_MIN_TOKENS
+   * when not given): less than this costs little to read in again, and is kept whole
+   */
+  idleCompactMinTokens?: number
 }
 
 /** How long `meshd request-secret` waits for the user before saying it's still waiting: inside a harness's usual command timeout (Claude Code's is 2 minutes) */
 export const SECRET_WAIT_MS = 100_000
 
-type Turn = { selection?: TurnModel; turnId: string; input: UserInput[]; by: Pubkey }
+/**
+ * A turn to start. `autoCompact: false`: the harness doesn't compact by itself during it. `compact`: it
+ * only compacts the conversation, asked for by the user (`manual`) or planned while idle (`idle`)
+ */
+type Turn = { selection?: TurnModel; turnId: string; input: UserInput[]; by: Pubkey; autoCompact?: boolean; compact?: 'manual' | 'idle' }
+
+/**
+ * Below this, a context isn't compacted while idle: reading it in again after the cache runs out costs
+ * little, and compacting loses detail
+ */
+export const IDLE_COMPACT_MIN_TOKENS = 50_000
+
+/**
+ * How long before the cache runs out an idle compaction starts: a tenth of what's left of it when it's
+ * planned, between these. Its request reads the context from the cache, so it has to start in time
+ */
+const IDLE_COMPACT_LEAD_MS = { least: 45_000, most: 5 * 60_000 }
 
 const changesModel = (selection: TurnModel | undefined, meta: ThreadMeta): selection is TurnModel =>
   !!selection && ((selection.harness !== undefined && selection.harness !== meta.harness) || selection.model !== meta.model || selection.effort !== meta.effort)
@@ -82,7 +103,8 @@ type Thread = {
   /** The credentials the session started with; when they change, the next turn starts a fresh one */
   sessionEnv: Record<string, string> | null
   sessionGeneration?: number
-  turn: { id: string; before?: string; starting?: boolean } | null
+  /** `compact`: the turn only compacts the conversation, and why */
+  turn: { id: string; before?: string; starting?: boolean; compact?: Turn['compact'] } | null
   queued: Turn[]
   /** Items still streaming, for subscribers who join partway through one */
   inProgress: Map<string, Item>
@@ -93,6 +115,14 @@ type Thread = {
   pages?: Pages
   /** The conversation so far, for the next turn's agent: a thread restored in a new session (see `restore`) */
   recap?: string
+  /** How full the context is, as the harness last said: recorded in `meta.context` when it's worth it (see `noteContext`) */
+  context?: ContextUsage | null
+  /** The last turn only compacted the conversation: nothing is planned after it, so one that failed isn't tried over and over */
+  compacted?: boolean
+  /** The user called off compacting while idle until the next turn (`idleCompaction: 'skip'`) */
+  idleSkipped?: boolean
+  /** The idle compaction planned (`meta.compaction.plannedAt`) */
+  idleTimer?: ReturnType<typeof setTimeout>
 }
 
 /** A page the agent showed, as the thread keeps it: what it's called and which version of its file it is */
@@ -144,6 +174,11 @@ export class Threads {
       const unfinished = deps.log.unfinishedTurn(meta.id)
       if (unfinished) threads.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'meshd restarted during this turn' })
       threads.setBackground(thread, [])
+      thread.context = meta.context
+      threads.setCompaction(thread, threads.compactionFor(meta.harness, meta.compaction))
+      // A compaction planned before the restart still happens, if there's time; none is planned afresh
+      // (the user may have called it off for this idle spell)
+      if (thread.meta.compaction?.plannedAt) threads.planIdleCompaction(thread)
     }
     return threads
   }
@@ -186,6 +221,7 @@ export class Threads {
       preview: '',
       archived: false,
       ...(request.parent ? { parent: request.parent } : {}),
+      ...this.compactionField(request.harness, undefined),
     })
     this.append(thread, { type: 'thread.created', thread: thread.meta })
     void this.startTurn(thread, { turnId: crypto.randomUUID(), input: request.input, by })
@@ -228,6 +264,9 @@ export class Threads {
       harness: request.harness, switchableHarnesses: this.deps.harnesses.map(({ id }) => id),
       node: this.deps.node, cwd, modelRevision: thread.meta.headSeq + 1,
       model: request.model ?? meta.model, effort: request.effort ?? meta.effort,
+      // A new session: nothing is known of its context yet, and nothing is planned for it
+      ...this.compactionField(request.harness, { ...meta.compaction, plannedAt: undefined }),
+      ...(meta.context ? { context: null } : {}),
     } })
     const lost = request.scratch
       ? 'The folder it worked in went with the old container, so anything it made there is gone.'
@@ -244,13 +283,43 @@ export class Threads {
     return thread.meta
   }
 
-  public update(threadId: string, changes: Pick<Partial<ThreadMeta>, 'title' | 'archived'>): ThreadMeta {
+  /**
+   * `idleCompaction`: compact the thread while it's idle, before its cache runs out (`on`), never (`off`),
+   * or not this time (`skip`: what's planned is called off)
+   */
+  public update(threadId: string, { idleCompaction, ...changes }: Pick<Partial<ThreadMeta>, 'title' | 'archived'> & { idleCompaction?: 'on' | 'off' | 'skip' }): ThreadMeta {
     const thread = this.get(threadId)
     const patch: Partial<ThreadMeta> = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined))
     if (patch.title !== undefined) patch.titleSource = 'user'
-    this.append(thread, { type: 'thread.updated', patch })
+    if (Object.keys(patch).length > 0) this.append(thread, { type: 'thread.updated', patch })
     if (changes.archived && !thread.turn) this.closeSession(thread)
+    if (idleCompaction) {
+      const compaction = thread.meta.compaction
+      if (!compaction?.idle) throw RpcError.invalid('This thread isn’t compacted while idle')
+      if (idleCompaction !== 'skip') {
+        const { idleOff: _off, ...rest } = compaction
+        this.setCompaction(thread, idleCompaction === 'off' ? { ...rest, idleOff: true } : rest)
+      }
+      thread.idleSkipped = idleCompaction === 'skip'
+      if (idleCompaction === 'on') this.planIdleCompaction(thread)
+      else this.cancelIdleCompaction(thread)
+    } else if (changes.archived !== undefined) {
+      // Archived, it's left alone; back again, it may be due one
+      this.planIdleCompaction(thread)
+    }
     return thread.meta
+  }
+
+  /**
+   * Compact the thread's conversation now, in a turn of its own: `manual` for the user, `idle` for this
+   * node, before the cache runs out. Only between turns, and only when there's a conversation to compact
+   */
+  public compact(threadId: string, by: Pubkey, trigger: 'manual' | 'idle' = 'manual'): void {
+    const thread = this.get(threadId)
+    if (!this.adapter(thread.meta.harness).compaction?.manual) throw RpcError.invalid('This thread’s agent can’t be compacted')
+    if (thread.turn) throw RpcError.invalid('Wait for the agent to finish its turn, then compact')
+    if (!thread.session && !this.deps.log.resumeToken(threadId)) throw RpcError.invalid('There’s no conversation to compact yet')
+    void this.startTurn(thread, { turnId: crypto.randomUUID(), input: [], by, compact: trigger })
   }
 
   /**
@@ -265,6 +334,7 @@ export class Threads {
     }
     thread.deleted = true
     thread.queued = []
+    clearTimeout(thread.idleTimer)
     this.threads.delete(threadId)
     this.closeSession(thread)
     for (const channel of thread.subscribers) channel.close()
@@ -296,7 +366,7 @@ export class Threads {
    * Optimistic concurrency: `steer` joins the running turn, so it fails once that turn has ended;
    * `queue` starts the next turn, so it fails if the thread moved on since the sender last looked.
    */
-  public send({ threadId, turnId, input, by, basedOn, mode, selection }: Turn & { threadId: string; basedOn: number; mode: 'steer' | 'queue' }): SendResult {
+  public send({ threadId, turnId, input, by, basedOn, mode, selection, autoCompact }: Turn & { threadId: string; basedOn: number; mode: 'steer' | 'queue' }): SendResult {
     const thread = this.get(threadId)
     // Someone using a page meanwhile isn't the thread moving on: that the message would be news to the agent is
     if (mode === 'queue' && basedOn !== thread.meta.headSeq && (basedOn > thread.meta.headSeq || !this.deps.log.since(threadId, basedOn).every((event) => event.type === 'page.state'))) {
@@ -313,14 +383,15 @@ export class Threads {
     if (mode === 'steer') {
       if (!thread.turn) return { error: 'turn_ended' }
       // A different model needs a fresh turn. Let the current turn finish before resuming the conversation.
-      if (!thread.turn.starting && !changesModel(selection, thread.meta) && thread.session && this.adapter(thread.meta.harness).supports.steer) {
+      // A compaction can't be steered: what's sent meanwhile waits for it, as the next turn
+      if (!thread.turn.starting && !thread.turn.compact && !changesModel(selection, thread.meta) && thread.session && this.adapter(thread.meta.harness).supports.steer) {
         this.append(thread, userMessage(thread.turn.id, input))
         thread.session.send(this.withPageStates(thread, input))
         return { ok: true }
       }
     }
 
-    const turn = { turnId, input, by, selection }
+    const turn: Turn = { turnId, input, by, selection, ...(autoCompact === false ? { autoCompact } : {}) }
     if (thread.turn) thread.queued.push(turn)
     else void this.startTurn(thread, turn)
     return { ok: true }
@@ -350,7 +421,7 @@ export class Threads {
     const thread = this.get(threadId)
     const input: UserInput[] = [{ type: 'text', text }]
     if (answers && thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
-    if (thread.turn && !thread.turn.starting && this.adapter(thread.meta.harness).supports.steer && thread.session) {
+    if (thread.turn && !thread.turn.starting && !thread.turn.compact && this.adapter(thread.meta.harness).supports.steer && thread.session) {
       this.append(thread, userMessage(thread.turn.id, input))
       thread.session.send(this.withPageStates(thread, input))
       return thread.turn.id
@@ -598,13 +669,19 @@ export class Threads {
   }
 
   public stop(): void {
-    for (const thread of this.threads.values()) this.closeSession(thread)
+    for (const thread of this.threads.values()) {
+      clearTimeout(thread.idleTimer)
+      this.closeSession(thread)
+    }
   }
 
-  private async startTurn(thread: Thread, { turnId, input, by, selection }: Turn): Promise<void> {
+  private async startTurn(thread: Thread, { turnId, input, by, selection, autoCompact, compact }: Turn): Promise<void> {
     if (thread.deleted) return
     // Claim the turn before anything awaits, so a send that arrives meanwhile queues behind it
-    thread.turn = { id: turnId, starting: true }
+    thread.turn = { id: turnId, starting: true, ...(compact ? { compact } : {}) }
+    thread.compacted = Boolean(compact)
+    thread.idleSkipped = false
+    this.cancelIdleCompaction(thread)
     const switching = changesModel(selection, thread.meta)
     const handoff = selection?.harness && selection.harness !== thread.meta.harness
     const background = thread.session ? thread.meta.background?.length ?? 0 : 0
@@ -613,21 +690,25 @@ export class Threads {
       this.closeSession(thread)
       this.deps.log.saveResumeToken(thread.meta.id, null)
     }
-    let said = thread.recap
-    if (!said && !thread.session && thread.meta.lastTurn && !this.deps.log.resumeToken(thread.meta.id)) {
+    let said = compact ? undefined : thread.recap
+    if (!said && !compact && !thread.session && thread.meta.lastTurn && !this.deps.log.resumeToken(thread.meta.id)) {
       // Read before appending this message. A restart or a failed handoff without a native token
       // can reconstruct the same context from the log on the next send.
       const previous = recap(this.deps.log.since(thread.meta.id, 0))
       if (previous) said = `(meshd: you are continuing this thread in a new harness session in the same working directory. The prior conversation follows as context.\n\n<conversation>\n${previous}\n</conversation>\n\nThe user’s new message follows.)`
     }
     if (switching) {
+      const harness = selection.harness ?? thread.meta.harness
       this.append(thread, { type: 'thread.updated', patch: {
-        harness: selection.harness ?? thread.meta.harness, model: selection.model,
+        harness, model: selection.model,
         effort: selection.effort, modelRevision: thread.meta.headSeq + 1,
+        // Another harness's context is another matter
+        ...(handoff ? { ...this.compactionField(harness, thread.meta.compaction), context: null } : {}),
       } })
+      if (handoff) thread.context = null
     }
-    this.append(thread, { type: 'turn.started', turnId, input, basedOn: thread.meta.headSeq, by })
-    this.append(thread, userMessage(turnId, input))
+    this.append(thread, { type: 'turn.started', turnId, input, basedOn: thread.meta.headSeq, by, ...(compact ? { origin: 'compact' as const } : {}) })
+    if (!compact) this.append(thread, userMessage(turnId, input))
     thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
     if (thread.deleted || thread.turn?.id !== turnId) return
     // A model or credential change reaches the harness in a new process that resumes the conversation.
@@ -644,8 +725,16 @@ export class Threads {
     thread.turn.starting = false
     // A running harness takes the prompt straight away; a new one says `requesting` once it's up
     this.live(thread, { type: 'thread.activity', activity: thread.session ? 'requesting' : 'starting' })
+    const session = this.session(thread)
+    if (compact) {
+      // What the user left pages in waits for a message: a compaction tells the agent nothing
+      if (session.compact) session.compact()
+      else void this.endTurn(thread, { type: 'turn.ended', status: 'failed', error: 'This agent can’t be compacted' })
+      return
+    }
     thread.recap = undefined
-    this.session(thread).send(this.withPageStates(thread, said ? [{ type: 'text', text: said }, ...input] : input))
+    const skip = autoCompact === false && this.adapter(thread.meta.harness).compaction?.skip
+    session.send(this.withPageStates(thread, said ? [{ type: 'text', text: said }, ...input] : input), skip ? { autoCompact: false } : {})
   }
 
   /**
@@ -656,6 +745,9 @@ export class Threads {
     if (thread.deleted || thread.turn) return
     const turnId = crypto.randomUUID()
     thread.turn = { id: turnId }
+    thread.compacted = false
+    thread.idleSkipped = false
+    this.cancelIdleCompaction(thread)
     this.append(thread, { type: 'turn.started', turnId, input: [], basedOn: thread.meta.headSeq, by: this.deps.node, origin: 'harness' })
     thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
   }
@@ -680,6 +772,8 @@ export class Threads {
     this.settleQuestions(thread, 'expired', this.deps.node)
     const late = [...this.mailboxes.values()].filter((box) => box.threadId === thread.meta.id && box.answers && !box.answers.unanswered)
     this.forgetQuestions(thread.meta.id)
+    // How full the context is as the turn ends, whatever was recorded during it
+    this.recordContext(thread)
     this.append(thread, { type: 'turn.completed', turnId: turn.id, status, usage, error, checkpoint })
     thread.turn = null
     for (const box of late) {
@@ -687,13 +781,106 @@ export class Threads {
       thread.queued.unshift({ turnId: crypto.randomUUID(), input: [{ type: 'text', text }], by: this.deps.node })
     }
     try {
-      this.deps.onTurnEnded?.(thread.meta, status, turn.id)
+      // A compaction isn't a reply: the thread that started this one hears nothing of it
+      if (!turn.compact) this.deps.onTurnEnded?.(thread.meta, status, turn.id)
     } catch (error) {
       console.warn('Reporting the end of a turn failed:', error instanceof Error ? error.message : error)
     }
 
     const next = thread.queued.shift()
     if (next) void this.startTurn(thread, next)
+    else this.planIdleCompaction(thread)
+  }
+
+  /** The `compaction` a thread of this harness has: what the harness can do, and the user's choice, kept */
+  private compactionFor(harness: string, previous: Compaction | null | undefined): Compaction | null {
+    const can = this.deps.harnesses.find((adapter) => adapter.id === harness)?.compaction
+    if (!can || !(can.manual || can.skip || can.idle)) return null
+    return {
+      ...(can.manual ? { manual: true } : {}),
+      ...(can.skip ? { skip: true } : {}),
+      ...(can.idle ? { idle: true } : {}),
+      ...(can.idle && previous?.idleOff ? { idleOff: true } : {}),
+      ...(can.idle && previous?.plannedAt ? { plannedAt: previous.plannedAt } : {}),
+    }
+  }
+
+  /** `compactionFor`, as a patch: null when there's none (JSON keeps that, not undefined), so it replaces what was */
+  private compactionField(harness: string, previous: Compaction | null | undefined): Pick<ThreadMeta, 'compaction'> {
+    return { compaction: this.compactionFor(harness, previous) }
+  }
+
+  /** Record a thread's compaction, if it changed */
+  private setCompaction(thread: Thread, compaction: Compaction | null): void {
+    if (JSON.stringify(compaction) === JSON.stringify(thread.meta.compaction ?? null)) return
+    this.append(thread, { type: 'thread.updated', patch: { compaction } })
+  }
+
+  /**
+   * How full the context is, from the harness. Recorded between turns; during one, only when it has
+   * moved enough to show (a turn's last measure is recorded as it ends, see `recordContext`)
+   */
+  private noteContext(thread: Thread, context: ContextUsage): void {
+    thread.context = context
+    const recorded = thread.meta.context
+    if (!thread.turn) {
+      this.recordContext(thread)
+      this.planIdleCompaction(thread)
+      return
+    }
+    const step = Math.max(2_000, (context.window ?? 200_000) * 0.02)
+    if (!recorded || recorded.window !== context.window || recorded.compactAt !== context.compactAt || Math.abs(context.tokens - recorded.tokens) >= step) this.recordContext(thread)
+  }
+
+  /** Record the latest measure of the context, if it isn't already */
+  private recordContext(thread: Thread): void {
+    if (!thread.context || JSON.stringify(thread.context) === JSON.stringify(thread.meta.context)) return
+    this.append(thread, { type: 'thread.updated', patch: { context: thread.context } })
+  }
+
+  /**
+   * Plan to compact an idle thread shortly before its prompt cache runs out, so the next message
+   * doesn't read its whole context in again at full price: only one whose harness can and whose user
+   * hasn't said not to, whose context is big enough to be worth it, and not straight after compacting.
+   * Recorded (`compaction.plannedAt`), for the app to say so and offer to call it off, and so the
+   * server doesn't suspend its container meanwhile. Anything else calls off what was planned
+   */
+  private planIdleCompaction(thread: Thread): void {
+    const { compaction, archived } = thread.meta
+    const context = thread.context ?? thread.meta.context
+    const expires = context?.cacheExpiresAt
+    const minimum = this.deps.idleCompactMinTokens ?? IDLE_COMPACT_MIN_TOKENS
+    const left = expires === undefined ? 0 : expires - Date.now()
+    const lead = Math.min(IDLE_COMPACT_LEAD_MS.most, Math.max(IDLE_COMPACT_LEAD_MS.least, left / 10))
+    const due = (compaction?.plannedAt && compaction.plannedAt < (expires ?? 0)) ? compaction.plannedAt : (expires ?? 0) - lead
+    const worth = compaction?.idle && !compaction.idleOff && !archived && !thread.deleted && !thread.turn && !thread.compacted && !thread.idleSkipped
+      && context && context.tokens >= minimum && due > Date.now() + 1_000
+    if (!worth) return this.cancelIdleCompaction(thread)
+    clearTimeout(thread.idleTimer)
+    thread.idleTimer = setTimeout(() => this.compactIdle(thread, due), due - Date.now())
+    thread.idleTimer.unref?.()
+    if (compaction.plannedAt !== due) this.setCompaction(thread, { ...compaction, plannedAt: due })
+  }
+
+  /** What was planned is called off: a turn started, or the user said not to */
+  private cancelIdleCompaction(thread: Thread): void {
+    clearTimeout(thread.idleTimer)
+    thread.idleTimer = undefined
+    const compaction = thread.meta.compaction
+    if (compaction?.plannedAt === undefined) return
+    const { plannedAt: _planned, ...rest } = compaction
+    this.setCompaction(thread, rest)
+  }
+
+  private compactIdle(thread: Thread, due: number): void {
+    thread.idleTimer = undefined
+    if (thread.meta.compaction?.plannedAt !== due || thread.turn || thread.deleted) return
+    try {
+      this.compact(thread.meta.id, this.deps.node, 'idle')
+    } catch (error) {
+      console.warn(`Couldn’t compact thread ${thread.meta.id} while idle:`, error instanceof Error ? error.message : error)
+      this.cancelIdleCompaction(thread)
+    }
   }
 
   /** The thread's harness session, started (or resumed) on first use */
@@ -745,6 +932,10 @@ export class Threads {
         this.setBackground(thread, event.tasks)
         continue
       }
+      if (event.type === 'context') {
+        this.noteContext(thread, event.context)
+        continue
+      }
       // A turn the harness started itself; while one of ours runs, what it does belongs to that one
       if (event.type === 'turn.began') {
         await this.beginHarnessTurn(thread)
@@ -769,7 +960,7 @@ export class Threads {
         default:
           this.append(thread, event.type === 'approval.requested'
             ? { ...event, turnId: turn.id }
-            : { ...event, turnId: turn.id, item: this.saveImage(thread.meta.id, event.item) })
+            : { ...event, turnId: turn.id, item: this.saveImage(thread.meta.id, idleCompaction(turn, event.item)) })
       }
     }
     // The harness exited. A turn in flight failed; the next send starts a fresh session that resumes.
@@ -906,6 +1097,12 @@ export class Threads {
     if (!adapter) throw new RpcError(-32602, `This node can’t run ${id}`)
     return adapter
   }
+}
+
+/** A compaction this node started while the thread was idle says so: to its harness, it was just asked for */
+function idleCompaction(turn: NonNullable<Thread['turn']>, item: Item): Item {
+  if (turn.compact !== 'idle' || item.kind !== 'notice' || item.code !== 'compacted' || !item.compaction) return item
+  return { ...item, compaction: { ...item.compaction, trigger: 'idle' } }
 }
 
 export function applyDelta(item: Item | undefined, { field, chunk }: Extract<LiveEvent, { type: 'item.delta' }>): void {

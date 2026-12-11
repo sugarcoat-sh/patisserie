@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { ApprovalPolicy, Decision, HarnessInfo, Item, LimitWindow, ModelInfo, Question, QuestionAnswers, Usage, UserInput } from '@patisserie/core'
+import type { ApprovalPolicy, ContextUsage, Decision, HarnessInfo, Item, LimitWindow, ModelInfo, Question, QuestionAnswers, Usage, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../../async-queue'
 import { agentHome } from '../../thread-user'
@@ -31,6 +31,8 @@ import type { RateLimitWindow } from './protocol/v2/RateLimitWindow'
 import type { ReasoningSummaryTextDeltaNotification } from './protocol/v2/ReasoningSummaryTextDeltaNotification'
 import type { ReasoningTextDeltaNotification } from './protocol/v2/ReasoningTextDeltaNotification'
 import type { SandboxMode } from './protocol/v2/SandboxMode'
+import type { ThreadCompactStartParams } from './protocol/v2/ThreadCompactStartParams'
+import type { ThreadCompactStartResponse } from './protocol/v2/ThreadCompactStartResponse'
 import type { ThreadItem } from './protocol/v2/ThreadItem'
 import type { ThreadNameUpdatedNotification } from './protocol/v2/ThreadNameUpdatedNotification'
 import type { ThreadResumeParams } from './protocol/v2/ThreadResumeParams'
@@ -62,6 +64,7 @@ type Requests = {
   'turn/start': [TurnStartParams, TurnStartResponse]
   'turn/steer': [TurnSteerParams, unknown]
   'turn/interrupt': [TurnInterruptParams, unknown]
+  'thread/compact/start': [ThreadCompactStartParams, ThreadCompactStartResponse]
   'model/list': [ModelListParams, ModelListResponse]
   'account/rateLimits/read': [undefined, GetAccountRateLimitsResponse]
   'account/read': [{ refreshToken: boolean }, GetAccountResponse]
@@ -130,6 +133,8 @@ export class CodexHarness implements HarnessAdapter {
   public readonly id = 'codex'
   public readonly supports = { steer: true, approvals: true, resume: true }
   public readonly asks = true
+  /** Codex compacts when asked, but can't be kept from it for a turn, nor says how long its cache lasts */
+  public readonly compaction = { manual: true, skip: false, idle: false }
 
   private readonly installer: Installer
   private models: { at: number; list: ModelInfo[] } | null = null
@@ -282,6 +287,10 @@ class CodexSession implements HarnessSession {
   /** What the thread's model costs on OpenAI's API, to price its turns; undefined for another provider's model, or one we don't know */
   private price: Price | undefined
   private plan: Item | null = null
+  /** How full the context is, as last reported */
+  private context: ContextUsage | undefined
+  /** A compaction was asked for (`compact`): the next one is the user's */
+  private compactAsked = false
   private readonly approvals = new Map<string, (decision: Decision) => void>()
   /** request_user_input calls waiting on the user, by request id */
   private readonly questions = new Map<string, (answers: QuestionAnswers) => void>()
@@ -307,6 +316,17 @@ class CodexSession implements HarnessSession {
       if (this.activeTurn) await server.request('turn/steer', { threadId, input: codexInput, expectedTurnId: this.activeTurn })
       else this.activeTurn = (await server.request('turn/start', { threadId, input: codexInput, model: this.options.model, effort: this.options.effort })).turn.id
     }).catch((error: Error) => this.events.push({ type: 'turn.ended', status: 'failed', error: error.message }))
+  }
+
+  /** Codex's compaction runs as a turn of its own, which it reports like any other */
+  public compact(): void {
+    this.compactAsked = true
+    void this.ready
+      .then(({ server, threadId }) => server.request('thread/compact/start', { threadId }))
+      .catch((error: Error) => {
+        this.compactAsked = false
+        this.events.push({ type: 'turn.ended', status: 'failed', error: `Couldn’t compact: ${error.message}` })
+      })
   }
 
   public async interrupt(): Promise<void> {
@@ -364,6 +384,7 @@ class CodexSession implements HarnessSession {
       case 'turn/plan/updated':
         return this.updatePlan(notification.params)
       case 'item/started': {
+        if (notification.params.item.type === 'contextCompaction') return this.compaction(notification.params.item.id, false)
         const item = this.withoutSecrets(toItem(notification.params.item))
         if (!item) return
         const working = item.kind === 'command' || item.kind === 'tool_call' ? 'running_tool' : 'thinking'
@@ -371,6 +392,7 @@ class CodexSession implements HarnessSession {
         return this.events.push({ type: 'item.started', item })
       }
       case 'item/completed': {
+        if (notification.params.item.type === 'contextCompaction') return this.compaction(notification.params.item.id, true)
         const item = this.withoutSecrets(toItem(notification.params.item))
         if (item) this.events.push({ type: 'item.completed', item })
         // Images an MCP tool returned (a screenshot), shown beside the call
@@ -390,11 +412,25 @@ class CodexSession implements HarnessSession {
         return
       }
       case 'thread/tokenUsage/updated': {
-        const { total } = notification.params.tokenUsage
+        const { total, last, modelContextWindow } = notification.params.tokenUsage
         this.total = total
         this.usage = turnUsage(total, this.totalAtTurnStart, this.price)
+        // Its latest request: everything it sent, and what came back
+        this.context = { tokens: last.totalTokens, ...(modelContextWindow ? { window: modelContextWindow } : {}) }
+        this.events.push({ type: 'context', context: this.context })
       }
     }
+  }
+
+  /** Codex compacting the conversation: by itself as the context filled up, or because it was asked to */
+  private compaction(id: string, done: boolean): void {
+    const compaction = { trigger: this.compactAsked ? 'manual' as const : 'auto' as const, ...(this.context ? { before: this.context.tokens } : {}) }
+    if (done) this.compactAsked = false
+    else this.events.push({ type: 'thread.activity', activity: 'thinking' })
+    this.events.push({
+      type: done ? 'item.completed' : 'item.started',
+      item: { id, kind: 'notice', level: 'info', code: 'compacted', compaction, status: done ? 'completed' : 'in_progress', text: done ? 'Compacted the conversation to free up context.' : 'Compacting the conversation…' },
+    })
   }
 
   private withoutSecrets(item: Item | null): Item | null {
@@ -504,7 +540,7 @@ export function toItem(item: ThreadItem): Item | null {
     case 'imageView':
       return { ...base, status: 'completed', kind: 'image', source: 'viewed', path: item.path }
     case 'contextCompaction':
-      return { ...base, status: 'completed', kind: 'notice', level: 'info', text: 'Compacted the conversation to free up context.' }
+      return { ...base, status: 'completed', kind: 'notice', level: 'info', code: 'compacted', compaction: { trigger: 'auto' }, text: 'Compacted the conversation to free up context.' }
     default:
       // Unknown to us, but still shown, generically
       return { ...base, status: item.completedAtMs ? 'completed' : 'in_progress', kind: 'tool_call', name: item.type, input: item }

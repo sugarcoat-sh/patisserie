@@ -1,4 +1,4 @@
-import type { ApprovalPolicy, ApprovalRequest, BackgroundTask, Decision, HarnessId, HarnessInfo, HarnessLimits, Item, LiveEvent, Question, QuestionAnswers, TurnStatus, Usage, UserInput } from '@patisserie/core'
+import type { ApprovalPolicy, ApprovalRequest, BackgroundTask, ContextUsage, Decision, HarnessId, HarnessInfo, HarnessLimits, Item, LiveEvent, Question, QuestionAnswers, TurnStatus, Usage, UserInput } from '@patisserie/core'
 
 /**
  * What an adapter reports while a harness runs: items, live deltas, approval requests, and the end
@@ -20,6 +20,11 @@ export type HarnessEvent =
   | { type: 'turn.began' }
   /** What the agent has running in the background now, replacing what was said before. May come between turns */
   | { type: 'background'; tasks: BackgroundTask[] }
+  /**
+   * How full the context is now, replacing what was said before. May come between turns (a compaction),
+   * and often during one: Threads decides what's worth recording
+   */
+  | { type: 'context'; context: ContextUsage }
   | LiveEvent
 
 export type StartOptions = {
@@ -43,6 +48,12 @@ export interface HarnessAdapter {
   readonly supports: HarnessInfo['supports']
   /** The harness has a tool of its own for asking the user questions (`question.asked`); one without is told about `meshd ask-user` */
   readonly asks?: boolean
+  /**
+   * What it lets the user do about compaction: compact now (`HarnessSession.compact`), skip compacting
+   * by itself for a turn (`TurnOptions.autoCompact`), and be compacted while idle, before its cache runs
+   * out (it then reports `cacheExpiresAt`, and compacts with `compact`). Absent: none of them
+   */
+  readonly compaction?: { manual: boolean; skip: boolean; idle: boolean }
   /** `env` is the credentials the harness would run with */
   probe(env: Record<string, string>): Promise<HarnessInfo>
   start(options: StartOptions): HarnessSession
@@ -72,13 +83,24 @@ export interface LoginFlow {
   cancel(): void
 }
 
+/** How a turn should go, beyond its input */
+export type TurnOptions = {
+  /** False: don't compact the conversation by itself during this turn, however full the context gets */
+  autoCompact?: boolean
+}
+
 /** One running harness conversation. It outlives turns: each `send` while idle starts the next one */
 export interface HarnessSession {
   readonly events: AsyncIterable<HarnessEvent>
   /** Known once the harness has started */
   readonly resumeToken: string | undefined
-  /** Sent while a turn runs, input steers it */
-  send(input: UserInput[]): void
+  /** Sent while a turn runs, input steers it (and `options` don't apply) */
+  send(input: UserInput[], options?: TurnOptions): void
+  /**
+   * Compact the conversation, as a turn of its own: it reports the compaction's notice, then
+   * `turn.ended`. Only while idle, and only for an adapter whose `compaction` says `manual`
+   */
+  compact?(): void
   interrupt(): Promise<void>
   respond(approvalId: string, decision: Decision): void
   /** The user's answer to a question the harness asked (`question.asked`). Only for harnesses that ask */

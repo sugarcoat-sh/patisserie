@@ -115,6 +115,65 @@ export type ThreadMeta = {
    * absent: nothing. Absent from nodes from before it was reported
    */
   background?: BackgroundTask[]
+  /**
+   * How full the agent's context is, as its harness last said. Absent or null: it doesn't say (null once
+   * a new session has said nothing yet), or a node from before
+   */
+  context?: ContextUsage | null
+  /**
+   * What can be done about compacting the thread's conversation, and what's planned. Absent or null:
+   * nothing (its harness can't, or a node from before)
+   */
+  compaction?: Compaction | null
+}
+
+/**
+ * How much of the model's context window the conversation takes, as the harness last measured it: the
+ * system prompt, tools and conversation, as of its latest request
+ */
+export type ContextUsage = {
+  tokens: number
+  /** The most it can hold (the model's window, or a smaller one the harness keeps to). Absent: the harness doesn't say */
+  window?: number
+  /** The harness compacts the conversation by itself once it passes this many tokens. Absent: it doesn't, or doesn't say when */
+  compactAt?: number
+  /**
+   * When the provider's prompt cache of this context runs out, if no request uses it first (epoch ms).
+   * A turn after that reads the whole context in again at full price. Absent: not known
+   */
+  cacheExpiresAt?: number
+}
+
+/**
+ * Compacting a thread: summarizing its conversation so far, to free up context. A harness compacts by
+ * itself when the context fills up; these are the user's say in it
+ */
+export type Compaction = {
+  /** It can be compacted now (`thread.compact`) */
+  manual?: boolean
+  /** Compacting by itself can be turned off for a turn (`turn.send`'s `autoCompact: false`) */
+  skip?: boolean
+  /**
+   * Its node compacts it while it's idle, shortly before the prompt cache runs out, so the next message
+   * doesn't read the whole conversation in again (see `plannedAt`)
+   */
+  idle?: boolean
+  /** The user turned compacting while idle off for this thread (`thread.update`'s `idleCompaction`) */
+  idleOff?: boolean
+  /** Its node will compact it then (epoch ms), unless a turn starts first or the user says not to */
+  plannedAt?: number
+}
+
+/** What a compaction did, on its notice */
+export type CompactionResult = {
+  /**
+   * What started it: the harness, as the context filled up (`auto`); the user (`manual`); or the node,
+   * before the prompt cache ran out (`idle`)
+   */
+  trigger: 'auto' | 'manual' | 'idle'
+  /** Tokens in the context before, and after, when the harness says */
+  before?: number
+  after?: number
 }
 
 /** Something a thread's agent left running in the background */
@@ -175,16 +234,17 @@ export type Item = ItemBase & (
    * Something meshd tells the user. `code` says which, for an app that shows it its own way; one from
    * before it (or that doesn't know the code) shows `text`
    */
-  | { kind: 'notice'; level: 'info' | 'warn' | 'error'; text: string; code?: NoticeCode }
+  | { kind: 'notice'; level: 'info' | 'warn' | 'error'; text: string; code?: NoticeCode; compaction?: CompactionResult }
   | ({ kind: 'image' } & ImageItem)
 )
 
 /**
  * A notice an app may show its own way. `container_rebuilt`: the thread's container was lost (removed,
  * say), so its server started a new one and gave it the conversation; what was in the old one outside
- * the thread's folder is gone
+ * the thread's folder is gone. `compacted`: the conversation was compacted (`compaction` says how); in
+ * progress while it's being compacted, and failed if it couldn't be
  */
-export type NoticeCode = 'container_rebuilt'
+export type NoticeCode = 'container_rebuilt' | 'compacted'
 
 /**
  * A page the agent made to show the user (`meshd show-page`): a chart, an interactive demo, a mockup.
@@ -287,10 +347,11 @@ export type ThreadEvent =
   | { type: 'thread.updated'; patch: Partial<ThreadMeta> }
   /**
    * `origin: 'harness'`: the agent started this turn itself, with no message (a background task it
-   * was watching fired or finished); `input` is empty and `by` is the thread's node. Absent: a turn
-   * someone sent
+   * was watching fired or finished); `input` is empty and `by` is the thread's node. `origin:
+   * 'compact'`: a turn that only compacts the conversation, asked for by `by` (the user, or the node
+   * itself while the thread was idle); `input` is empty. Absent: a turn someone sent
    */
-  | { type: 'turn.started'; turnId: string; input: UserInput[]; basedOn: number; by: Pubkey; origin?: 'harness' }
+  | { type: 'turn.started'; turnId: string; input: UserInput[]; basedOn: number; by: Pubkey; origin?: 'harness' | 'compact' }
   | { type: 'turn.completed'; turnId: string; status: TurnStatus; usage?: Usage; error?: string; checkpoint?: { before: string; after: string } }
   | { type: 'item.started'; turnId: string; item: Item }
   | { type: 'item.completed'; turnId: string; item: Item }
@@ -365,12 +426,17 @@ export type ThreadsMessage =
  */
 export type DeletedThread = { id: string; deletedAt: number }
 
+const QUIET_PATCH = new Set<string>(['context', 'compaction'] satisfies (keyof ThreadMeta)[])
+
 /** How each durable event changes a thread's summary. The node keeps its ThreadMeta this way; clients follow along */
 export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
   const next = { ...meta, headSeq: event.seq, updatedAt: event.ts }
   switch (event.type) {
     case 'thread.created': return { ...event.thread, headSeq: event.seq, updatedAt: event.ts }
-    case 'thread.updated': return { ...next, ...event.patch }
+    // How full the context is, and what's planned for it, isn't news of the thread: it doesn't move it up the list
+    case 'thread.updated': return Object.keys(event.patch).every((key) => QUIET_PATCH.has(key))
+      ? { ...meta, headSeq: event.seq, ...event.patch }
+      : { ...next, ...event.patch }
     case 'turn.started': return { ...next, activity: 'thinking' }
     case 'turn.completed': return { ...next, activity: 'idle', lastTurn: event.status, ...(event.usage ? { usage: addUsage(meta.usage, event.usage) } : {}) }
     case 'approval.requested': return { ...next, activity: 'awaiting_approval' }

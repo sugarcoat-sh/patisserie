@@ -96,7 +96,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
     return childOf(threadId)
   }
   /** A thread method: ours handles it here, a child's is passed on to the child */
-  const onThread = <M extends 'thread.diff' | 'turn.interrupt' | 'approval.respond' | 'secret.provide' | 'question.answer' | 'page.state'>(method: M, here: Handlers<Api, Caller>[M]) =>
+  const onThread = <M extends 'thread.diff' | 'thread.compact' | 'turn.interrupt' | 'approval.respond' | 'secret.provide' | 'question.answer' | 'page.state'>(method: M, here: Handlers<Api, Caller>[M]) =>
     (async (params: Parameters<Api[M]>[0], caller: Caller) => {
       const child = await childOrAdopt(params.threadId, caller.pubkey)
       return child ? callChild!(child, caller.pubkey, method, params) : here(params as never, caller)
@@ -136,11 +136,13 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
 
       'thread.list': ({ updatedSince }) => threads.list(updatedSince),
       'thread.create': (request, caller) => threads.create(request, caller.pubkey),
-      'thread.update': async ({ threadId, title, archived }, caller) => {
+      'thread.update': async ({ threadId, title, archived, idleCompaction }, caller) => {
         const child = await childOrAdopt(threadId, caller.pubkey)
-        if (!child) return threads.update(threadId, { title, archived })
-        // A new title is the child's to record. An archive is kept here, for every client now, and the child hears when it's up
-        if (title !== undefined) children!.report(child, await callChild!(child, caller.pubkey, 'thread.update', { threadId, title }))
+        if (!child) return threads.update(threadId, { title, archived, idleCompaction })
+        // A new title, and compacting while idle, are the child's to record. An archive is kept here, for every client now, and the child hears when it's up
+        if (title !== undefined || idleCompaction !== undefined) {
+          children!.report(child, await callChild!(child, caller.pubkey, 'thread.update', { threadId, ...(title !== undefined ? { title } : {}), ...(idleCompaction ? { idleCompaction } : {}) }))
+        }
         if (archived !== undefined) children!.archive(threadId, archived, caller.pubkey)
         return children!.meta(threadId)!
       },
@@ -163,6 +165,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
         }
       },
       'thread.diff': onThread('thread.diff', async ({ threadId, turnId }) => ({ files: await threads.diff(threadId, turnId) })),
+      'thread.compact': onThread('thread.compact', ({ threadId }, caller) => threads.compact(threadId, caller.pubkey)),
 
       'turn.send': async (request, caller) => {
         const child = await childOrAdopt(request.threadId, caller.pubkey)

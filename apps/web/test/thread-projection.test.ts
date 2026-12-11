@@ -236,3 +236,29 @@ test('a question that comes before the tool call asking it still shows in the ca
   const parts = projectMessages('t', events, new Map(), new Map()).at(-1)?.parts
   expect(parts?.map((part) => part.type)).toEqual(['text', 'question'])
 })
+
+test('a compaction shows as its own line: mid-turn among the agent’s steps, and a compaction turn as that alone', () => {
+  const compacted = (status: Item['status'], trigger: 'auto' | 'manual'): Item => ({
+    id: `c-${trigger}`, kind: 'notice', level: 'info', code: 'compacted', text: 'Compacted', status,
+    compaction: { trigger, before: 180_000, after: 30_000 },
+  })
+  const events = [
+    at(0, { type: 'turn.started', turnId: 'x', input: [], basedOn: 0, by: 'me' }),
+    at(0, { type: 'item.completed', turnId: 'x', item: user('u', 'refactor it') }),
+    at(1_000, { type: 'item.started', turnId: 'x', item: compacted('in_progress', 'auto') }),
+    at(9_000, { type: 'item.completed', turnId: 'x', item: compacted('completed', 'auto') }),
+    at(9_000, { type: 'item.completed', turnId: 'x', item: { id: 'a', kind: 'assistant_message', status: 'completed', text: 'done' } }),
+    at(10_000, { type: 'turn.completed', turnId: 'x', status: 'completed' }),
+    at(20_000, { type: 'turn.started', turnId: 'y', input: [], basedOn: 0, by: 'me', origin: 'compact' }),
+    at(20_000, { type: 'item.started', turnId: 'y', item: compacted('in_progress', 'manual') }),
+  ]
+  const [, reply, compaction] = projectMessages('t', events, new Map(), new Map())
+  expect(reply?.parts[0]).toMatchObject({ type: 'notice', code: 'compacted', state: 'done', compaction: { trigger: 'auto', before: 180_000, after: 30_000 } })
+  expect(reply?.compaction).toBeUndefined()
+  // No message of the user's starts it, and it's still going
+  expect(compaction).toMatchObject({ role: 'assistant', compaction: true, parts: [{ type: 'notice', state: 'working' }] })
+
+  // A compaction turn that ended without its notice ending: it ended with the turn
+  const done = projectMessages('t', [...events, at(30_000, { type: 'turn.completed', turnId: 'y', status: 'failed', error: 'Not enough messages to compact' })], new Map(), new Map())
+  expect(done.at(-1)).toMatchObject({ compaction: true, parts: [{ type: 'notice', state: 'error' }], turn: { status: 'failed', error: 'Not enough messages to compact' } })
+})

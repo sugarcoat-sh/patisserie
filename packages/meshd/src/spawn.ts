@@ -142,7 +142,8 @@ export class Spawner {
    *  - A running child whose threads are all archived, or all idle for `idleMs`, is suspended: its
    *    container stops but stays, and starts again the next time something asks it to act (`wake`).
    *    A thread whose agent left something running in the background (a monitor, say) isn't idle:
-   *    that may start a turn of its own, and suspending the container would stop it
+   *    that may start a turn of its own, and suspending the container would stop it. Nor is one its
+   *    node plans to compact (`compaction.plannedAt`) before its cache runs out
    *  - A child whose record will lapse soon is re-registered, so a long-lived thread stays a member
    */
   public async sweep(): Promise<void> {
@@ -167,7 +168,9 @@ export class Spawner {
       }
       if (child.state !== 'running' || !runtime.suspend) continue
       const threads = threadsOf?.(child.node) ?? []
-      if (threads.length === 0 || threads.some((thread) => !thread.archived && (thread.activity !== 'idle' || Boolean(thread.background?.length)))) continue
+      // Nor one its node will compact before the cache runs out: suspended, it wouldn't
+      const busy = (thread: ThreadMeta) => thread.activity !== 'idle' || Boolean(thread.background?.length) || (thread.compaction?.plannedAt ?? 0) > Date.now()
+      if (threads.length === 0 || threads.some((thread) => !thread.archived && busy(thread))) continue
       const lastActive = Math.max(this.wokenAt.get(child.node) ?? 0, ...threads.map((thread) => thread.updatedAt))
       const archived = threads.every((thread) => thread.archived)
       if (archived || (idleMs > 0 && Date.now() - lastActive > idleMs)) {

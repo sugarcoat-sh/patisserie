@@ -26,6 +26,8 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
   const turns = turnTimings(events)
   /** Turns the agent started itself: no message of the user's begins them, so their first reply says why */
   const woken = new Set<string>()
+  /** Turns that only compacted the conversation */
+  const compactions = new Set<string>()
   /**
    * Questions, by request id; and those asked by a tool call (Claude's AskUserQuestion), by the call,
    * which they're shown in place of. The question can come before its call (the harness asks while
@@ -38,6 +40,7 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
   const pageStates = new Map<string, unknown>()
   for (const event of events) {
     if (event.type === 'turn.started' && event.origin === 'harness') woken.add(event.turnId)
+    if (event.type === 'turn.started' && event.origin === 'compact') compactions.add(event.turnId)
     if (event.type === 'page.state') {
       pageStates.set(event.itemId, event.state)
       continue
@@ -87,6 +90,7 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
   const reply = (id: string, at: number, turnId: string): Message => {
     const message: Message = { id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'assistant', parts: [], createdAt: at, turnId, turnDone: Boolean(turns.get(turnId)?.ended) }
     if (woken.has(turnId) && !lastOfTurn.has(turnId)) message.woken = true
+    if (compactions.has(turnId)) message.compaction = true
     messages.push(message)
     return message
   }
@@ -125,7 +129,10 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
     // Nothing from the agent (it failed before replying, say): an empty reply carries the footer
     if (!last || last.role === 'user') {
       const after = last ? messages.indexOf(last) + 1 : messages.length
-      last = { id: `${turnId}:end`, threadId, parentId: last?.id ?? null, role: 'assistant', parts: [], createdAt: ended.at, turnId, turnDone: true, ...(woken.has(turnId) && !last ? { woken: true } : {}) }
+      last = {
+        id: `${turnId}:end`, threadId, parentId: last?.id ?? null, role: 'assistant', parts: [], createdAt: ended.at, turnId, turnDone: true,
+        ...(woken.has(turnId) && !last ? { woken: true } : {}), ...(compactions.has(turnId) ? { compaction: true } : {}),
+      }
       messages.splice(after, 0, last)
     }
     last.turn = { status: ended.status, durationMs: workedMs(timing), error: ended.error, ...(ended.usage ? { usage: ended.usage } : {}) }
@@ -212,7 +219,13 @@ function itemPart(item: Item, approvalId: string | undefined, durationMs: number
   switch (item.kind) {
     case 'assistant_message': return { type: 'text', text: item.text }
     case 'reasoning': return { type: 'reasoning', text: item.text ?? item.summary ?? '', durationMs }
-    case 'notice': return item.code === 'container_rebuilt' ? { type: 'notice', id: item.id, code: item.code, text: item.text } : { type: 'text', text: item.text }
+    case 'notice': return item.code === 'container_rebuilt' || item.code === 'compacted'
+      ? {
+          type: 'notice', id: item.id, code: item.code, text: item.text,
+          state: item.status === 'in_progress' ? 'working' : item.status === 'failed' ? 'error' : 'done',
+          ...(item.compaction ? { compaction: item.compaction } : {}),
+        }
+      : { type: 'text', text: item.text }
     case 'user_message': return { type: 'text', text: '' }
     case 'command': return tool('command', 'Bash', { command: item.command, ...(item.cwd ? { cwd: item.cwd } : {}) }, item.output, item.exitCode === undefined ? {} : { exitCode: item.exitCode })
     case 'file_change': return tool('edit', 'Edit', { ...rawInput, file: item.changes.map((change) => change.path).join(', ') }, undefined, { changes: item.changes })

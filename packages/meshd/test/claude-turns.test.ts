@@ -101,3 +101,62 @@ describe('ClaudeTurns', () => {
     expect(feed(turns, state('running'), result(), state('idle'))).toMatchObject([{ type: 'turn.ended', status: 'completed' }])
   })
 })
+
+describe('ClaudeTurns compaction and context', () => {
+  const compacting = () => message({ type: 'system', subtype: 'status', status: 'compacting', uuid: 'c1' })
+  const boundary = (trigger: 'auto' | 'manual', before = 180_000, after = 30_000) =>
+    message({ type: 'system', subtype: 'compact_boundary', uuid: 'b1', compact_metadata: { trigger, pre_tokens: before, post_tokens: after } })
+  const request = (usage: Record<string, unknown>, parent: string | null = null) => message({
+    type: 'assistant', parent_tool_use_id: parent,
+    message: { id: `m${++messages}`, content: [], usage: { input_tokens: 10, output_tokens: 90, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 900, ...usage } },
+  })
+
+  it('shows a compaction as it happens, and what it left of the context', () => {
+    const turns = new ClaudeTurns()
+    turns.sent()
+    expect(feed(turns, state('running'), compacting())).toMatchObject([
+      { type: 'thread.activity', activity: 'thinking' },
+      { type: 'item.started', item: { id: 'compact:c1', kind: 'notice', code: 'compacted', status: 'in_progress', compaction: { trigger: 'auto' } } },
+    ])
+    expect(feed(turns, boundary('auto'))).toMatchObject([
+      { type: 'context', context: { tokens: 30_000 } },
+      { type: 'item.completed', item: { id: 'compact:c1', status: 'completed', compaction: { trigger: 'auto', before: 180_000, after: 30_000 }, text: expect.stringContaining('180k to 30k') } },
+    ])
+  })
+
+  it('a compaction asked for is the user’s, and one that fails says why', () => {
+    const turns = new ClaudeTurns()
+    turns.sent()
+    turns.compactRequested()
+    feed(turns, state('running'), compacting())
+    expect(feed(turns, message({ type: 'system', subtype: 'status', status: null, compact_result: 'failed', compact_error: 'Not enough messages', uuid: 'x' }))).toMatchObject([
+      { type: 'item.completed', item: { id: 'compact:c1', status: 'failed', level: 'warn', compaction: { trigger: 'manual' }, text: 'Couldn’t compact the conversation: Not enough messages' } },
+    ])
+    // The next one is Claude's own again
+    expect(feed(turns, boundary('auto')).at(-1)).toMatchObject({ item: { compaction: { trigger: 'auto' } } })
+  })
+
+  it('a compaction between turns is shown with the turn it starts', () => {
+    const turns = new ClaudeTurns()
+    expect(feed(turns, compacting(), boundary('auto')).map((event) => event.type)).toEqual(['context'])
+    expect(types(feed(turns, state('running')))).toEqual(['turn.began', 'thread.activity', 'item.started', 'item.completed'])
+  })
+
+  it('measures the context from the conversation’s own requests, not its subagents’, and when its cache runs out', () => {
+    const turns = new ClaudeTurns()
+    turns.cacheTtlMs = 5 * 60_000
+    turns.sent()
+    const [measured] = feed(turns, state('running'), request({ cache_creation: { ephemeral_1h_input_tokens: 900, ephemeral_5m_input_tokens: 0 } }))
+    expect(measured).toMatchObject({ type: 'context', context: { tokens: 101_000 } })
+    // Its writes were cached for an hour
+    const expires = (measured as Extract<HarnessEvent, { type: 'context' }>).context.cacheExpiresAt!
+    expect(expires - Date.now()).toBeGreaterThan(55 * 60_000)
+    expect(feed(turns, request({ input_tokens: 50_000 }, 'task-1'))).toEqual([])
+    // The same again is nothing new
+    expect(feed(turns, request({}))).toEqual([])
+    // What Claude Code measures keeps when its cache runs out, and where it compacts while that's off for the turn
+    expect(turns.measured({ tokens: 101_500, window: 200_000, compactAt: 167_000 })).toMatchObject({ context: { window: 200_000, compactAt: 167_000 } })
+    expect(turns.measured({ tokens: 101_500, window: 200_000, keepCompactAt: true })).toBeUndefined()
+    expect(turns.measured({ tokens: 101_500, window: 200_000 })).toMatchObject({ context: { tokens: 101_500 } })
+  })
+})

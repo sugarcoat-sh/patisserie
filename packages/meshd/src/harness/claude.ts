@@ -12,7 +12,7 @@ import type {
 
 import {
   addUsage,
-  type Activity, type ApprovalPolicy, type BackgroundTask, type Decision, type HarnessInfo, type Item, type LimitWindow, type ModelInfo, type Question, type QuestionAnswers, type UserInput,
+  type Activity, type ApprovalPolicy, type BackgroundTask, type CompactionResult, type ContextUsage, type Decision, type HarnessInfo, type Item, type LimitWindow, type ModelInfo, type Question, type QuestionAnswers, type UserInput,
 } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
@@ -20,7 +20,7 @@ import { sleep, which } from '../platform'
 import { describeAnswers } from '../threads/questions'
 import { agentHome, asThreadUser, threadUser } from '../thread-user'
 import { startClaudeLogin } from './claude-login'
-import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions } from './harness'
+import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions, TurnOptions } from './harness'
 import { imagesIn, isImagePath } from './images'
 
 type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
@@ -184,6 +184,7 @@ export class ClaudeHarness implements HarnessAdapter {
   public readonly id = 'claude'
   public readonly supports = { steer: true, approvals: true, resume: true }
   public readonly asks = true
+  public readonly compaction = { manual: true, skip: true, idle: true }
   private readonly harnessDir: string | undefined
   private sdk: Promise<ClaudeSdk> | undefined
   private readonly limitsDir: string | undefined
@@ -318,23 +319,55 @@ class ClaudeSession implements HarnessSession {
   private readonly cwd: string
   private title: string | undefined
   private closed = false
+  /** Compacting by itself is off for the turn running (`TurnOptions.autoCompact`) */
+  private autoCompactOff = false
+  /**
+   * Input waits behind a change of settings (turning compacting off for its turn), so the turn starts
+   * with it in force
+   */
+  private settled: Promise<unknown> = Promise.resolve()
 
   public constructor(sdk: Promise<ClaudeSdk>, options: StartOptions) {
     this.resumeToken = options.resume
     this.approval = options.approval
     this.cwd = options.cwd
     this.sdk = sdk
+    this.turns.cacheTtlMs = cacheTtlFor(options.env)
     this.query = sdk.then((loaded) => loaded.query({ prompt: this.input, options: this.queryOptions(options) }))
     void this.pump()
   }
 
-  public send(input: UserInput[]): void {
+  public send(input: UserInput[], options?: TurnOptions): void {
     this.turns.sent()
-    this.input.push({
-      type: 'user',
-      message: { role: 'user', content: input.map(toContentBlock) },
-      parent_tool_use_id: null,
-    })
+    // Options come only with a turn's first input, never a steer
+    if (options) this.setAutoCompact(options.autoCompact !== false)
+    this.push(input.map(toContentBlock))
+  }
+
+  /** Claude Code's `/compact`: a turn that only compacts the conversation */
+  public compact(): void {
+    this.turns.sent()
+    this.turns.compactRequested()
+    this.setAutoCompact(true)
+    this.push([{ type: 'text', text: '/compact' }])
+  }
+
+  private push(content: ReturnType<typeof toContentBlock>[]): void {
+    const message: SDKUserMessage = { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
+    this.settled = this.settled.then(() => this.input.push(message))
+  }
+
+  /**
+   * Turn Claude Code's compacting by itself off for a turn, or back on, in the session's own flag
+   * settings (null puts back what its settings files say)
+   */
+  private setAutoCompact(on: boolean): void {
+    if (this.autoCompactOff === !on) return
+    this.autoCompactOff = !on
+    this.settled = this.settled
+      .then(() => this.query)
+      .then((query) => query.applyFlagSettings({ autoCompactEnabled: on ? null : false }))
+      .catch((error: Error) => console.warn(`Couldn’t turn Claude’s auto-compaction ${on ? 'back on' : 'off'}: ${error.message}`))
   }
 
   public async interrupt(): Promise<void> {
@@ -365,6 +398,8 @@ class ClaudeSession implements HarnessSession {
       resume,
       // Turns can start and end without us (a background task wakes the agent); this has Claude Code say when
       env: { ...process.env, ...env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
+      // meshd compacts an idle conversation itself, when it says it will (see Threads), so Claude Code doesn't on its own
+      settings: { idleCompaction: false },
       ...spawnAsThreadUser(),
       includePartialMessages: true,
       settingSources: ['user', 'project', 'local'],
@@ -385,14 +420,40 @@ class ClaudeSession implements HarnessSession {
           // The CLI is up and has the prompt; nothing back from the model yet
           this.events.push({ type: 'thread.activity', activity: 'requesting' })
         }
-        if (message.type === 'result') void this.lookUpTitle()
-        for (const event of this.turns.handle(message)) this.events.push(event)
+        if (message.type === 'result') {
+          void this.lookUpTitle()
+          void this.measureContext()
+        }
+        for (const event of this.turns.handle(message)) {
+          this.events.push(event)
+          // A turn we turned compacting off for is over: back on, for whatever wakes the agent next
+          if (event.type === 'turn.ended') this.setAutoCompact(true)
+        }
       }
     } catch (error) {
       this.events.push({ type: 'turn.ended', status: 'failed', error: error instanceof Error ? error.message : String(error) })
     } finally {
       this.events.end()
     }
+  }
+
+  /**
+   * How full the context is, as Claude Code's `/context` sees it (from its latest request, with no
+   * token counting): the window it compacts against and when it would. Asked after each result
+   */
+  private async measureContext(): Promise<void> {
+    const query = await this.query
+    if (typeof query.getContextUsage !== 'function') return
+    const usage = await query.getContextUsage({ detail: 'summary' }).catch(() => undefined)
+    if (!usage || this.closed) return
+    const event = this.turns.measured({
+      tokens: usage.totalTokens,
+      window: usage.rawMaxTokens || undefined,
+      // While a turn has it off, it still compacts there otherwise
+      compactAt: usage.isAutoCompactEnabled || this.autoCompactOff ? usage.autoCompactThreshold : undefined,
+      keepCompactAt: this.autoCompactOff,
+    })
+    if (event) this.events.push(event)
   }
 
   /**
@@ -502,10 +563,35 @@ export class ClaudeTurns {
   private held: HarnessEvent[] = []
   /** Tasks that have run in the background: their ends are worth a notice; a foreground subagent's aren't */
   private readonly backgrounded = new Set<string>()
+  /**
+   * How long Claude's prompt cache keeps the conversation: an hour on a Claude subscription, five
+   * minutes on an API key, unless what its requests write says otherwise
+   */
+  public cacheTtlMs = HOUR_MS
+  /** How full the context is, as last measured */
+  private context: ContextUsage | undefined
+  /** The compaction under way: its notice, as started */
+  private compacting: Item | undefined
+  /** The next compaction is the one asked for (`/compact`), whatever Claude Code calls it */
+  private manualCompaction = false
 
   /** Input went to Claude: a turn starts, unless one is running already (it steers that) */
   public sent(): void {
     this.inTurn = true
+  }
+
+  /** The input sent is `/compact` */
+  public compactRequested(): void {
+    this.manualCompaction = true
+  }
+
+  /**
+   * The context as Claude Code measures it (`getContextUsage`), with when its cache runs out. While
+   * compacting by itself is off for a turn, `keepCompactAt` keeps when it would compact otherwise
+   */
+  public measured({ keepCompactAt, ...measured }: ContextUsage & { keepCompactAt?: boolean }): HarnessEvent | undefined {
+    const compactAt = measured.compactAt ?? (keepCompactAt ? this.context?.compactAt : undefined)
+    return this.setContext({ ...measured, ...(compactAt ? { compactAt } : {}), ...this.cacheExpiry() })
   }
 
   public handle(message: SDKMessage): HarnessEvent[] {
@@ -514,28 +600,98 @@ export class ClaudeTurns {
       const ended = turnEnded(message, this.interrupting)
       this.interrupting = false
       if (!this.reportsState) {
-        this.inTurn = false
+        this.ended()
         return [ended]
       }
       // More than one result in a turn (background agents reporting in): it ends as the last one did, having used all of them
       this.ending = this.ending?.usage && ended.usage ? { ...ended, usage: addUsage(this.ending.usage, ended.usage) } : ended
       return []
     }
+    // The conversation's own requests (not its subagents') say how full its context is
+    const context = message.type === 'assistant' && message.parent_tool_use_id === null ? this.fromRequest(message.message) : undefined
     const events = this.translator.translate(message)
     // Claude working with nothing sent, from a Claude Code that doesn't report its state
-    if (this.inTurn || events.length === 0) return events
-    return [...this.begin(), ...events]
+    const all = this.inTurn || events.length === 0 ? events : [...this.begin(), ...events]
+    return context ? [context, ...all] : all
+  }
+
+  /**
+   * The context after one of the conversation's own requests (not a subagent's): everything it sent,
+   * cached or not, and what came back. Its cache writes say how long the cache keeps it
+   */
+  private fromRequest(response: SDKAssistantMessage['message']): HarnessEvent | undefined {
+    const { usage } = response
+    if (!usage) return undefined
+    const written = usage.cache_creation
+    if (written?.ephemeral_1h_input_tokens) this.cacheTtlMs = HOUR_MS
+    else if (written?.ephemeral_5m_input_tokens) this.cacheTtlMs = 5 * MINUTE_MS
+    const tokens = usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + usage.output_tokens
+    return this.setContext({ ...this.context, tokens, ...this.cacheExpiry() })
+  }
+
+  private cacheExpiry(): Pick<ContextUsage, 'cacheExpiresAt'> {
+    return { cacheExpiresAt: Date.now() + this.cacheTtlMs }
+  }
+
+  /** A new measure of the context, if it's news */
+  private setContext(context: ContextUsage): HarnessEvent | undefined {
+    const before = this.context
+    this.context = context
+    if (before && JSON.stringify({ ...before, cacheExpiresAt: 0 }) === JSON.stringify({ ...context, cacheExpiresAt: 0 }) && (context.cacheExpiresAt ?? 0) - (before.cacheExpiresAt ?? 0) < MINUTE_MS) return undefined
+    return { type: 'context', context }
+  }
+
+  /** Something to show in the conversation: in the turn running, else held for the next */
+  private shown(...events: HarnessEvent[]): HarnessEvent[] {
+    if (this.inTurn) return events
+    this.held.push(...events)
+    return []
+  }
+
+  /** Claude Code began compacting the conversation: by itself as the context filled up, or for `/compact` */
+  private compactionStarted(uuid: string): HarnessEvent[] {
+    if (this.compacting) return []
+    const compaction: CompactionResult = { trigger: this.manualCompaction ? 'manual' : 'auto', ...(this.context ? { before: this.context.tokens } : {}) }
+    this.compacting = { id: `compact:${uuid}`, kind: 'notice', level: 'info', code: 'compacted', text: 'Compacting the conversation…', compaction, status: 'in_progress' }
+    return this.shown(activity('thinking'), { type: 'item.started', item: this.compacting })
+  }
+
+  /** It's done: what it left of the context. `failed`: why it couldn't */
+  private compactionEnded(uuid: string, outcome: { failed: string } | { before: number; after?: number; trigger: 'manual' | 'auto' }): HarnessEvent[] {
+    const started = this.compacting
+    const trigger = this.manualCompaction ? 'manual' : 'trigger' in outcome ? outcome.trigger : started?.kind === 'notice' ? started.compaction?.trigger ?? 'auto' : 'auto'
+    this.compacting = undefined
+    this.manualCompaction = false
+    const id = started?.id ?? `compact:${uuid}`
+    if ('failed' in outcome) {
+      const text = `Couldn’t compact the conversation${outcome.failed ? `: ${outcome.failed}` : ''}`
+      return this.shown({ type: 'item.completed', item: { id, kind: 'notice', level: 'warn', code: 'compacted', text, compaction: { trigger }, status: 'failed' } })
+    }
+    const { before, after } = outcome
+    const text = after === undefined ? 'Compacted the conversation' : `Compacted the conversation from ${tokenCount(before)} to ${tokenCount(after)} tokens`
+    const done: HarnessEvent = { type: 'item.completed', item: { id, kind: 'notice', level: 'info', code: 'compacted', text, compaction: { trigger, before, ...(after === undefined ? {} : { after }) }, status: 'completed' } }
+    // What's left of the context: the summary, and what it kept (the window and when it compacts stay)
+    const context = after === undefined ? undefined : this.setContext({ ...this.context, tokens: after })
+    return [...(context ? [context] : []), ...this.shown(done)]
   }
 
   private fromSystem(message: Extract<SDKMessage, { type: 'system' }>): HarnessEvent[] {
     switch (message.subtype) {
+      case 'status':
+        if (message.status === 'compacting') return this.compactionStarted(message.uuid)
+        if (message.compact_result === 'failed') return this.compactionEnded(message.uuid, { failed: message.compact_error ?? '' })
+        return []
+      case 'compact_boundary': {
+        const { pre_tokens: before, post_tokens: after, trigger } = message.compact_metadata
+        return this.compactionEnded(message.uuid, { before, after, trigger })
+      }
       case 'session_state_changed': {
         this.reportsState = true
         if (message.state === 'running') return this.inTurn ? [] : this.begin()
         if (message.state !== 'idle' || !this.ending) return []
         const ended = this.ending
         this.ending = undefined
-        this.inTurn = false
+        this.ended()
         return [ended]
       }
       case 'background_tasks_changed': {
@@ -555,14 +711,18 @@ export class ClaudeTurns {
       case 'task_notification': {
         if (!this.backgrounded.has(message.task_id) || message.ambient || message.skip_transcript) return []
         this.backgrounded.delete(message.task_id)
-        const notice: HarnessEvent = { type: 'item.completed', item: taskNotice(message) }
-        if (this.inTurn) return [notice]
-        this.held.push(notice)
-        return []
+        return this.shown({ type: 'item.completed', item: taskNotice(message) })
       }
       default:
         return []
     }
+  }
+
+  /** A turn is over: so is any compaction in it that never said it ended (the turn's end ends it, for the app) */
+  private ended(): void {
+    this.inTurn = false
+    this.compacting = undefined
+    this.manualCompaction = false
   }
 
   private begin(): HarnessEvent[] {
@@ -571,6 +731,30 @@ export class ClaudeTurns {
     this.held = []
     return [{ type: 'turn.began' }, ...held]
   }
+}
+
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
+
+/**
+ * How long Claude's prompt cache keeps the conversation, until its requests say: as Claude Code
+ * decides it, from CLAUDE_CODE_PROMPT_CACHE_TTL, else an hour on a subscription and five minutes on an
+ * API key (Claude Code prefers a subscription's token when it has both)
+ */
+export function cacheTtlFor(env: Record<string, string | undefined>): number {
+  const set = env.CLAUDE_CODE_PROMPT_CACHE_TTL ?? process.env.CLAUDE_CODE_PROMPT_CACHE_TTL
+  if (set === '1h') return HOUR_MS
+  if (set === '5m') return 5 * MINUTE_MS
+  const apiKey = env.ANTHROPIC_API_KEY ?? process.env.ANTHROPIC_API_KEY
+  const token = env.CLAUDE_CODE_OAUTH_TOKEN ?? process.env.CLAUDE_CODE_OAUTH_TOKEN
+  return apiKey && !token ? 5 * MINUTE_MS : HOUR_MS
+}
+
+/** "182k", "1.2M": a number of tokens, for a line in the conversation */
+function tokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`
+  return String(tokens)
 }
 
 /** A background task ended: a line in the conversation, since the agent may be about to act on it */

@@ -49,6 +49,22 @@ as woken by a background task. What's running is the thread's `background` (Clau
 restarts, since the tasks stop with it. Only Claude reports this so far (`src/harness/claude.ts`,
 `ClaudeTurns`).
 
+A thread reports how full its agent's context is (`context`: tokens, the window, where the harness
+compacts by itself, and when the provider's prompt cache of it expires), and what can be done about
+compacting it (`compaction`), for the app's agents card and composer. Claude's comes from each request's
+usage and `getContextUsage`; Codex's from `thread/tokenUsage/updated`. A compaction, by the harness as
+the context fills or asked for, is a notice (`code: 'compacted'`, with the tokens before and after) that
+is in progress while it runs. `thread.compact` compacts now, in a turn of its own (`turn.started` with
+`origin: 'compact'`, no input; Claude's `/compact`, Codex's `thread/compact/start`), which can't be
+steered: a message sent meanwhile waits for it. `turn.send` with `autoCompact: false` keeps Claude from
+compacting by itself during that turn (through the session's flag settings). And the node compacts an
+idle Claude thread whose context is at least `IDLE_COMPACT_MIN_TOKENS` shortly before its cache expires
+(5 minutes before an hour's cache, 45 seconds before five minutes'), so the next message doesn't read it
+all in again: planned as `compaction.plannedAt`, called off by any turn starting, and by the user for
+this time (`thread.update`'s `idleCompaction: 'skip'`) or for the thread (`'off'`). Claude Code's own
+idle compaction is turned off, so that what the app says will happen is what does. See
+`src/threads/threads.ts` (`planIdleCompaction`).
+
 Agents get secrets as files, never in their environment: the vault's secrets for the thread's folder,
 and any the user gave when the agent asked with `meshd request-secret <NAME> "<why>"` (it waits for the
 answer, and prints the file). Each thread has a folder of its own in the run dir, named in

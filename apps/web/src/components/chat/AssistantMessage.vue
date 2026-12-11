@@ -5,6 +5,7 @@
     commands"), leaving the reply. Settings → Chat turns that off
   - Under the turn's last message: how it ended, and the files it changed
   - Above a turn the agent started itself (a background task it was watching woke it): that it did
+  - A turn that only compacted the conversation is that compaction's line alone (and why it failed, if it did)
 -->
 <template>
   <div class="flex flex-col gap-3">
@@ -45,8 +46,8 @@
     <MessageSegments :segments="shownSegments" @approve="approve" @deny="deny" />
 
     <!-- How the turn ended: folded, the line above says how long; it still says why it stopped -->
-    <TurnFooter v-if="message.turn && !(folded && message.turn.status === 'completed')" :turn="message.turn" :hide-duration="folded" />
-    <TurnChanges v-if="showChanges" :thread="thread" :turn-id="message.turnId!" />
+    <TurnFooter v-if="footer" :turn="footer" :hide-duration="folded || message.compaction" />
+    <TurnChanges v-if="showChanges && !message.compaction" :thread="thread" :turn-id="message.turnId!" />
   </div>
 </template>
 
@@ -74,7 +75,14 @@ const app = useAppService()
 
 /** Where the reply starts: everything before it is the work */
 const start = computed(() => replyStart(props.message.parts))
-const folded = computed(() => Boolean(props.message.turnDone && app.settings.collapseFinishedWork.value && start.value > 0))
+const folded = computed(() => Boolean(props.message.turnDone && app.settings.collapseFinishedWork.value && start.value > 0 && !props.message.compaction))
+/** How the turn ended, when there's more to say than the line above does */
+const footer = computed(() => {
+  const turn = props.message.turn
+  if (!turn) return undefined
+  if (props.message.compaction) return turn.status === 'failed' && turn.error ? turn : undefined
+  return folded.value && turn.status === 'completed' ? undefined : turn
+})
 const workOpen = ref(false)
 
 /**

@@ -23,6 +23,7 @@ const ENTRIES = [
   'v2/CommandExecutionRequestApprovalParams', 'v2/CommandExecutionRequestApprovalResponse',
   'v2/FileChangeRequestApprovalParams', 'v2/FileChangeRequestApprovalResponse',
   'v2/ToolRequestUserInputParams', 'v2/ToolRequestUserInputResponse',
+  'v2/ThreadCompactStartParams', 'v2/ThreadCompactStartResponse',
 ]
 
 const out = join(import.meta.dirname, '..', 'src', 'harness', 'codex', 'protocol')

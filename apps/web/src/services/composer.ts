@@ -60,6 +60,8 @@ export type ComposerOptions = {
   approval: ApprovalMode;
   /** An explicit choice on a thread that already exists */
   selection?: TurnModel;
+  /** False: the agent doesn't compact the conversation by itself during the turn this message starts */
+  autoCompact?: boolean;
 }
 
 export type Attachment = {
@@ -73,6 +75,8 @@ export type Attachment = {
 export type ComposerState = ComposerOptions & {
   /** The revision this choice replaces, so a later switch from any device takes precedence */
   selectionBase?: number;
+  /** The user said not to compact during the next message's turn: until it's sent */
+  noCompact?: boolean;
   draft: string;
   attachments: Attachment[];
 }
@@ -180,10 +184,11 @@ export class Composer {
     const { model, harness, effort, approval } = state;
     const meta = this.threads.get(threadId)?.meta;
     if (meta) {
+      const compact = state.noCompact && meta.compaction?.skip ? { autoCompact: false } : {};
       if (meta.modelRevision && state.selection && state.selectionBase === meta.modelRevision) {
-        return { ...state.selection, harness: state.selection.harness ?? meta.harness, approval, selection: { ...state.selection } };
+        return { ...state.selection, harness: state.selection.harness ?? meta.harness, approval, selection: { ...state.selection }, ...compact };
       }
-      return { model: meta.model ?? '', effort: meta.effort ?? '', harness: meta.harness, approval };
+      return { model: meta.model ?? '', effort: meta.effort ?? '', harness: meta.harness, approval, ...compact };
     }
     return withValidChoice({ model, harness, effort, approval }, this.models(threadId));
   }
@@ -236,5 +241,7 @@ export class Composer {
     const state = this.for(threadId);
     state.draft = '';
     state.attachments = [];
+    // Said for the message just sent
+    state.noCompact = false;
   }
 }

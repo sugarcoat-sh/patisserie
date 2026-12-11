@@ -341,6 +341,28 @@ export class Threads {
   }
 
   /**
+   * Compact the thread's conversation now, in a turn of its own: only while it's idle, and only when
+   * its `compaction` says it can be. Rejects with why it couldn't
+   */
+  public async compact(threadId: string): Promise<void> {
+    const thread = this.get(threadId);
+    if (!thread?.meta) return;
+    const { node, via } = this.route(thread);
+    await (await this.connections.rpc(node, via)).call('thread.compact', { threadId });
+  }
+
+  /**
+   * Whether the thread is compacted while idle, before its prompt cache expires: `on`, `off`, or not
+   * this time (`skip`, which calls off what's planned)
+   */
+  public async setIdleCompaction(threadId: string, choice: 'on' | 'off' | 'skip'): Promise<void> {
+    const thread = this.get(threadId);
+    if (!thread?.meta) return;
+    const { node, via } = this.route(thread);
+    this.apply(thread, await (await this.connections.rpc(node, via)).call('thread.update', { threadId, idleCompaction: choice }));
+  }
+
+  /**
    * Tell the thread's server it's archived (or not), until it has taken it: one out of reach now is
    * asked again, with longer waits between. One that says it can't (it doesn't know the thread, say)
    * isn't asked again, and the thread stays as the user left it here. The server keeps it for every

@@ -5,25 +5,42 @@
     the way to them: they aren't in the thread list (one waiting for the user shows on this one there)
   - Subagents inside this thread (Claude's Task tool), with what each was asked and whether it's done
   - What its agent left running in the background (a monitor, a background command): only while it runs
- Folded to a pill ("3 agents · 1 running") until opened, and opened by itself when something new
- starts, so it's seen going. Nothing shows when there are none.
+  - How full the agent's context is, when its node says: tokens against the window, where it compacts by
+    itself, and (when its harness can) compacting now, and compacting while idle before the cache expires
+ Folded to a pill ("3 agents · 1 running", with a ring for the context) until opened, and opened by
+ itself when something new starts, so it's seen going. Nothing shows when there's none of it.
 -->
 <template>
-  <div v-if="entries.length" class="pointer-events-auto flex flex-col items-end gap-2">
+  <div v-if="entries.length || context" class="pointer-events-auto flex flex-col items-end gap-2">
     <button
       type="button"
       class="flex items-center gap-2 rounded-full bg-background/85 px-3 py-1.5 text-sm shadow-xs ring-1 ring-border backdrop-blur transition-colors hover:bg-accent"
       :aria-expanded="open"
       @click="open = !open"
     >
+      <template v-if="entries.length">
+        <span
+          v-if="running"
+          class="size-3 rounded-full border-2 border-status-running/25 border-t-status-running motion-safe:animate-spin"
+        />
+        <RiNodeTree v-else size="15" class="text-muted-foreground" />
+        <span>{{ counts }}</span>
+        <span v-if="running" class="text-muted-foreground">· {{ running }} running</span>
+        <span v-if="attention" class="text-status-attention">· {{ attention }} waiting</span>
+      </template>
+      <!-- How full the context is: a ring, filling up -->
       <span
-        v-if="running"
-        class="size-3 rounded-full border-2 border-status-running/25 border-t-status-running motion-safe:animate-spin"
-      />
-      <RiNodeTree v-else size="15" class="text-muted-foreground" />
-      <span>{{ counts }}</span>
-      <span v-if="running" class="text-muted-foreground">· {{ running }} running</span>
-      <span v-if="attention" class="text-status-attention">· {{ attention }} waiting</span>
+        v-if="context"
+        :class="cn('flex items-center gap-1.5 tabular-nums', entries.length ? 'border-l pl-2 text-muted-foreground' : '', nearlyFull && 'text-status-attention')"
+        :title="`Context: ${contextLabel}`"
+      >
+        <svg v-if="fraction !== undefined" viewBox="0 0 16 16" class="size-3.5 -rotate-90" aria-hidden="true">
+          <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.2" stroke-width="2.5" />
+          <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2.5" :stroke-dasharray="`${Math.min(1, fraction) * RING} ${RING}`" stroke-linecap="round" />
+        </svg>
+        <span>{{ fraction !== undefined ? `${Math.round(fraction * 100)}%` : formatTokens(context.tokens) }}</span>
+        <span v-if="!entries.length" class="text-muted-foreground">context</span>
+      </span>
       <RiArrowDownSLine size="15" :class="cn('text-muted-foreground transition-transform duration-200', open && 'rotate-180')" />
     </button>
 
@@ -36,9 +53,53 @@
       <section
         v-if="open"
         class="flex max-h-[min(60vh,32rem)] w-[min(22rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border bg-popover/95 text-popover-foreground shadow-xl backdrop-blur"
-        aria-label="Agents and tasks this thread started"
+        aria-label="Agents and tasks this thread started, and its context"
       >
-        <ul class="flex flex-col divide-y overflow-y-auto">
+        <!-- The context: how full, where it compacts, and what can be done about it -->
+        <div v-if="context" class="flex flex-col gap-2 border-b px-3 py-2.5">
+          <div class="flex items-baseline justify-between gap-2 text-sm">
+            <span class="font-medium">Context</span>
+            <span :class="cn('tabular-nums text-muted-foreground', nearlyFull && 'text-status-attention')">{{ contextLabel }}</span>
+          </div>
+          <div v-if="fraction !== undefined" class="relative h-1.5 rounded-full bg-muted">
+            <div
+              :class="cn('h-full rounded-full transition-[width] duration-500', nearlyFull ? 'bg-status-attention' : 'bg-brand')"
+              :style="{ width: `${Math.min(100, fraction * 100)}%` }"
+            />
+            <!-- Where it compacts by itself -->
+            <div
+              v-if="compactFraction !== undefined"
+              class="absolute -top-0.5 h-2.5 w-0.5 rounded-full bg-foreground/40"
+              :style="{ left: `${Math.min(100, compactFraction * 100)}%` }"
+              :title="`Compacts by itself at ${formatTokens(context.compactAt!)} tokens`"
+            />
+          </div>
+          <p class="text-xs leading-relaxed text-muted-foreground">
+            <template v-if="context.compactAt">Compacts by itself at {{ formatTokens(context.compactAt) }} tokens.</template>
+            <template v-if="planned"> Compacting {{ untilLabel(planned) }}, before the cache expires.</template>
+            <template v-else-if="cacheLabel"> {{ cacheLabel }}</template>
+          </p>
+          <div v-if="compaction?.manual || compaction?.idle" class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <button
+              v-if="compaction?.manual"
+              type="button"
+              class="flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+              :disabled="busy || thread.status === 'running' || thread.status === 'attention'"
+              :title="thread.status === 'running' ? 'Wait for the agent to finish its turn' : 'Summarize the conversation so far, to free up context'"
+              @click="compactNow"
+            >
+              <RiContractUpDownLine size="13" />
+              Compact now
+            </button>
+            <label v-if="compaction?.idle" class="flex items-center gap-1.5 text-xs text-muted-foreground" title="Compact a long conversation shortly before its prompt cache expires, so the next message doesn’t read it all in again">
+              <input type="checkbox" class="size-3.5 accent-brand" :checked="!compaction.idleOff" :disabled="busy" @change="setIdle(($event.target as HTMLInputElement).checked)">
+              Compact before the cache expires
+            </label>
+          </div>
+          <p v-if="error" class="text-xs text-destructive">{{ error }}</p>
+        </div>
+
+        <ul v-if="entries.length" class="flex flex-col divide-y overflow-y-auto">
           <li v-for="entry in entries" :key="entry.id" class="flex flex-col gap-1.5 px-3 py-2.5">
             <div class="flex min-w-0 items-center gap-2">
               <span :class="cn('size-2 shrink-0 rounded-full', dot[entry.status])" :title="entry.status" />
@@ -82,10 +143,12 @@ const seen = new Map<string, Set<string>>()
 </script>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { RiArrowDownSLine, RiArrowRightUpLine, RiChat3Line, RiFolderOpenLine, RiNodeTree, RiPulseLine, RiSparklingLine, RiTerminalBoxLine } from '@remixicon/vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RiArrowDownSLine, RiArrowRightUpLine, RiChat3Line, RiContractUpDownLine, RiFolderOpenLine, RiNodeTree, RiPulseLine, RiSparklingLine, RiTerminalBoxLine } from '@remixicon/vue'
 import type { BackgroundTask } from '@patisserie/core'
 
+import { contextFraction, isNearlyFull, untilLabel as until } from '@/lib/context'
+import { formatTokens } from '@/lib/usage'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
 import type { ToolPart } from '@/services/messages'
@@ -222,6 +285,52 @@ const kindLabel: Record<Kind, string> = {
   task: 'Background task',
 }
 const statusLabel: Record<ThreadStatus, string> = { attention: 'needs you', running: 'working', done: 'done', idle: 'not started', error: 'failed' }
+
+// The context, as the thread's node last said
+const context = computed(() => props.thread.meta?.context ?? undefined)
+const compaction = computed(() => props.thread.meta?.compaction ?? undefined)
+const fraction = computed(() => (context.value ? contextFraction(context.value) : undefined))
+const compactFraction = computed(() => (context.value?.compactAt && context.value.window ? context.value.compactAt / context.value.window : undefined))
+const nearlyFull = computed(() => Boolean(context.value && isNearlyFull(context.value)))
+/** The ring's circumference (r = 6) */
+const RING = 2 * Math.PI * 6
+const contextLabel = computed(() => {
+  const value = context.value
+  if (!value) return ''
+  return value.window ? `${formatTokens(value.tokens)} of ${formatTokens(value.window)} tokens` : `${formatTokens(value.tokens)} tokens`
+})
+
+// What's said of times to come counts down
+const now = ref(Date.now())
+const ticker = setInterval(() => (now.value = Date.now()), 30_000)
+onBeforeUnmount(() => clearInterval(ticker))
+const untilLabel = (at: number) => until(at, now.value)
+const planned = computed(() => {
+  const at = compaction.value?.plannedAt
+  return at && at > now.value ? at : undefined
+})
+/** While the thread is idle: how long the agent's cache of the conversation lasts */
+const cacheLabel = computed(() => {
+  const expires = context.value?.cacheExpiresAt
+  if (!expires || props.thread.status === 'running') return ''
+  return expires > now.value ? `Its cache expires ${untilLabel(expires)}.` : 'Its cache has expired: the next message reads it all in again.'
+})
+
+const busy = ref(false)
+const error = ref('')
+const act = async (action: () => Promise<void>) => {
+  busy.value = true
+  error.value = ''
+  try {
+    await action()
+  } catch (failure) {
+    error.value = failure instanceof Error ? failure.message : String(failure)
+  } finally {
+    busy.value = false
+  }
+}
+const compactNow = () => act(() => app.threads.compact(props.thread.id))
+const setIdle = (on: boolean) => act(() => app.threads.setIdleCompaction(props.thread.id, on ? 'on' : 'off'))
 
 const openThread = (threadId: string) => {
   open.value = false

@@ -6,6 +6,9 @@
   - Dictation (mic) writes into the input as it hears
   - Options for the next message (ComposerOptions)
   - Send becomes Stop while the agent is working
+  - Above it all, when the conversation is about to be compacted, that it will be and the say in it: its
+    node compacting it before the cache expires (Don't compact calls that off), or the context nearly
+    where the agent compacts by itself (Don't compact keeps it from that during the next message's turn)
  Draft, attachments and options are per thread (Composer service), so switching threads keeps them.
 -->
 <template>
@@ -31,6 +34,21 @@
     >
       <RiAttachment2 size="18" :class="cn('transition-transform', dragOver && '-translate-y-0.5 scale-110')" />
       {{ dragOver ? 'Drop to attach' : 'Drop files here to attach' }}
+    </div>
+
+    <!-- The conversation is about to be compacted: that it will, and the say in it -->
+    <div v-if="outlook" class="flex items-center gap-2 border-b px-3.5 py-2 text-xs text-muted-foreground" role="status">
+      <RiContractUpDownLine size="14" :class="cn('shrink-0', outlook.kind === 'auto' && !state.noCompact && 'text-status-attention')" />
+      <span class="min-w-0 flex-1">{{ outlookText }}</span>
+      <button
+        v-if="outlook.kind === 'planned' || outlook.skippable"
+        type="button"
+        class="shrink-0 rounded-md px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+        :disabled="skipping"
+        @click="toggleCompaction"
+      >
+        {{ outlook.kind === 'auto' && state.noCompact ? 'Undo' : 'Don’t compact' }}
+      </button>
     </div>
 
     <!-- Attachments -->
@@ -135,7 +153,10 @@
 
   <!-- Under the composer: why it can't send, or a keyboard hint -->
   <p class="mt-2 px-2 text-center text-xs text-muted-foreground">
-    <template v-if="serverOffline">
+    <template v-if="skipError">
+      <span class="text-destructive">{{ skipError }}</span>
+    </template>
+    <template v-else-if="serverOffline">
       {{ server?.name }} is offline. Switch server, or wait for it to reconnect.
     </template>
     <template v-else-if="noAgent">
@@ -153,6 +174,7 @@ import {
   RiArrowUpLine,
   RiAttachment2,
   RiCloseLine,
+  RiContractUpDownLine,
   RiFileTextLine,
   RiMicFill,
   RiMicLine,
@@ -160,9 +182,12 @@ import {
   RiStopFill,
 } from '@remixicon/vue'
 
+import { compactionOutlook, untilLabel } from '@/lib/context'
 import { videoType } from '@/lib/file-links'
+import { formatTokens } from '@/lib/usage'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
+import { HARNESS_NAMES } from '@/services/composer'
 import type { MessagePart } from '@/services/messages'
 import type { Thread } from '@/services/threads'
 
@@ -187,6 +212,44 @@ const running = computed(() => props.thread.status === 'running')
 const canSend = computed(() =>
   !serverOffline.value && !noAgent.value && (state.value.draft.trim().length > 0 || state.value.attachments.length > 0),
 )
+
+// The conversation about to be compacted. What's said of times to come counts down
+const now = ref(Date.now())
+const ticker = setInterval(() => (now.value = Date.now()), 30_000)
+onBeforeUnmount(() => clearInterval(ticker))
+const outlook = computed(() => (props.thread.meta ? compactionOutlook(props.thread.meta, now.value) : null))
+const outlookText = computed(() => {
+  const value = outlook.value
+  if (!value) return ''
+  if (value.kind === 'planned') {
+    return `Compacting the conversation ${untilLabel(value.at, now.value)}, before its cache expires, so your next message doesn’t read all ${formatTokens(value.tokens)} tokens in again.`
+  }
+  if (state.value.noCompact) return `Won’t compact during your next message${value.over ? ', though the context is full: the agent may run out of room' : ''}.`
+  const agent = props.thread.meta ? HARNESS_NAMES[props.thread.meta.harness] : 'The agent'
+  return value.over
+    ? `Context is full: ${agent} will compact the conversation before it carries on.`
+    : `Context is ${value.percent}% full: ${agent} will compact the conversation soon, likely during your next message.`
+})
+const skipping = ref(false)
+const skipError = ref('')
+watch(() => props.thread.id, () => (skipError.value = ''))
+const toggleCompaction = async () => {
+  const value = outlook.value
+  if (!value) return
+  skipError.value = ''
+  if (value.kind === 'auto') {
+    state.value.noCompact = !state.value.noCompact
+    return
+  }
+  skipping.value = true
+  try {
+    await app.threads.setIdleCompaction(props.thread.id, 'skip')
+  } catch (error) {
+    skipError.value = `Couldn’t call off compacting: ${error instanceof Error ? error.message : String(error)}`
+  } finally {
+    skipping.value = false
+  }
+}
 
 // Auto-grow the input to fit its text (capped by max-height, then it scrolls)
 const input = ref<HTMLTextAreaElement | null>(null)

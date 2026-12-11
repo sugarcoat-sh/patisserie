@@ -244,7 +244,12 @@ export type Api = {
   /** This node's own threads (a server's containers' are on the `threads` channel) */
   'thread.list': (params: { updatedSince?: number }) => ThreadMeta[]
   'thread.create': (params: NewThread) => ThreadMeta
-  'thread.update': (params: { threadId: string; title?: string; archived?: boolean }) => ThreadMeta
+  /**
+   * `idleCompaction`: whether the thread is compacted while idle, before its prompt cache runs out
+   * (`on`, `off`), or not this time (`skip`: what's planned is called off, and the next idle spell
+   * plans again). Only for a thread whose `compaction` says `idle`; a node from before ignores it
+   */
+  'thread.update': (params: { threadId: string; title?: string; archived?: boolean; idleCompaction?: 'on' | 'off' | 'skip' }) => ThreadMeta
   /**
    * Delete a thread for good: its history goes, and a record that it was deleted stays, which every
    * device following the server is sent. A thread in a container of its own has the container
@@ -276,8 +281,19 @@ export type Api = {
    */
   'thread.boot': (params: Record<string, never>) => BootThread
 
-  'turn.send': (params: { threadId: string; turnId: string; input: UserInput[]; basedOn: number; mode: 'steer' | 'queue'; selection?: TurnModel }) => SendResult
+  /**
+   * `autoCompact: false`: the harness doesn't compact the conversation by itself during the turn this
+   * starts, even as its context fills (only for a thread whose `compaction` says `skip`; it's ignored
+   * when steering). A node from before ignores it
+   */
+  'turn.send': (params: { threadId: string; turnId: string; input: UserInput[]; basedOn: number; mode: 'steer' | 'queue'; selection?: TurnModel; autoCompact?: boolean }) => SendResult
   'turn.interrupt': (params: { threadId: string }) => void
+  /**
+   * Compact the thread's conversation now, in a turn of its own (`turn.started` with `origin:
+   * 'compact'`). Only between turns, for a thread whose `compaction` says `manual`. A node from before
+   * answers "method not found"
+   */
+  'thread.compact': (params: { threadId: string }) => void
   'approval.respond': (params: { threadId: string; approvalId: string; decision: Decision }) => void
 
   /** Needs the `spawn` capability and a spawn grant. The folder is a path on the spawner's host */
