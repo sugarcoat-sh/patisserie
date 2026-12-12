@@ -16,6 +16,8 @@ export const KIND = {
   advert: 20078,
   /** A sealed message for one recipient, used for WebRTC signaling */
   sealed: 21059,
+  /** NIP-09: asks relays to drop the signer's own events */
+  deletion: 5,
 } as const
 
 /** Nostr time: seconds since the epoch */
@@ -57,6 +59,10 @@ const CHECK_BATCH = 50
 const MAX_REPAIRS = 20
 const FILL_SPACING_MS = 1_000
 const FILL_SEND_MS = 10_000
+/** Reading a relay in full: pages, spaced so a long history isn't one burst */
+const PAGE_SIZE = 500
+const MAX_PAGES = 40
+const PAGE_SPACING_MS = 500
 
 /** Which slot an event fills: replaceable events by author and d-tag, the rest by id */
 const slot = (event: Event) => (event.kind >= 30000 && event.kind < 40000
@@ -195,6 +201,55 @@ export class RelayPool implements Relays {
     } finally {
       cleanup()
     }
+  }
+
+  /**
+   * Everything each relay holds that matches, a page at a time: public relays cap what one query
+   * returns (100 or 500, say), and a capped answer looks complete. Pages go back in time with
+   * `until`, which includes its second, so events sharing the oldest one aren't skipped. More events
+   * in one second than the relay returns at once can't all be reached: then the read is incomplete.
+   */
+  public async queryAll(filter: Filter, { pageSize = PAGE_SIZE, maxPages = MAX_PAGES } = {}): Promise<{ url: string; events: Event[]; complete: boolean }[]> {
+    return Promise.all(this.urls.map(async (url) => {
+      const events = new Map<string, Event>()
+      let until: number | undefined
+      let complete = true
+      let fullPage = 0
+      for (let page = 0; page < maxPages; page++) {
+        if (page) await sleep(PAGE_SPACING_MS)
+        const result = await this.read(url, { ...filter, limit: pageSize, ...(until === undefined ? {} : { until }) }, QUERY_WAIT_MS)
+        if (!result.complete) return { url, events: [...events.values()], complete: false }
+        const fresh = result.events.filter((event) => !events.has(event.id))
+        for (const event of fresh) events.set(event.id, event)
+        fullPage = Math.max(fullPage, result.events.length)
+        const oldest = Math.min(...result.events.map((event) => event.created_at))
+        if (!fresh.length) {
+          // A short page of repeats: nothing older. A full one: one second holds more than a page
+          if (!result.events.length || result.events.length < fullPage) return { url, events: [...events.values()], complete }
+          complete = false
+          until = oldest - 1
+        } else {
+          until = oldest
+        }
+      }
+      return { url, events: [...events.values()], complete: false }
+    }))
+  }
+
+  /** Send an event to every relay that takes writes, not just until one does, and say how each answered */
+  public async publishEach(event: Event): Promise<{ url: string; error?: string }[]> {
+    return Promise.all(this.urls.map(async (url) => {
+      if (!this.canWrite(url)) return { url, error: 'refusing writes for now' }
+      try {
+        await Promise.race([
+          this.track(url, event, this.pool.publish([url], event)[0]!),
+          sleep(FILL_SEND_MS).then(() => { throw new Error('No answer') }),
+        ])
+        return { url }
+      } catch (error) {
+        return { url, error: error instanceof Error ? error.message : String(error) }
+      }
+    }))
   }
 
   /** A relay can end a capped result normally. Check a batch of omitted ids before

@@ -12,6 +12,7 @@ import {
 } from '@patisserie/core'
 
 import { Directory, PARENT_VIEW, parentView } from './directory'
+import { NostrCleaner } from './nostr-cleanup'
 import { createChannelRouter } from './channels'
 import { VERSION, type MeshdConfig } from './config'
 import { Credentials } from './credentials'
@@ -367,6 +368,13 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
 
   delegation = new Delegation({ me: me.pubkey, config, mesh, threads, spawner, rpc })
 
+  // A server cleans up the records it signed. A thread container's server does that for it
+  const cleaner = config.parent || config.bridge ? undefined : new NostrCleaner({
+    me, account: config.account, relays, mesh, stateDir: config.stateDir, auto: config.nostrCleanup,
+    alive: async () => [...(runtime ? (await runtime.list()).map((child) => child.node) : [])],
+    log: (message) => console.log(message),
+  })
+
   const capabilities: Capability[] = [
     ...harnesses.map((harness) => `harness:${harness.id}` as const),
     ...(config.privateChild ? [] : ['relay' as const]),
@@ -377,6 +385,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(secrets ? ['secrets' as const, 'files' as const] : []),
     ...(harnesses.some((harness) => harness.limits) ? ['limits' as const] : []),
     ...(config.bridge ? [] : ['usage' as const, 'scratch' as const]),
+    ...(cleaner ? ['nostr-cleanup' as const] : []),
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,
@@ -395,7 +404,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const handlers = createHandlers({
     hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits: new PlanLimits({ harnesses, env: () => credentials.env }), usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
     harnessUpdates: updatesHarnesses ? harnessUpdates : undefined,
-    children, callChild,
+    children, callChild, cleaner,
     recovery: spawner && new Recovery({ spawner, children, connected: (node) => peers.get(node) !== undefined }),
   })
   const route = createChannelRouter({
@@ -457,6 +466,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   if (!config.privateChild) mesh.start()
   peers.start()
   neighbors?.start()
+  cleaner?.start()
   spawner?.start()
   // Restarting onto a new release cuts short whatever a thread here is doing: it waits for none to be
   updater?.start(() => threads.list().some((meta) => meta.activity !== 'idle'))
@@ -559,6 +569,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       updater?.stop()
       harnessUpdates.stop()
       neighbors?.stop()
+      cleaner?.stop()
       stopReporting()
       spawner?.stopSweeping()
       feed.stop()

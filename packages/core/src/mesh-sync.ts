@@ -1,6 +1,7 @@
 import { verifyEvent } from 'nostr-tools/pure'
 import { matchFilter } from 'nostr-tools/filter'
 
+import { worthRepairing } from './cleanup'
 import { randomKey, type Keypair, type Pubkey } from './keys'
 import { foldMesh, meshKeysTag, MeshView, openRecord, recordTag, sealRecord, unwrapKeys, wrapKeys, type MeshRecord } from './mesh'
 import { KIND, now, type Event, type Filter, type Relays } from './nostr'
@@ -129,10 +130,22 @@ export class MeshSync {
     for (const event of await this.deps.relays.query(this.filter)) this.receive(event)
   }
 
-  /** Give each relay the records we hold that it lacks */
+  /** Give each relay the records we hold that it lacks, apart from ones about nodes that are gone */
   public async fillRelays(): Promise<void> {
     if (this.deps.child) return
-    await this.deps.relays.fill?.(this.filter, [...this.events.values()]).catch(() => {})
+    const events = [...this.events.values()].filter((event) => worthRepairing(event, this.view, this.meshKeys))
+    await this.deps.relays.fill?.(this.filter, events).catch(() => {})
+  }
+
+  /** Every record held, newest per slot */
+  public records(): Event[] {
+    return [...this.events.values()]
+  }
+
+  /** Stop holding records we asked relays to delete, so we never pass them on again */
+  public forget(ids: Iterable<string>): void {
+    const gone = new Set(ids)
+    for (const [key, event] of this.events) if (gone.has(event.id)) this.events.delete(key)
   }
 
   /** Sign, encrypt and publish a record, as this peer or another key it holds (the account key, say) */

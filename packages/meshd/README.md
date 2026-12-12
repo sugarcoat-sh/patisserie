@@ -183,6 +183,23 @@ unlink overrides the list across renewals. Older images and external targets sti
 links. The spawner sets an expiration on new explicit child links and renews its active grants with
 the child. Records already on relays keep their original expiration.
 
+## Cleaning up relay records
+
+Relays keep records nothing uses any more: the node records, links and key wraps of thread containers
+that are gone. Only a record's author can ask relays to delete it (NIP-09), so each server cleans up
+after itself (`src/nostr-cleanup.ts`, rules in core's `cleanup.ts`). It reads every record it signed
+from each relay a page at a time (public relays cap a query's answer), and reclaims only records about
+nodes it spawned, or the mesh revoked, that are neither members nor among its runtime's containers.
+It never reclaims revocations, links to servers, or anything an admin signed. Before asking, it writes
+the originals to `<state>/nostr-archive/<time>.jsonl`. It sends one deletion request per 50 records to
+every relay, forgets them so it never passes them on again, then checks what each relay still holds.
+
+It runs by itself 10 to 30 minutes after starting, then daily (`MESHD_NOSTR_CLEANUP=0` turns that off),
+and doesn't ask about the same record again for a week. Settings → Developer → Storage & cleanup in the
+app previews it and runs it on request (`nostr.cleanup`, the `nostr-cleanup` capability). Every peer's
+relay repair also skips records about revoked nodes, and a spawner's records about nodes no longer in
+the mesh, so they aren't put back.
+
 ## Private children
 
 A thread container started from an image labelled `patisserie.private-child=1` (and every host-runtime

@@ -20,8 +20,9 @@ export type HarnessId = 'claude' | 'codex' | 'pi' | 'antigravity'
  * `children`: a spawner that answers for its children's threads (their list, events and calls), so a
  * client only ever talks to it. Spawners from before it are passed through to the child
  */
+/** `nostr-cleanup`: it deletes the relay records it signed that nothing uses any more (`nostr.cleanup`) */
 /** `secrets`: it takes vault secrets (`creds.push` with `secrets`) and agents' requests for them (`secret.provide`) */
-export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'usage' | 'scratch' | 'harness-updates' | `harness:${HarnessId}`
+export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'usage' | 'scratch' | 'harness-updates' | 'nostr-cleanup' | `harness:${HarnessId}`
 
 export type Role = 'admin' | 'spawner'
 

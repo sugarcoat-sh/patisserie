@@ -18,13 +18,35 @@ export type DevRelay = {
   stop: () => Promise<void>
 }
 
-export async function startRelay(port = 7777): Promise<DevRelay> {
+export type DevRelayOptions = {
+  /** Return at most this many stored events per query, newest first, as public relays do */
+  cap?: number
+}
+
+export async function startRelay(port = 7777, { cap = Infinity }: DevRelayOptions = {}): Promise<DevRelay> {
   const stored = new Map<string, Event>()
   const clients = new Map<WebSocket, Map<string, Filter[]>>()
+  /** NIP-09: ids deleted, and per slot the time up to which its versions are */
+  const deletedIds = new Set<string>()
+  const deletedSlots = new Map<string, number>()
 
   const store = (event: Event) => {
     if (isEphemeral(event.kind)) return
     const key = isReplaceable(event.kind) ? `${event.kind}:${event.pubkey}:${dTag(event)}` : event.id
+    if (deletedIds.has(event.id) || (deletedSlots.get(key) ?? -Infinity) >= event.created_at) return
+    if (event.kind === 5) {
+      for (const [name, value = ''] of event.tags) {
+        if (name === 'e') {
+          const held = [...stored].find(([, candidate]) => candidate.id === value)
+          if (held && held[1].pubkey !== event.pubkey) continue
+          deletedIds.add(value)
+          if (held) stored.delete(held[0])
+        } else if (name === 'a' && value.split(':')[1] === event.pubkey) {
+          deletedSlots.set(value, Math.max(event.created_at, deletedSlots.get(value) ?? -Infinity))
+          if ((stored.get(value)?.created_at ?? Infinity) <= event.created_at) stored.delete(value)
+        }
+      }
+    }
     const held = stored.get(key)
     if (!held || held.created_at <= event.created_at) stored.set(key, event)
   }
@@ -52,9 +74,10 @@ export async function startRelay(port = 7777): Promise<DevRelay> {
       } else if (type === 'REQ') {
         const [id, ...filters] = rest as [string, ...Filter[]]
         subscriptions.set(id, filters)
-        for (const event of stored.values()) {
-          if (filters.some((filter) => matchFilter(filter, event))) socket.send(JSON.stringify(['EVENT', id, event]))
-        }
+        const limit = Math.min(cap, ...filters.map((filter) => filter.limit ?? Infinity))
+        const matching = [...stored.values()].filter((event) => filters.some((filter) => matchFilter(filter, event)))
+          .sort((a, b) => b.created_at - a.created_at).slice(0, limit)
+        for (const event of matching) socket.send(JSON.stringify(['EVENT', id, event]))
         socket.send(JSON.stringify(['EOSE', id]))
       } else if (type === 'CLOSE') {
         subscriptions.delete(rest[0])

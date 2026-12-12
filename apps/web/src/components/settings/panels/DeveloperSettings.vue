@@ -22,6 +22,7 @@
     </SettingsSection>
 
     <NostrSection v-if="settings.devMode.value" />
+    <NostrCleanupSection v-if="settings.devMode.value" />
   </div>
 </template>
 
@@ -32,6 +33,7 @@ import { useAppService } from '@/services/app'
 
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import NostrSection from '@/components/settings/NostrSection.vue'
+import NostrCleanupSection from '@/components/settings/NostrCleanupSection.vue'
 import { Button } from '@/components/ui/button'
 
 const settings = useAppService().settings

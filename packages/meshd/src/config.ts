@@ -45,6 +45,11 @@ export type MeshdConfig = {
    * (MESHD_CHILD_IDLE_MINUTES, default 30; 0 keeps them running)
    */
   childIdleMinutes: number
+  /**
+   * Now and then, ask relays to delete the records this server signed that nothing uses any more,
+   * such as a gone thread container's (MESHD_NOSTR_CLEANUP, on unless `0`). It can always be run from the app
+   */
+  nostrCleanup: boolean
 
   /* Set by a spawner for the containers it creates; absent for nodes that wait to be adopted */
   parent?: Pubkey
@@ -113,6 +118,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     antigravityDir: env.MESHD_ANTIGRAVITY_DIR || undefined,
     bridge: env.MESHD_BRIDGE === '1',
     childIdleMinutes: minutes(env.MESHD_CHILD_IDLE_MINUTES, 30),
+    nostrCleanup: env.MESHD_NOSTR_CLEANUP !== '0',
     privateChild,
     parentFeed: env.MESHD_PARENT_FEED === '1',
     parent: env.MESHD_PARENT ? parsePubkey(env.MESHD_PARENT) : undefined,

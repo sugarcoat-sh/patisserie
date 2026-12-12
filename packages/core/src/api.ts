@@ -1,6 +1,7 @@
 import type { Pubkey } from './keys'
 import type { Capability, Delegation, HarnessId } from './mesh'
 import type { ApprovalPolicy, Decision, Envelope, FileChange, QuestionAnswers, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
+import type { CleanupReason } from './cleanup'
 import type { TurnUsage } from './usage'
 import type { HomeFile, Secret } from './vault'
 
@@ -106,6 +107,23 @@ export type HarnessLimits = {
  * everything is to be asked for again
  */
 export type UsageTurns = { turns: TurnUsage[]; cursor: number }
+
+/** What a server found of the records it signed on the relays, and (unless a dry run) what it asked them to drop */
+export type NostrCleanup = {
+  dryRun: boolean
+  /** Seconds */
+  at: number
+  /** Records this server signed that nothing uses any more, one per slot */
+  records: { tag: string; reason: CleanupReason; bytes: number; relays: number }[]
+  /** Records it signed that are still in use */
+  kept: { records: number; bytes: number }
+  /** Relays that couldn't be read in full: they may hold more than is listed. Deletion requests still go to them */
+  unread: string[]
+  /** After a real run: per relay, how many deletion requests it took, and how many of the records it still holds */
+  relays?: { url: string; requested: number; remaining: number; error?: string }[]
+  /** Where the original events were kept before asking relays to drop them */
+  archive?: string
+}
 
 export type FsEntry = { name: string; kind: 'dir' | 'file'; isGitRepo?: boolean }
 
@@ -376,6 +394,12 @@ export type Api = {
   'usage.turns': (params: { after?: number }) => UsageTurns
   /** Admins only: re-read the mesh from the relays */
   'mesh.refresh': () => void
+  /**
+   * Admins only, on a server with the `nostr-cleanup` capability: find the records it signed that
+   * nothing uses any more (a gone thread container's node, links and keys), and unless `dryRun`,
+   * keep a copy and ask every relay to delete them (NIP-09)
+   */
+  'nostr.cleanup': (params: { dryRun?: boolean }) => NostrCleanup
 
   /** A server that updates itself (the `update` capability): where it's at */
   'update.status': () => UpdateStatus

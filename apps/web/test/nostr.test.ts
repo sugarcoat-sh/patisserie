@@ -5,6 +5,7 @@ import { generateKeypair, MeshView, randomKey, RelayPool, sealRecord } from '@pa
 import { startRelay } from '@patisserie/core/dev-relay'
 
 import type { Identity } from '@/services/identity'
+import type { Connections } from '@/services/connections'
 import type { Mesh } from '@/services/mesh'
 import { Nostr } from '@/services/nostr'
 
@@ -30,6 +31,7 @@ test('lists every record, who it’s about by name, and which relays hold its ne
     relays,
     identity: { keys: shallowRef({ account: account.pubkey, device }) } as unknown as Identity,
     mesh: { view: shallowRef(view) } as unknown as Mesh,
+    connections: {} as Connections,
   })
   const { urls, records } = await nostr.contents()
   expect(urls).toEqual([firstUrl, secondUrl])

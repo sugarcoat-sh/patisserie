@@ -1,6 +1,7 @@
 import { computed, shallowRef, type ComputedRef, type ShallowRef } from "vue";
-import { fingerprint, KIND, type Event, type Pubkey, type RelayActivity, type RelayPool, type RelayStatus } from "@patisserie/core";
+import { fingerprint, KIND, type Event, type NostrCleanup, type Pubkey, type RelayActivity, type RelayPool, type RelayStatus } from "@patisserie/core";
 
+import type { Connections } from "./connections";
 import type { Identity } from "./identity";
 import type { Mesh } from "./mesh";
 
@@ -14,6 +15,7 @@ export type NostrDeps = {
   relays: RelayPool;
   identity: Identity;
   mesh: Mesh;
+  connections: Connections;
 };
 
 /** One of the account's records, and how each relay holds it */
@@ -94,8 +96,16 @@ export class Nostr {
     return { urls: held.map(({ url }) => url), records, readAt: Date.now() };
   }
 
+  /**
+   * Ask a server which of the relay records it signed nothing uses any more, and unless `dryRun`,
+   * to delete them. Only it can: deletions must be signed by a record's author
+   */
+  public async cleanup(server: Pubkey, dryRun: boolean): Promise<NostrCleanup> {
+    return (await this.deps.connections.rpc(server)).call("nostr.cleanup", { dryRun });
+  }
+
   /** A key, by the name the mesh knows it by */
-  private name(pubkey: Pubkey): string {
+  public name(pubkey: Pubkey): string {
     const view = this.deps.mesh.view.value;
     if (pubkey === this.deps.identity.keys.value?.account) return "the account";
     if (pubkey === this.deps.identity.keys.value?.device.pubkey) return "this device";

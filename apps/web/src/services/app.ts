@@ -139,7 +139,7 @@ export class App {
     const desktop = new Desktop({ identity, mesh, settings });
     const files = new Files({ storage: new StorageIndexedDB('changes'), threads, servers, connections, desktop, localCopy: (threadId, path) => messages.localCopy(threadId, path) });
 
-    const nostr = new Nostr({ relays, identity, mesh });
+    const nostr = new Nostr({ relays, identity, mesh, connections });
 
     return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, dictation, navigation, dev, perf, desktop, nostr });
   }
