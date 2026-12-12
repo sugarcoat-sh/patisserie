@@ -1,5 +1,5 @@
 import type { Server } from '@/services/servers'
-import type { Thread, ThreadStatus } from '@/services/threads'
+import { threadSortTime, type Thread, type ThreadStatus } from '@/services/threads'
 import { DEFAULT_STATUS_ORDER } from '@/services/settings'
 import { threadStatuses } from '@/lib/thread-status'
 import type { ThreadGroupDimension } from '@/services/settings'
@@ -96,7 +96,7 @@ const dimensions: Record<
     }
   },
 
-  date: (thread, { now }) => dateBucket(thread.updatedAt, now),
+  date: (thread, { now }) => dateBucket(threadSortTime(thread), now),
 
   status: (thread, { statusOrder = DEFAULT_STATUS_ORDER }) => {
     const rank = statusOrder.indexOf(thread.status)

@@ -36,6 +36,25 @@ function setUp(rpc: (method: string, params: unknown) => Promise<unknown> = asyn
 }
 
 describe('Threads following a server', () => {
+  test('only another user message moves a running thread ahead of a newer one', async () => {
+    const { deps, push } = setUp()
+    const threads = await Threads.from(deps)
+    await tick()
+    push({ type: 'threads', node: 'server', threads: [
+      { ...meta('a', 100), lastUserMessageAt: 100 },
+      { ...meta('b', 200), lastUserMessageAt: 200 },
+    ] })
+    const ids = () => threads.sortedThreads.value.map((thread) => thread.id)
+    const turn = { threadId: 'a', turnId: 'turn', type: 'item.completed' } as const
+    threads.applyEvent('a', { ...turn, seq: 2, ts: 300,
+      item: { id: 'reply', kind: 'assistant_message', status: 'completed', text: 'Working' } })
+    expect(threads.get('a')?.updatedAt).toBe(300)
+    expect(ids()).toEqual(['b', 'a'])
+    threads.applyEvent('a', { ...turn, seq: 3, ts: 400,
+      item: { id: 'steer', kind: 'user_message', status: 'completed', content: [] } })
+    expect(ids()).toEqual(['a', 'b'])
+  })
+
   test('takes the full list, then threads as they change, from the server and its containers', async () => {
     const { deps, push, opened } = setUp()
     const threads = await Threads.from(deps)

@@ -48,6 +48,10 @@ export type Thread = {
   meta: ThreadMeta | null;
 }
 
+/** Drafts and summaries from older nodes only have the last activity time for sorting */
+export const threadSortTime = (thread: Thread): number =>
+  thread.meta?.lastUserMessageAt ?? thread.updatedAt;
+
 /** Activity the user hasn't looked at yet (e.g. completed while they were elsewhere) */
 export const isUnseen = (thread: Thread): boolean =>
   thread.seenAt === null || thread.seenAt < thread.updatedAt;
@@ -131,11 +135,11 @@ export class Threads {
     return undefined;
   }
 
-  /** Live (not archived) threads, most recently active first, without sub-threads */
+  /** Live (not archived) threads, most recent user message first, without sub-threads */
   public sortedThreads: ComputedRef<Thread[]> = computed(() =>
     this.threads.value
       .filter((thread) => thread.archivedAt === null && !this.subThreadIds.value.has(thread.id))
-      .sort((a, b) => b.updatedAt - a.updatedAt),
+      .sort((a, b) => threadSortTime(b) - threadSortTime(a)),
   );
 
   /** Archived threads, most recently archived first, without sub-threads */

@@ -97,6 +97,8 @@ export type ThreadMeta = {
   /** Epoch ms */
   createdAt: number
   updatedAt: number
+  /** Epoch ms of the latest user message, including one sent during a turn */
+  lastUserMessageAt?: number
   headSeq: number
   activity: Activity
   lastTurn?: TurnStatus
@@ -446,7 +448,9 @@ export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
     case 'secret.resolved': return meta.activity === 'awaiting_approval' ? { ...next, activity: 'running_tool' } : next
     case 'question.asked': return meta.activity === 'idle' ? next : { ...next, activity: 'awaiting_approval' }
     case 'question.answered': return meta.activity === 'awaiting_approval' ? { ...next, activity: 'running_tool' } : next
-    case 'item.completed': return event.item.kind === 'assistant_message' ? { ...next, preview: event.item.text } : next
+    case 'item.completed':
+      if (event.item.kind === 'user_message') return { ...next, lastUserMessageAt: event.ts }
+      return event.item.kind === 'assistant_message' ? { ...next, preview: event.item.text } : next
     // Using a page isn't news of the thread: it doesn't move it up the list
     case 'page.state': return { ...meta, headSeq: event.seq }
     default: return next
