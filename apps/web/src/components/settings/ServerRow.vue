@@ -17,28 +17,38 @@
           </template><template v-else>{{ threads }} thread{{ threads === 1 ? '' : 's' }}</template>
           <template v-if="server.info"> · v{{ server.info.version }}</template>
         </span>
-        <span v-if="!expanded && notice" class="text-xs font-medium text-brand">{{ notice }}</span>
+        <span v-if="notice" class="text-xs font-medium text-brand">{{ notice }}</span>
       </span>
-      <RiArrowDownSLine size="18" class="shrink-0 text-muted-foreground" :class="{ 'rotate-180': expanded }" />
+      <RiArrowDownSLine size="18" class="shrink-0 text-muted-foreground transition-transform duration-300 ease-smooth motion-reduce:transition-none" :class="{ 'rotate-180': expanded }" />
     </button>
-    <div v-show="expanded" class="px-4 pb-3">
-      <ServerUpdates ref="updates" :server="server" />
-      <AgentUpdates ref="agents" :server="server" />
-      <div class="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
-        <label v-if="server.capabilities.includes('spawn')" class="flex min-h-11 items-center gap-2 text-sm" title="Run each new thread in its own container">
-          <input
-            type="checkbox"
-            class="size-4 accent-brand"
-            :checked="app.mesh.view.value?.spawners.has(server.id)"
-            @change="(event) => app.mesh.setSpawnGrant(server.id, (event.target as HTMLInputElement).checked)"
-          >
-          Thread containers
-        </label>
-        <div v-if="confirming" class="flex items-center gap-2">
-          <Button variant="ghost" @click="confirming = false">Cancel</Button>
-          <Button variant="destructive" @click="confirming = false; app.mesh.remove(server.id)">Remove</Button>
+    <div
+      :class="cn(
+        'grid transition-[grid-template-rows] duration-300 ease-smooth motion-reduce:transition-none',
+        expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
+      )"
+      :inert="!expanded"
+    >
+      <div class="min-h-0 overflow-hidden">
+        <div class="px-4 pb-3">
+          <ServerUpdates ref="updates" :server="server" />
+          <AgentUpdates ref="agents" :server="server" />
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+            <label v-if="server.capabilities.includes('spawn')" class="flex min-h-11 items-center gap-2 text-sm" title="Run each new thread in its own container">
+              <input
+                type="checkbox"
+                class="size-4 accent-brand"
+                :checked="app.mesh.view.value?.spawners.has(server.id)"
+                @change="(event) => app.mesh.setSpawnGrant(server.id, (event.target as HTMLInputElement).checked)"
+              >
+              Thread containers
+            </label>
+            <div v-if="confirming" class="flex items-center gap-2">
+              <Button variant="ghost" @click="confirming = false">Cancel</Button>
+              <Button variant="destructive" @click="confirming = false; app.mesh.remove(server.id)">Remove</Button>
+            </div>
+            <Button v-else variant="ghost" class="text-destructive" @click="confirming = true">Remove server</Button>
+          </div>
         </div>
-        <Button v-else variant="ghost" class="text-destructive" @click="confirming = true">Remove server</Button>
       </div>
     </div>
   </li>
