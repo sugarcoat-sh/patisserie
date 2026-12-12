@@ -9,6 +9,7 @@ import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, Login
 import type { Installer } from '../installer'
 import { newestRelease } from '../versions'
 import { JsonlProcess } from '../jsonl-process'
+import { titleInstructions } from '../title'
 import { imagesIn, withoutImageData } from '../images'
 import { describeAnswers } from '../../threads/questions'
 import { startCodexLogin } from './codex-login'
@@ -191,6 +192,47 @@ export class CodexHarness implements HarnessAdapter {
     return new CodexSession(this.installer.command('codex', PACKAGE), options)
   }
 
+  public async generateTitle(prompt: string, env: Record<string, string>, signal: AbortSignal, selected?: string): Promise<string | undefined> {
+    const command = await this.installer.command('codex', PACKAGE)
+    signal.throwIfAborted()
+    const server = await AppServer.start(command, { cwd: agentHome(), env: { ...process.env, ...env } }, signal)
+    try {
+      const { data } = await server.request('model/list', {})
+      const available = data.filter(model => !model.hidden)
+      const model = selected
+        ? available.find(model => model.id === selected)
+        : ['luna', 'terra', 'sol'].map(name => available.find(model => model.id.endsWith(`-${name}`) || model.id === name)).find(Boolean)
+      if (!model) return
+      const { thread, model: actual } = await server.request('thread/start', {
+        model: model.id, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'untrusted',
+        config: { project_doc_max_bytes: 0, web_search: 'disabled', features: { shell_tool: false, multi_agent: false } },
+        baseInstructions: titleInstructions,
+      })
+      // Never send the prompt if the server substituted its default model.
+      if (actual !== model.id && actual !== model.model) return
+      let title: string | undefined
+      const done = new Promise<string | undefined>(resolve => {
+        server.onrequest = () => resolve(undefined)
+        server.onnotification = event => {
+          if (event.method === 'item/completed' && event.params.threadId === thread.id) {
+            const { item } = event.params
+            if (item.type === 'agentMessage') title = item.text.trim()
+          }
+          if (event.method === 'turn/completed' && event.params.threadId === thread.id) {
+            resolve(event.params.turn.status === 'completed' ? title : undefined)
+          }
+        }
+      })
+      await server.request('turn/start', {
+        threadId: thread.id, model: model.id, input: [{ type: 'text', text: prompt, text_elements: [] }],
+        effort: model.supportedReasoningEfforts.find(option => option.reasoningEffort === 'low')?.reasoningEffort,
+      })
+      return await Promise.race([done, server.exited.then(() => undefined)])
+    } finally {
+      server.close()
+    }
+  }
+
   private async listModels(env: Record<string, string>): Promise<ModelInfo[]> {
     if (this.models && Date.now() - this.models.at < MODELS_TTL_MS) return this.models.list
     const server = await AppServer.start(await this.installer.command('codex', PACKAGE), { cwd: agentHome(), env: { ...process.env, ...env } })
@@ -235,9 +277,10 @@ class AppServer {
     })
   }
 
-  static async start(argv: string[], options: { cwd: string; env: Record<string, string | undefined> }): Promise<AppServer> {
+  static async start(argv: string[], options: { cwd: string; env: Record<string, string | undefined> }, signal?: AbortSignal): Promise<AppServer> {
     const server = new AppServer(new JsonlProcess([...argv, 'app-server'], options))
-    await server.request('initialize', { clientInfo: { name: 'meshd', title: 'meshd', version: '0.1.0' }, capabilities: null })
+    signal?.addEventListener('abort', () => server.close(), { once: true })
+    await server.request('initialize', { clientInfo: { name: 'meshd', title: 'meshd', version: '0.1.0' }, capabilities: null }).catch(error => { server.close(); throw error })
     server.process.send({ method: 'initialized' })
     return server
   }

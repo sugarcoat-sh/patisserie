@@ -49,7 +49,7 @@ function scripted(id: HarnessId = 'claude') {
   return { prompts, starts, harness, emit: (...emitted: HarnessEvent[]) => { for (const event of emitted) events.push(event) }, exit: () => events.end() }
 }
 
-async function setUp() {
+async function setUp(env: Record<string, string> = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'harness-turns-'))
   const { starts, harness, prompts, emit, exit } = scripted()
   const codex = scripted('codex')
@@ -59,7 +59,7 @@ async function setUp() {
     log: log = new EventLog(join(dir, 'meshd.db')),
     checkpoints: { snapshot: async () => undefined, diff: async () => [] } as unknown as Checkpoints,
     harnesses: [harness, codex.harness],
-    credentials: { env: {} } as unknown as Credentials,
+    credentials: { env } as unknown as Credentials,
     node: 'node',
     context: () => '',
     onTurnEnded: (_meta, status, turnId) => void ended.push(`${turnId}:${status}`),
@@ -186,4 +186,56 @@ test('Claude hands a running conversation to Codex and back, preserving turns an
   await vi.waitFor(() => expect(ended).toHaveLength(5))
   expect(starts[2]?.resume).toBe('claude-conversation')
   expect(prompts[2]).toEqual([{ type: 'text', text: 'continue' }])
+})
+
+test('a title arrives outside the conversation and does not invalidate a queued reply', async () => {
+  const { threads, codex } = await setUp()
+  let finish!: (title: string) => void
+  const generate = vi.fn(() => new Promise<string>(resolve => { finish = resolve }))
+  codex.harness.generateTitle = generate
+  threads.create({ threadId: 't2', cwd: '/work', harness: 'codex', model: 'gpt-6-astra', approval: 'auto', input: [{ type: 'text', text: 'please fix the tray' }] }, 'phone')
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledWith('please fix the tray', {}, expect.any(AbortSignal), undefined))
+  const basedOn = threads.meta('t2')!.headSeq
+  finish('Fix the tray')
+  await vi.waitFor(() => expect(threads.meta('t2')?.title).toBe('Fix the tray'))
+  expect(threads.send({ threadId: 't2', turnId: 'again', input: [{ type: 'text', text: 'thanks' }], by: 'phone', basedOn, mode: 'queue' })).toEqual({ ok: true })
+  await vi.waitFor(() => expect(codex.prompts).toHaveLength(2))
+  expect(generate).toHaveBeenCalledTimes(1)
+  expect(threads.meta('t2')?.model).toBe('gpt-6-astra')
+})
+
+test('a manual title wins while the summary is being generated', async () => {
+  const { threads, codex } = await setUp()
+  codex.harness.generateTitle = async () => {
+    threads.update('t2', { title: 'Mine' })
+    return 'Generated'
+  }
+  threads.create({ threadId: 't2', cwd: '/work', harness: 'codex', approval: 'auto', input: [{ type: 'text', text: 'fix the tray' }] }, 'phone')
+  await vi.waitFor(() => expect(threads.meta('t2')?.title).toBe('Mine'))
+})
+
+test('a Codex thread can use a separate Claude model for just the opening text', async () => {
+  const { threads, harness, starts, codex } = await setUp({ PATISSERIE_TITLE_MODEL: 'claude/haiku' })
+  harness.probe = async () => ({
+    id: 'claude', installed: true, authed: true, supports: harness.supports,
+    models: [{ id: 'haiku', label: 'Haiku', efforts: [], defaultEffort: 'off' }],
+  })
+  threads.create({
+    threadId: 't2', cwd: '/work', harness: 'codex', model: 'astra', approval: 'auto',
+    input: [{ type: 'text', text: 'fix the tray' }, { type: 'text', text: 'private', file: { name: 'attachment.txt', mimeType: 'text/plain', size: 7, path: 'attachment.txt' } }],
+  }, 'phone')
+  await vi.waitFor(() => expect(threads.meta('t2')?.title).toBe('echo: fix the tray'))
+  expect(starts.at(-1)).toMatchObject({ titleOnly: true, model: 'haiku', approval: 'ask' })
+  expect(starts.at(-1)?.cwd).not.toBe('/work')
+  expect(codex.starts).toHaveLength(1)
+  expect(codex.starts[0]?.model).toBe('astra')
+})
+
+test('turning title generation off keeps the opening line', async () => {
+  const { threads, codex } = await setUp({ PATISSERIE_TITLE_MODEL: 'off' })
+  codex.harness.generateTitle = vi.fn(async () => 'Generated')
+  threads.create({ threadId: 't2', cwd: '/work', harness: 'codex', approval: 'auto', input: [{ type: 'text', text: 'fix the tray' }] }, 'phone')
+  await vi.waitFor(() => expect(threads.meta('t2')?.lastTurn).toBe('completed'))
+  expect(codex.harness.generateTitle).not.toHaveBeenCalled()
+  expect(threads.meta('t2')?.title).toBe('fix the tray')
 })

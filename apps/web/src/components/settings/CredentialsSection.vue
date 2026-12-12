@@ -20,6 +20,23 @@
         :unavailable="antigravityUnavailable"
       />
     </div>
+    <div class="space-y-2 border-b px-4 py-3 text-sm">
+      <label for="title-model" class="font-medium">Thread title model</label>
+      <select id="title-model" v-model="titleModel" class="block w-full rounded-md border bg-background p-2">
+        <option value="">Automatic (Codex · Luna, then Terra, then Sol)</option>
+        <option v-for="model in titleModels" :key="model" :value="model">{{ model.replace('/', ' · ') }}</option>
+        <option value="off">Off</option>
+      </select>
+      <p class="text-muted-foreground">
+        For new Codex threads, the selected agent receives the opening prompt in a separate request
+        if the first turn finishes successfully without a title.
+        If the selected model is unavailable, the original title stays.
+      </p>
+      <label v-if="titleModel !== 'off'" class="flex items-start gap-2">
+        <input v-model="titleAll" type="checkbox" class="mt-1" />
+        Also send opening prompts from non-Codex threads to the selected agent when they have no title.
+      </label>
+    </div>
     <ul v-if="rows.length" class="divide-y">
       <li v-for="(row, index) in rows" :key="index" class="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center">
         <Input v-model="row.name" class="font-mono text-sm sm:w-64" placeholder="NAME" aria-label="Variable name" />
@@ -93,11 +110,33 @@ type Row = { name: string; value: string; revealed: boolean }
 const toRows = (env: Record<string, string>): Row[] => Object.entries(env).map(([name, value]) => ({ name, value, revealed: false }))
 const toEnv = (rows: Row[]) => Object.fromEntries(rows.filter((row) => row.name.trim()).map((row) => [row.name.trim(), row.value]))
 
-const rows = ref<Row[]>(toRows(vault.env.value))
-// Another device saved: show what it saved
-watch(vault.env, (env) => (rows.value = toRows(env)))
+const rows = ref<Row[]>([])
+const titleModel = ref('')
+const titleAll = ref(false)
+const titleModels = computed(() => {
+  const ids = connectedServers.value.flatMap(server =>
+    server.info!.harnesses.flatMap(agent => agent.models.map(model => `${agent.id}/${model.id}`)))
+  if (titleModel.value && titleModel.value !== 'off') ids.push(titleModel.value)
+  return [...new Set(ids)]
+})
 
-const changed = computed(() => JSON.stringify(toEnv(rows.value)) !== JSON.stringify(vault.env.value))
+// Another device saved: show what it saved
+watch(vault.env, ({ PATISSERIE_TITLE_MODEL, PATISSERIE_TITLE_ALL, ...env }) => {
+  rows.value = toRows(env)
+  titleModel.value = PATISSERIE_TITLE_MODEL ?? ''
+  titleAll.value = PATISSERIE_TITLE_ALL === '1'
+}, { immediate: true })
+
+const settings = computed(() => ({
+  ...toEnv(rows.value),
+  ...(titleModel.value && { PATISSERIE_TITLE_MODEL: titleModel.value }),
+  ...(titleAll.value && { PATISSERIE_TITLE_ALL: '1' }),
+}))
+const changed = computed(() => {
+  const saved = vault.env.value
+  return Object.keys(settings.value).length !== Object.keys(saved).length ||
+    Object.entries(settings.value).some(([key, value]) => saved[key] !== value)
+})
 const busy = ref(false)
 const error = ref('')
 
@@ -107,7 +146,7 @@ const save = async () => {
   busy.value = true
   error.value = ''
   try {
-    await vault.save(toEnv(rows.value))
+    await vault.save(settings.value)
   } catch (e) {
     error.value = message(e, 'Couldn’t save.')
   } finally {

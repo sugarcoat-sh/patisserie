@@ -28,6 +28,8 @@ export type HarnessEvent =
   | LiveEvent
 
 export type StartOptions = {
+  /** A single title request, with tools and session persistence disabled where supported */
+  titleOnly?: boolean
   cwd: string
   model?: string
   effort?: string
@@ -44,6 +46,8 @@ export type StartOptions = {
 export type LimitsReading = Omit<HarnessLimits, 'harness' | 'at'>
 
 export interface HarnessAdapter {
+  /** Summarise a first prompt outside the conversation, using a separate model */
+  generateTitle?(prompt: string, env: Record<string, string>, signal: AbortSignal, model?: string): Promise<string | undefined>
   readonly id: HarnessId
   readonly supports: HarnessInfo['supports']
   /** The harness has a tool of its own for asking the user questions (`question.asked`); one without is told about `meshd ask-user` */

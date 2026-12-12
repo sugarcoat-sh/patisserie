@@ -452,7 +452,7 @@ class ClaudeSession implements HarnessSession {
     this.query.then((query) => query.close(), () => {})
   }
 
-  private queryOptions({ cwd, model, effort, resume, approval, env, context }: StartOptions): Options {
+  private queryOptions({ cwd, model, effort, resume, approval, env, context, titleOnly }: StartOptions): Options {
     return {
       cwd,
       model,
@@ -463,8 +463,9 @@ class ClaudeSession implements HarnessSession {
       settings: { idleCompaction: false },
       ...spawnAsThreadUser(),
       includePartialMessages: true,
-      settingSources: ['user', 'project', 'local'],
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: context || undefined },
+      settingSources: titleOnly ? [] : ['user', 'project', 'local'],
+      ...(titleOnly && { tools: [], persistSession: false, maxTurns: 1, strictMcpConfig: true }),
+      systemPrompt: titleOnly ? context : { type: 'preset', preset: 'claude_code', append: context || undefined },
       permissionMode: PERMISSION_MODES[approval],
       allowDangerouslySkipPermissions: approval === 'auto',
       // Always: AskUserQuestion comes through here whatever the policy, since only the user can answer it

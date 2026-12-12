@@ -14,3 +14,8 @@ npm test
 `docker-compose.yml` runs the dev server and serves the build behind Traefik. It mounts the whole repository, since the app uses `@patisserie/core` from the workspace.
 
 App state lives in class services, reached through `useAppService()`, rather than composables.
+
+Settings → Credentials → Thread title model lets you choose any harness and model advertised
+by a connected server, or turn title generation off. Save and push the setting to apply it to
+new Codex threads. Automatic uses Codex and prefers Luna, then Terra, then Sol. You can also
+opt in to sending opening prompts from other agents to the selected title model.

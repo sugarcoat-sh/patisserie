@@ -7,6 +7,14 @@ message waits for it to finish. Within one harness the node resumes its native s
 harnesses it starts a fresh session in the same folder, with a bounded recap of prior user messages
 and assistant replies. Switching back includes the intervening turns. Background tasks in the old process stop with it.
 
+When a new Codex thread finishes its first turn successfully with only a prompt for a title,
+meshd asks a separate session to summarise up to 2,000 characters of the opening text, excluding
+attachments. Automatic selection uses Codex's first available Luna, Terra or Sol model, in that
+order. Settings → Credentials saves the choice in the vault as `PATISSERIE_TITLE_MODEL`
+(`harness/model`, `off`, or absent for automatic). `PATISSERIE_TITLE_ALL=1` opts other harnesses
+into the same fallback. A missing model or failed request leaves the title alone. The request
+uses the selected agent's account and its usage is separate from the conversation's turn totals.
+
 Claude Code and Codex are kept up to date between releases (`src/harness/harness-updates.ts`,
 `versions.ts`). A server (a node with no parent) asks npm, two minutes after starting and every six
 hours, for the newest Codex (npm's `latest`) and the newest Agent SDK in the range this meshd is built

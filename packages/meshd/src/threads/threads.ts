@@ -10,6 +10,7 @@ import {
 import type { Credentials } from '../credentials'
 import { giveToThreadUser } from '../thread-user'
 import type { HarnessAdapter, HarnessEvent, HarnessSession } from '../harness/harness'
+import { sessionTitle } from '../harness/title'
 import type { HomeFiles } from '../home-files'
 import type { Secrets } from '../secrets'
 import type { Checkpoints } from './checkpoints'
@@ -104,7 +105,8 @@ type Thread = {
   sessionEnv: Record<string, string> | null
   sessionGeneration?: number
   /** `compact`: the turn only compacts the conversation, and why */
-  turn: { id: string; before?: string; starting?: boolean; compact?: Turn['compact'] } | null
+  turn: { id: string; before?: string; starting?: boolean; titlePrompt?: string; compact?: Turn['compact'] } | null
+  titleRequest?: AbortController
   queued: Turn[]
   /** Items still streaming, for subscribers who join partway through one */
   inProgress: Map<string, Item>
@@ -332,6 +334,7 @@ export class Threads {
       if (!this.deletedThreads.has(threadId)) throw RpcError.notFound(`No thread ${threadId} on this node`)
       return
     }
+    thread.titleRequest?.abort()
     thread.deleted = true
     thread.queued = []
     clearTimeout(thread.idleTimer)
@@ -368,8 +371,9 @@ export class Threads {
    */
   public send({ threadId, turnId, input, by, basedOn, mode, selection, autoCompact }: Turn & { threadId: string; basedOn: number; mode: 'steer' | 'queue' }): SendResult {
     const thread = this.get(threadId)
-    // Someone using a page meanwhile isn't the thread moving on: that the message would be news to the agent is
-    if (mode === 'queue' && basedOn !== thread.meta.headSeq && (basedOn > thread.meta.headSeq || !this.deps.log.since(threadId, basedOn).every((event) => event.type === 'page.state'))) {
+    // Page state and automatic titles don't change what the agent has heard.
+    if (mode === 'queue' && basedOn !== thread.meta.headSeq && (basedOn > thread.meta.headSeq || !this.deps.log.since(threadId, basedOn).every(event =>
+      event.type === 'page.state' || (event.type === 'thread.updated' && event.patch.titleSource === 'harness')))) {
       return { error: 'stale', headSeq: thread.meta.headSeq }
     }
     if (selection) {
@@ -670,6 +674,7 @@ export class Threads {
 
   public stop(): void {
     for (const thread of this.threads.values()) {
+      thread.titleRequest?.abort()
       clearTimeout(thread.idleTimer)
       this.closeSession(thread)
     }
@@ -679,6 +684,9 @@ export class Threads {
     if (thread.deleted) return
     // Claim the turn before anything awaits, so a send that arrives meanwhile queues behind it
     thread.turn = { id: turnId, starting: true, ...(compact ? { compact } : {}) }
+    if (!thread.meta.lastTurn && thread.meta.titleSource === 'prompt') {
+      thread.turn.titlePrompt = input.flatMap(part => part.type === 'text' && !part.file ? [part.text] : []).join('\n').trim().slice(0, 2000)
+    }
     thread.compacted = Boolean(compact)
     thread.idleSkipped = false
     this.cancelIdleCompaction(thread)
@@ -776,6 +784,9 @@ export class Threads {
     this.recordContext(thread)
     this.append(thread, { type: 'turn.completed', turnId: turn.id, status, usage, error, checkpoint })
     thread.turn = null
+    if (status === 'completed' && turn.titlePrompt && thread.meta.titleSource === 'prompt') {
+      void this.generateTitle(thread, turn.titlePrompt)
+    }
     for (const box of late) {
       const text = `(meshd: the answer to the question you asked with ask-user, “${box.questions[0]?.question ?? ''}”, came after you stopped waiting. ${describeAnswers(box.questions, box.answers!)})`
       thread.queued.unshift({ turnId: crypto.randomUUID(), input: [{ type: 'text', text }], by: this.deps.node })
@@ -1010,6 +1021,34 @@ export class Threads {
   private forgetQuestions(threadId: string): void {
     for (const [requestId, asked] of this.asked) if (asked.threadId === threadId) this.asked.delete(requestId)
     for (const [requestId, mailbox] of this.mailboxes) if (mailbox.threadId === threadId) this.mailboxes.delete(requestId)
+  }
+
+  private async generateTitle(thread: Thread, prompt: string): Promise<void> {
+    const env = this.deps.credentials.env
+    if (thread.meta.harness !== 'codex' && env.PATISSERIE_TITLE_ALL !== '1') return
+    const choice = env.PATISSERIE_TITLE_MODEL?.trim()
+    if (choice === 'off') return
+    // Model ids can themselves contain slashes, e.g. pi's provider/model.
+    const separator = choice?.indexOf('/') ?? -1
+    if (choice && separator < 1) return
+    const harness = choice ? choice.slice(0, separator) : 'codex'
+    const model = choice?.slice(separator + 1)
+    const adapter = this.deps.harnesses.find(adapter => adapter.id === harness)
+    if (!adapter || (choice && !model)) return
+    const request = thread.titleRequest = new AbortController()
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)])
+    try {
+      const title = adapter.generateTitle
+        ? await adapter.generateTitle(prompt, env, signal, model)
+        : model && await sessionTitle(adapter, model, prompt, env, signal)
+      if (title && title.length <= 80 && !/[\r\n]/.test(title) && !signal.aborted && thread.meta.titleSource === 'prompt') {
+        this.retitle(thread, title)
+      }
+    } catch {
+      // A missing model or an unavailable sign-in leaves the first prompt in place.
+    } finally {
+      delete thread.titleRequest
+    }
   }
 
   /** The harness's name for the thread replaces the first prompt, but never a title the user gave it */

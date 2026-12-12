@@ -89,11 +89,12 @@ class PiSession implements HarnessSession {
   /** Running tools: their started item, and how much of their output has been streamed */
   private readonly tools = new Map<string, { item: Item; sent: number }>()
 
-  public constructor(argv: Promise<string[]>, sessionDir: string, { cwd, model, effort, resume, env, context }: StartOptions) {
+  public constructor(argv: Promise<string[]>, sessionDir: string, { cwd, model, effort, resume, env, context, titleOnly }: StartOptions) {
     this.resumeToken = resume
     this.process = argv.then(async (argv) => {
       const process = new JsonlProcess([
-        ...argv, '--mode', 'rpc', '--session-dir', sessionDir,
+        ...argv, '--mode', 'rpc',
+        ...(titleOnly ? ['--no-session', '--no-tools', '--no-extensions'] : ['--session-dir', sessionDir]),
         ...(resume ? ['--session', resume] : []),
         ...(model ? ['--model', model] : []),
         ...(effort ? ['--thinking', effort] : []),
