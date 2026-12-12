@@ -6,9 +6,10 @@
   - Dictation (mic) writes into the input as it hears
   - Options for the next message (ComposerOptions)
   - Send becomes Stop while the agent is working
-  - Above it all, when the conversation is about to be compacted, that it will be and the say in it: its
-    node compacting it before the cache expires (Don't compact calls that off), or the context nearly
-    where the agent compacts by itself (Don't compact keeps it from that during the next message's turn)
+  - When the conversation is about to be compacted, a small chip sitting on its top edge, at the right
+    ("Auto-compaction: 12 min"), out of the way of what's being written; the whole story in its tooltip.
+    Its × says not to: calls off compacting before the cache expires, or keeps the agent from compacting
+    by itself during the next message's turn
  Draft, attachments and options are per thread (Composer service), so switching threads keeps them.
 -->
 <template>
@@ -36,18 +37,26 @@
       {{ dragOver ? 'Drop to attach' : 'Drop files here to attach' }}
     </div>
 
-    <!-- The conversation is about to be compacted: that it will, and the say in it -->
-    <div v-if="outlook" class="flex items-center gap-2 border-b px-3.5 py-2 text-xs text-muted-foreground" role="status">
-      <RiContractUpDownLine size="14" :class="cn('shrink-0', outlook.kind === 'auto' && !state.noCompact && 'text-status-attention')" />
-      <span class="min-w-0 flex-1">{{ outlookText }}</span>
+    <!-- The conversation is about to be compacted: a chip on the top edge, taking no room -->
+    <div
+      v-if="outlook"
+      class="absolute top-0 right-4 z-10 flex -translate-y-1/2 items-center gap-1 rounded-full bg-background/85 py-0.5 pr-1 pl-2 text-[11px] text-muted-foreground shadow-xs ring-1 ring-border backdrop-blur"
+      :title="outlookText"
+      role="status"
+    >
+      <RiContractUpDownLine size="12" class="shrink-0" />
+      <span class="whitespace-nowrap tabular-nums">{{ chipText }}</span>
       <button
         v-if="outlook.kind === 'planned' || outlook.skippable"
         type="button"
-        class="shrink-0 rounded-md px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+        class="grid size-4 shrink-0 place-items-center rounded-full transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
         :disabled="skipping"
+        :aria-label="outlook.kind === 'auto' && state.noCompact ? 'Let it compact' : 'Don’t compact'"
+        :title="outlook.kind === 'auto' && state.noCompact ? 'Let it compact' : 'Don’t compact'"
         @click="toggleCompaction"
       >
-        {{ outlook.kind === 'auto' && state.noCompact ? 'Undo' : 'Don’t compact' }}
+        <RiArrowGoBackLine v-if="outlook.kind === 'auto' && state.noCompact" size="10" />
+        <RiCloseLine v-else size="11" />
       </button>
     </div>
 
@@ -171,6 +180,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  RiArrowGoBackLine,
   RiArrowUpLine,
   RiAttachment2,
   RiCloseLine,
@@ -182,7 +192,7 @@ import {
   RiStopFill,
 } from '@remixicon/vue'
 
-import { compactionOutlook, untilLabel } from '@/lib/context'
+import { compactionOutlook, durationUntil, untilLabel } from '@/lib/context'
 import { videoType } from '@/lib/file-links'
 import { formatTokens } from '@/lib/usage'
 import { cn } from '@/lib/utils'
@@ -229,6 +239,14 @@ const outlookText = computed(() => {
   return value.over
     ? `Context is full: ${agent} will compact the conversation before it carries on.`
     : `Context is ${value.percent}% full: ${agent} will compact the conversation soon, likely during your next message.`
+})
+/** What the chip says: when, in a word or two */
+const chipText = computed(() => {
+  const value = outlook.value
+  if (!value) return ''
+  if (value.kind === 'planned') return `Auto-compaction: ${durationUntil(value.at, now.value)}`
+  if (state.value.noCompact) return 'Auto-compaction: off for next message'
+  return `Auto-compaction: ${value.over ? 'next message' : 'soon'}`
 })
 const skipping = ref(false)
 const skipError = ref('')

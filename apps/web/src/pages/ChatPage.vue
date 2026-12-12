@@ -158,9 +158,10 @@
     <!-- Composer, aligned with the message column -->
     <div v-if="thread" class="shrink-0 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:pb-4">
       <div class="mx-auto max-w-3xl px-3 md:px-8">
-        <p v-if="failure" class="mb-2 px-1 text-sm text-destructive">{{ failure }}</p>
+        <!-- A little more room under these than they need, for what sits on the composer's top edge (a compaction to come) -->
+        <p v-if="failure" class="mb-3 px-1 text-sm text-destructive">{{ failure }}</p>
         <!-- The thread moved on while this was being written: the user decides what happens to it -->
-        <div v-if="unsent" class="mb-2 flex flex-wrap items-center gap-2 rounded-xl border bg-card px-3 py-2 text-sm">
+        <div v-if="unsent" class="mb-3 flex flex-wrap items-center gap-2 rounded-xl border bg-card px-3 py-2 text-sm">
           <span class="min-w-0 flex-1 text-muted-foreground">
             {{ unsentReasons[unsent.reason] }}
             <span v-if="unsentText" class="block truncate text-foreground">“{{ unsentText }}”</span>

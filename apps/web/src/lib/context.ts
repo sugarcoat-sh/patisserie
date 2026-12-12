@@ -43,12 +43,18 @@ export function compactionOutlook(meta: Pick<ThreadMeta, 'context' | 'compaction
   }
 }
 
-/** "in 12 min", "in 1 h 5 min", "in under a minute": how long until `at` */
-export function untilLabel(at: number, now = Date.now()): string {
+/** "12 min", "1 h 5 min", "<1 min": how long until `at` */
+export function durationUntil(at: number, now = Date.now()): string {
   const minutes = Math.round((at - now) / 60_000)
-  if (minutes < 1) return 'in under a minute'
-  if (minutes < 60) return `in ${minutes} min`
+  if (minutes < 1) return '<1 min'
+  if (minutes < 60) return `${minutes} min`
   const hours = Math.floor(minutes / 60)
   const rest = minutes % 60
-  return rest ? `in ${hours} h ${rest} min` : `in ${hours} h`
+  return rest ? `${hours} h ${rest} min` : `${hours} h`
+}
+
+/** "in 12 min", "in 1 h 5 min", "in under a minute": how long until `at` */
+export function untilLabel(at: number, now = Date.now()): string {
+  const duration = durationUntil(at, now)
+  return duration === '<1 min' ? 'in under a minute' : `in ${duration}`
 }

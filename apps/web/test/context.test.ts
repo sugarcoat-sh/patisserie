@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { compactionOutlook, isNearlyFull, untilLabel } from '@/lib/context'
+import { compactionOutlook, durationUntil, isNearlyFull, untilLabel } from '@/lib/context'
 
 const now = 1_000_000
 
@@ -36,4 +36,6 @@ test('how long until something happens', () => {
   expect(untilLabel(now + 12 * 60_000, now)).toBe('in 12 min')
   expect(untilLabel(now + 65 * 60_000, now)).toBe('in 1 h 5 min')
   expect(untilLabel(now + 120 * 60_000, now)).toBe('in 2 h')
+  expect(durationUntil(now + 20_000, now)).toBe('<1 min')
+  expect(durationUntil(now + 12 * 60_000, now)).toBe('12 min')
 })
