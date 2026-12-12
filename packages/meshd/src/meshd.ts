@@ -21,7 +21,9 @@ import { AntigravityHarness } from './harness/antigravity'
 import { ClaudeHarness } from './harness/claude'
 import { CodexHarness } from './harness/codex/codex'
 import type { HarnessAdapter } from './harness/harness'
+import { HarnessUpdates } from './harness/harness-updates'
 import { Installer } from './harness/installer'
+import { HarnessVersions } from './harness/versions'
 import { PiHarness } from './harness/pi'
 import { loadNodeKey, loadSshKey } from './identity'
 import { Links } from './links'
@@ -58,14 +60,15 @@ export type MeshdOptions = {
 
 /**
  * The harnesses a node offers when not told otherwise: the ones MESHD_HARNESSES names, else all of
- * them. Codex, pi and the Antigravity CLI install on first use if they aren't on the PATH.
+ * them. Codex, pi and the Antigravity CLI install on first use if they aren't on the PATH; Claude
+ * and Codex are kept up to date in `versions` (see HarnessUpdates).
  * `containers`: its threads run in containers of their own, not on this machine. `antigravity`: the
  * folder the Antigravity CLI keeps its state and sign-in in, when not the agent's own ~/.gemini
  */
-const defaultHarnesses = (config: MeshdConfig, containers: boolean, antigravity: string | undefined): HarnessAdapter[] => {
-  const installer = new Installer(config.harnessDir)
+const defaultHarnesses = (config: MeshdConfig, versions: HarnessVersions, containers: boolean, antigravity: string | undefined): HarnessAdapter[] => {
+  const installer = new Installer(config.harnessDir, versions)
   const all = [
-    new ClaudeHarness(config.harnessDir, { limitsDir: join(config.stateDir, 'claude-limits') }),
+    new ClaudeHarness(config.harnessDir, { limitsDir: join(config.stateDir, 'claude-limits'), versions }),
     new CodexHarness(installer),
     new PiHarness(installer, join(config.stateDir, 'pi')),
     // Its sign-in here is its threads' when they run here, or when it's in the folder they share
@@ -114,10 +117,15 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const antigravity = config.bridge ? undefined : await antigravityFolder(config, options.runtime)
   // agy makes what it needs in it, but not the folder itself
   if (antigravity) await mkdir(antigravity.here, { recursive: true, mode: 0o700 }).catch(() => undefined)
+  // Newer copies of the harness CLIs than the ones that came with this release
+  const versions = new HarnessVersions({ dir: config.harnessDir })
   // A bridge only carries other nodes' connections, which every node does: it offers nothing else
   const { runtime, harnesses } = config.bridge
     ? { runtime: undefined, harnesses: [] }
-    : { runtime: options.runtime, harnesses: options.harnesses ?? defaultHarnesses(config, options.runtime?.isolated === true, antigravity?.here) }
+    : { runtime: options.runtime, harnesses: options.harnesses ?? defaultHarnesses(config, versions, options.runtime?.isolated === true, antigravity?.here) }
+  // A server keeps them up to date; a thread container runs what its server does
+  const harnessUpdates = new HarnessUpdates({ harnesses, versions, settingsFile: join(config.stateDir, 'harness-updates.json'), log: (message) => console.log(message) })
+  const updatesHarnesses = !config.parent && harnessUpdates.any
   await mkdir(config.stateDir, { recursive: true, mode: 0o700 })
   await mkdir(config.runDir, { recursive: true, mode: 0o700 })
   // The agent runs as the folder's owner, when the server asked: it needs a way to what's handed to it
@@ -312,6 +320,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(ssh ? ['ssh' as const] : []),
     ...(spawner ? ['spawn' as const, 'children' as const] : []),
     ...(updater ? ['update' as const] : []),
+    ...(updatesHarnesses ? ['harness-updates' as const] : []),
     ...(secrets ? ['secrets' as const, 'files' as const] : []),
     ...(harnesses.some((harness) => harness.limits) ? ['limits' as const] : []),
     ...(config.bridge ? [] : ['usage' as const, 'scratch' as const]),
@@ -332,6 +341,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const feed = new ThreadFeed(me.pubkey, threads, children)
   const handlers = createHandlers({
     hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits: new PlanLimits({ harnesses, env: () => credentials.env }), usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
+    harnessUpdates: updatesHarnesses ? harnessUpdates : undefined,
     children, callChild,
     recovery: spawner && new Recovery({ spawner, children, connected: (node) => peers.get(node) !== undefined }),
   })
@@ -379,6 +389,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   spawner?.start()
   // Restarting onto a new release cuts short whatever a thread here is doing: it waits for none to be
   updater?.start(() => threads.list().some((meta) => meta.activity !== 'idle'))
+  if (updatesHarnesses) harnessUpdates.start()
 
   // Until it is adopted, the node announces itself to the account
   const advert = { name: config.name, capabilities, sshKey: sshKey?.publicKey, version: VERSION }
@@ -396,6 +407,11 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   let stopped = false
   // A server's container gets its credentials and secrets from the server before its first thread starts (a while at most)
   const pulled = config.parent ? pullCredentials(config.parent) : Promise.resolve()
+  // And runs the versions of the harness CLIs its server does, which may be newer than its image's: no harness starts until it has them (a while at most)
+  if (config.parent && harnessUpdates.any) {
+    const parent = config.parent
+    versions.hold(pulled.then(() => followServer(parent)))
+  }
   const bootThread = config.bootThread
   if (bootThread) void pulled.then(() => {
     if (!stopped && !threads.has(bootThread.threadId)) threads.create(bootThread, config.parent ?? me.pubkey)
@@ -443,6 +459,18 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     console.warn('Starting without this node’s secrets: its server didn’t answer. They come when the server next pushes them.')
   }
 
+  /** Install the versions of the harness CLIs the server runs, if they're newer. A server from before keeping them up to date has no such call */
+  async function followServer(parent: Pubkey): Promise<void> {
+    try {
+      const client = await rpc(parent)
+      const wanted = await client.call('harness.versions', {}).finally(() => client.close())
+      if (!stopped) await harnessUpdates.follow(wanted)
+    } catch (error) {
+      if (error instanceof RpcError && error.code === RpcError.METHOD_NOT_FOUND) return
+      console.warn(`Couldn’t ask the server which versions of the harness CLIs it runs: ${error instanceof Error ? error.message : error}`)
+    }
+  }
+
   console.log([
     `meshd ${VERSION} · ${config.name}`,
     `  node         ${toNpub(me.pubkey)}`,
@@ -458,6 +486,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       stopped = true
       clearInterval(advertising)
       updater?.stop()
+      harnessUpdates.stop()
       neighbors?.stop()
       stopReporting()
       spawner?.stopSweeping()

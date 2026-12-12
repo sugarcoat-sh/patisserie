@@ -16,6 +16,7 @@ import type { Spawner } from './spawn'
 import type { Threads } from './threads/threads'
 import type { UsageLog } from './threads/usage-log'
 import type { Updater } from './updates'
+import type { HarnessUpdates } from './harness/harness-updates'
 import type { Recovery } from './recovery'
 import { giveToThreadUser } from './thread-user'
 import { writeUpload } from './uploads'
@@ -43,6 +44,8 @@ export type HandlersDeps = {
   bridge?: boolean
   /** Updates this node, when it can update itself */
   updater?: Updater
+  /** Keeps the harness CLIs up to date, on a server */
+  harnessUpdates?: HarnessUpdates
   /** What a server holds of its children's threads, so it answers for them */
   children?: ChildThreads
   /** Call a child of ours on the caller's behalf (it takes our word on who that is), waking it if it's asleep */
@@ -69,7 +72,7 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, children, callChild, recovery }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, harnessUpdates, children, callChild, recovery }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
@@ -77,6 +80,10 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
   const updating = () => {
     if (!updater) throw RpcError.invalid('This server doesn’t update itself: update it the way it was installed (a new image, or the desktop app)')
     return updater
+  }
+  const harnessUpdating = () => {
+    if (!harnessUpdates) throw RpcError.invalid('This server doesn’t keep its harnesses up to date itself: update it the way it was installed')
+    return harnessUpdates
   }
   /** The child a thread runs on, when it's one of our children's rather than ours: calls about it go there */
   const childOf = (threadId: string | undefined): Pubkey | undefined =>
@@ -119,6 +126,11 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
     },
     // Only a child of ours: the spawner checks
     'creds.pull': (_, caller) => spawn().credentialsFor(caller.pubkey),
+    // Only a child of ours: it runs the harness versions we do
+    'harness.versions': (_, caller) => {
+      if (!spawner?.isChild(caller.pubkey)) throw RpcError.forbidden('Only a thread container of this server can ask')
+      return harnessUpdates?.versionsHere() ?? {}
+    },
     ...adminOnly({
       'fs.list': ({ path, hidden, threadId }, caller) => {
         const child = childOf(threadId)
@@ -196,11 +208,16 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       'update.check': () => updating().check(),
       'update.apply': () => updating().apply(),
       'update.configure': ({ auto }) => updating().configure(auto),
+
+      'harness.updates.status': () => harnessUpdating().status(),
+      'harness.updates.check': () => harnessUpdating().check(),
+      'harness.updates.apply': () => harnessUpdating().apply(),
+      'harness.updates.configure': ({ auto }) => harnessUpdating().configure(auto),
     }),
   }
 }
 
-type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'creds.pull' | 'thread.delegate' | 'thread.read' | 'thread.message' | 'thread.childDone' | 'thread.boot'>
+type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'creds.pull' | 'harness.versions' | 'thread.delegate' | 'thread.read' | 'thread.message' | 'thread.childDone' | 'thread.boot'>
 
 function adminOnly(handlers: AdminHandlers): AdminHandlers {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, (params: unknown, caller: Caller) => {

@@ -194,6 +194,34 @@ export type UpdateStatus = {
   needsImage?: string
 }
 
+/**
+ * A harness CLI a server keeps up to date itself, from npm, between releases (the `harness-updates`
+ * capability): Claude Code (in the Agent SDK it ships with) and Codex
+ */
+export type HarnessVersion = {
+  harness: HarnessId
+  /** The version threads start with now. Absent: it isn't installed yet (Codex installs on first use) */
+  current?: string
+  /** The newest it can update to, as last checked: for Claude, the newest this release of meshd works with */
+  latest?: string
+  /** `latest` is newer than `current` */
+  available: boolean
+  /** Why this server doesn't update it itself (a codex on the PATH is the machine's own) */
+  unmanaged?: string
+}
+
+/** Where a server is at with keeping its harness CLIs up to date (`harness.updates.*`) */
+export type HarnessUpdateStatus = {
+  harnesses: HarnessVersion[]
+  /** Installs new versions by itself */
+  auto: boolean
+  /** checking, installing: under way. failed: see `error` */
+  state: 'idle' | 'checking' | 'installing' | 'failed'
+  /** Epoch ms of the last check */
+  checkedAt?: number
+  error?: string
+}
+
 export type FileContent = {
   path: string
   size: number
@@ -357,6 +385,23 @@ export type Api = {
   'update.apply': () => UpdateStatus
   /** Install new releases as they come out, or not */
   'update.configure': (params: { auto: boolean }) => UpdateStatus
+
+  /**
+   * A server that keeps its harness CLIs up to date itself (the `harness-updates` capability): which
+   * versions its threads run, and the newest out. Its thread containers follow it when they next start
+   */
+  'harness.updates.status': () => HarnessUpdateStatus
+  /** Look for new versions now */
+  'harness.updates.check': () => HarnessUpdateStatus
+  /** Install the new versions: answers straight away, and `harness.updates.status` follows it */
+  'harness.updates.apply': () => HarnessUpdateStatus
+  /** Install new versions as they come out, or only when asked */
+  'harness.updates.configure': (params: { auto: boolean }) => HarnessUpdateStatus
+  /**
+   * A thread container of this server asking which versions of the harness CLIs the server runs, to
+   * run the same (installing them first if it must). Only the server's own containers
+   */
+  'harness.versions': (params: Record<string, never>) => Partial<Record<HarnessId, string>>
   /**
    * From a child to its spawner, on behalf of its agent: let me SSH into `target`. Inside the
    * spawner's own links it is granted at once; otherwise it waits for an admin.

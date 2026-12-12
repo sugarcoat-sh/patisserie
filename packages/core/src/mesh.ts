@@ -21,7 +21,7 @@ export type HarnessId = 'claude' | 'codex' | 'pi' | 'antigravity'
  * client only ever talks to it. Spawners from before it are passed through to the child
  */
 /** `secrets`: it takes vault secrets (`creds.push` with `secrets`) and agents' requests for them (`secret.provide`) */
-export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'usage' | 'scratch' | `harness:${HarnessId}`
+export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'usage' | 'scratch' | 'harness-updates' | `harness:${HarnessId}`
 
 export type Role = 'admin' | 'spawner'
 

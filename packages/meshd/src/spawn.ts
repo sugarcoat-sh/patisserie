@@ -347,14 +347,19 @@ export class Spawner {
    * files for its folder. They come this way rather than in its environment, where its agent would see them
    */
   public async credentialsFor(child: Pubkey): Promise<{ env: Record<string, string>; secrets: Secret[]; files: HomeFile[] }> {
-    const { me, mesh, credentials } = this.deps
-    if (mesh.view.nodes.get(child)?.parent !== me.pubkey) throw RpcError.forbidden('Only a thread container of this server can ask')
+    const { credentials } = this.deps
+    if (!this.isChild(child)) throw RpcError.forbidden('Only a thread container of this server can ask')
     const spawned = await this.childOf(child)
     return {
       env: credentials.env,
       secrets: spawned ? forChild(credentials.secrets, spawned) : [],
       files: spawned ? forChild(credentials.files, spawned) : [],
     }
+  }
+
+  /** Is `node` a thread container of ours, as its record in the mesh says? */
+  public isChild(node: Pubkey): boolean {
+    return this.deps.mesh.view.nodes.get(node)?.parent === this.deps.me.pubkey
   }
 
   /**

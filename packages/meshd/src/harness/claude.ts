@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type {
@@ -20,24 +20,65 @@ import { sleep, which } from '../platform'
 import { describeAnswers } from '../threads/questions'
 import { agentHome, asThreadUser, threadUser } from '../thread-user'
 import { startClaudeLogin } from './claude-login'
-import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions, TurnOptions } from './harness'
+import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions, TurnOptions, UpdatableHarness } from './harness'
 import { imagesIn, isImagePath } from './images'
+import { compareVersions, isMusl, newestRelease, packageVersion, sameRange, type HarnessVersions } from './versions'
 
 type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
 type PermissionResult = Awaited<ReturnType<CanUseTool>>
 
 const SDK = '@anthropic-ai/claude-agent-sdk'
 
+/** A copy of the Agent SDK (which ships Claude Code): its version, and its entry point */
+export type SdkCopy = { version: string; entry: string; where: 'meshd' | 'harnesses' | 'updated' }
+
+/** The SDK's entry point, and its version, as npm resolves it from `base` (a file there, or a package.json) */
+function sdkFrom(base: string, where: SdkCopy['where']): SdkCopy | undefined {
+  try {
+    const entry = createRequire(base).resolve(SDK)
+    const version = packageVersion(dirname(entry))
+    return version ? { version, entry, where } : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * The Agent SDK, loaded when it's first needed rather than with meshd: beside meshd (the images
- * install it with the bundle), else in the harness folder (the desktop app installs it there only
- * when Claude is one of the harnesses picked). A node without it just doesn't offer Claude
+ * The copies of the Agent SDK this node could run, newest first: the one beside meshd (the images
+ * install it with the bundle), the one in the harness folder (the desktop app installs it there only
+ * when Claude is one of the harnesses picked), and any installed since to keep up (see
+ * HarnessUpdates). Only those in the same range as the one this release came with, which meshd is
+ * built against: a newer range may not work the same. None: this node doesn't offer Claude
  */
-function loadSdk(harnessDir: string | undefined): Promise<ClaudeSdk> {
-  return import(SDK).catch(async (error: unknown) => {
-    if (!harnessDir) throw error
-    return await import(pathToFileURL(createRequire(join(harnessDir, 'package.json')).resolve(SDK)).href) as ClaudeSdk
-  })
+export function sdkCopies(harnessDir: string | undefined, versions: HarnessVersions | undefined): SdkCopy[] {
+  const shipped = [
+    sdkFrom(import.meta.url, 'meshd'),
+    harnessDir ? sdkFrom(join(harnessDir, 'package.json'), 'harnesses') : undefined,
+  ].filter((copy) => copy !== undefined)
+  const baseline = shipped[0]?.version
+  if (!baseline) return []
+  const updated = (versions?.installed('claude') ?? [])
+    .map((copy) => sdkFrom(join(copy.root, 'package.json'), 'updated'))
+    .filter((copy) => copy !== undefined)
+  // Ties go to the one shipped, which comes first
+  return [...shipped, ...updated]
+    .filter((copy) => sameRange(baseline, copy.version))
+    .sort((a, b) => compareVersions(b.version, a.version))
+}
+
+/** Each SDK copy loaded once: a module, once imported, stays */
+const loadedSdks = new Map<string, Promise<ClaudeSdk>>()
+
+function loadSdk(copy: SdkCopy): Promise<ClaudeSdk> {
+  let loading = loadedSdks.get(copy.entry)
+  if (!loading) {
+    loading = (import(pathToFileURL(copy.entry).href) as Promise<ClaudeSdk>).catch((error: unknown) => {
+      loadedSdks.delete(copy.entry)
+      throw error
+    })
+    loadedSdks.set(copy.entry, loading)
+  }
+  return loading
 }
 
 type ContentBlock = SDKAssistantMessage['message']['content'][number]
@@ -186,20 +227,35 @@ export class ClaudeHarness implements HarnessAdapter {
   public readonly asks = true
   public readonly compaction = { manual: true, skip: true, idle: true }
   private readonly harnessDir: string | undefined
-  private sdk: Promise<ClaudeSdk> | undefined
   private readonly limitsDir: string | undefined
+  private readonly versions: HarnessVersions | undefined
 
   /**
    * `harnessDir`: where to look for the SDK when it isn't installed beside meshd. `limitsDir`: where
-   * this node keeps a Claude sign-in of its own, for reading the plan's usage (see `limits`)
+   * this node keeps a Claude sign-in of its own, for reading the plan's usage (see `limits`).
+   * `versions`: copies of the SDK installed since, to keep up (see HarnessUpdates)
    */
-  public constructor(harnessDir?: string, { limitsDir }: { limitsDir?: string } = {}) {
+  public constructor(harnessDir?: string, { limitsDir, versions }: { limitsDir?: string; versions?: HarnessVersions } = {}) {
     this.harnessDir = harnessDir
     this.limitsDir = limitsDir
+    this.versions = versions
+  }
+
+  /** Kept up to date from npm within the SDK's range that this release of meshd is built against */
+  public readonly updates: UpdatableHarness = {
+    package: SDK,
+    current: (): { version?: string } => {
+      const copy = sdkCopies(this.harnessDir, this.versions)[0]
+      return copy ? { version: copy.version } : {}
+    },
+    pick: (versions: string[], latest: string | undefined): string | undefined => {
+      const baseline = sdkCopies(this.harnessDir, undefined)[0]?.version
+      return baseline ? newestRelease(versions, latest, (version) => sameRange(baseline, version)) : undefined
+    },
   }
 
   public async probe(env: Record<string, string>): Promise<HarnessInfo> {
-    const installed = await this.load().then(() => true, () => false)
+    const installed = sdkCopies(this.harnessDir, this.versions).length > 0
     const signedIn = Boolean(env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY) || signedInHere()
     return {
       id: 'claude',
@@ -214,8 +270,8 @@ export class ClaudeHarness implements HarnessAdapter {
     return new ClaudeSession(this.load(), options)
   }
 
-  public login(): Promise<LoginFlow> {
-    return startClaudeLogin(claudeExecutable(this.harnessDir))
+  public async login(): Promise<LoginFlow> {
+    return startClaudeLogin(claudeExecutable(this.newest()))
   }
 
   /**
@@ -254,33 +310,38 @@ export class ClaudeHarness implements HarnessAdapter {
   /** A sign-in of this server's own, kept for reading usage (see `limits`) */
   public limitsLogin(): Promise<LoginFlow> {
     if (!this.limitsDir) throw new Error('This node has nowhere to keep a sign-in')
-    return startClaudeLogin(claudeExecutable(this.harnessDir), { limitsDir: this.limitsDir })
+    return startClaudeLogin(claudeExecutable(this.newest()), { limitsDir: this.limitsDir })
   }
 
-  /** Tried again after a failure: it may have been installed since */
-  private load(): Promise<ClaudeSdk> {
-    this.sdk ??= loadSdk(this.harnessDir).catch((error: unknown) => {
-      this.sdk = undefined
-      throw error
-    })
-    return this.sdk
+  /**
+   * The newest SDK here, looked for each time: one installed since a session started is the next
+   * one's. Waits for an update under way that it should run (see HarnessVersions.settled)
+   */
+  private async load(): Promise<ClaudeSdk> {
+    await this.versions?.settled()
+    const copy = this.newest()
+    if (!copy) throw new Error('The Claude Agent SDK isn’t installed here')
+    return loadSdk(copy)
+  }
+
+  private newest(): SdkCopy | undefined {
+    return sdkCopies(this.harnessDir, this.versions)[0]
   }
 }
 
 /**
  * The CLI the SDK ships for this platform (one package per platform; only the matching one
- * installs), beside meshd or in the harness folder, else one on the PATH
+ * installs), beside the copy of the SDK that runs, else one on the PATH. On Linux, the one for this
+ * C library first: a folder a server shares with its containers may have both
  */
-function claudeExecutable(harnessDir: string | undefined): string {
+function claudeExecutable(copy: SdkCopy | undefined): string {
   const platform = `${process.platform}-${process.arch}`
-  const from = [import.meta.url, ...(harnessDir ? [join(harnessDir, 'package.json')] : [])]
-  for (const base of from) {
-    for (const name of [platform, `${platform}-musl`]) {
-      try {
-        return createRequire(base).resolve(`${SDK}-${name}/claude`)
-      } catch {
-        // Not this one
-      }
+  const names = process.platform !== 'linux' ? [platform] : isMusl() ? [`${platform}-musl`, platform] : [platform, `${platform}-musl`]
+  for (const name of copy ? names : []) {
+    try {
+      return createRequire(copy!.entry).resolve(`${SDK}-${name}/claude`)
+    } catch {
+      // Not this one
     }
   }
   const onPath = which('claude')

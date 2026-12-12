@@ -7,6 +7,23 @@ message waits for it to finish. Within one harness the node resumes its native s
 harnesses it starts a fresh session in the same folder, with a bounded recap of prior user messages
 and assistant replies. Switching back includes the intervening turns. Background tasks in the old process stop with it.
 
+Claude Code and Codex are kept up to date between releases (`src/harness/harness-updates.ts`,
+`versions.ts`). A server (a node with no parent) asks npm, two minutes after starting and every six
+hours, for the newest Codex (npm's `latest`) and the newest Agent SDK in the range this meshd is built
+against (`^0.3.x` now: a newer range waits for a release), and installs them unless told not to
+(`harness-updates.json` in its state), into `versions/<harness>/<platform>/<version>/` in the harness
+folder. The platform includes the C library on Linux, so an Alpine server and its Debian thread
+containers can share the folder without running each other's binaries. Each copy is built in a folder
+of its own and renamed into place, under a lock several nodes sharing the folder respect. The harnesses
+run the newest copy they have, from their next session on: Claude the newest of the SDK beside meshd,
+the one in the harness folder (the desktop app's) and the updated ones; Codex the newest of its first-use
+install and the updated ones, unless a `codex` on the PATH (the machine's own, never updated) comes
+first. A thread container asks its server which versions it runs when it starts (`harness.versions`,
+only its own containers may), and installs the ones newer than its own before its first session
+(waiting three minutes at most). Settings → Servers shows each server's versions, with *Check for
+updates*, *Update agents* and *Update agents automatically* (`harness.updates.*`, the
+`harness-updates` capability).
+
 The Antigravity CLI (`agy`, `src/harness/antigravity.ts`) is driven the way an editor drives it,
 through `agy acp`: meshd sends the user's prompts and shows what agy reports, and agy runs the agent
 itself, with its own sign-in, tools and model calls. That is what Google's Antigravity terms allow

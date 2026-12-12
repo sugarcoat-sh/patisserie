@@ -4,7 +4,7 @@ Patisserie for macOS and Linux: the hosted web app (https://patisserie.sugarcoat
 
 - **Node.js**, from nodejs.org, checked against the SHA-256 in the environment's manifest
 - **the package**: the supervisor, the orchestrator and meshd (about 250 KB of JavaScript, the same on every platform), `npm install`ed on the user's machine so its native module (WebRTC) suits it, and the thread image's build folder
-- **the agents picked**: Claude Code, Codex and/or pi, `npm install`ed into the harness folder (Antigravity isn't on npm: its servers install it with Google's own install script when they first use it). Only the ones picked: a server set up with Codex alone never downloads Claude Code
+- **the agents picked**: Claude Code, Codex and/or pi, `npm install`ed into the harness folder (Antigravity isn't on npm: its servers install it with Google's own install script when they first use it). Only the ones picked: a server set up with Codex alone never downloads Claude Code. Its servers keep Claude Code and Codex up to date between environments themselves, from npm (see meshd's README)
 
 So the app is small (a 5 MB `.deb`), only it needs signing and notarizing (Node.js comes signed and notarized by its publisher; the rest is JavaScript), and the environment updates on its own schedule.
 

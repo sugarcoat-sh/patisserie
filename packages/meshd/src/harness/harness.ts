@@ -66,6 +66,24 @@ export interface HarnessAdapter {
    * kept on the node, used for nothing else, and `finish` gives back no credentials
    */
   limitsLogin?(): Promise<LoginFlow>
+  /** Kept up to date from npm between releases, when it comes from npm (see HarnessUpdates) */
+  readonly updates?: UpdatableHarness
+}
+
+/**
+ * A harness that HarnessUpdates keeps up to date: newer copies of its npm package go into the harness
+ * folder's `versions/<harness id>/`, and the adapter runs the newest copy it has
+ */
+export interface UpdatableHarness {
+  /** Its npm package */
+  readonly package: string
+  /**
+   * The version threads start with now (none: not installed yet). `unmanaged`: why this node doesn't
+   * update it (it runs the machine's own, say)
+   */
+  current(): { version?: string; unmanaged?: string }
+  /** Of the package's versions on npm (and its `latest` tag), the one to update to, if it can run any */
+  pick(versions: string[], latest: string | undefined): string | undefined
 }
 
 /**

@@ -5,8 +5,9 @@ import type { ApprovalPolicy, ContextUsage, Decision, HarnessInfo, Item, LimitWi
 
 import { AsyncQueue } from '../../async-queue'
 import { agentHome } from '../../thread-user'
-import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions } from '../harness'
+import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions, UpdatableHarness } from '../harness'
 import type { Installer } from '../installer'
+import { newestRelease } from '../versions'
 import { JsonlProcess } from '../jsonl-process'
 import { imagesIn, withoutImageData } from '../images'
 import { describeAnswers } from '../../threads/questions'
@@ -141,6 +142,17 @@ export class CodexHarness implements HarnessAdapter {
 
   public constructor(installer: Installer) {
     this.installer = installer
+  }
+
+  /** Kept up to date from npm, at its latest: unless it's the machine's own, on the PATH */
+  public readonly updates: UpdatableHarness = {
+    package: PACKAGE,
+    current: () => {
+      const found = this.installer.resolve('codex', PACKAGE)
+      if (found?.onPath) return { unmanaged: `It runs the codex on this machine’s PATH (${found.path}): update that one yourself` }
+      return found?.version ? { version: found.version } : {}
+    },
+    pick: (versions, latest) => newestRelease(versions, latest),
   }
 
   public async probe(env: Record<string, string>): Promise<HarnessInfo> {

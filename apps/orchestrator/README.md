@@ -74,6 +74,8 @@ A release that fails within a minute of starting is marked bad (`updates/bad.jso
 
 Settings → Servers in the app shows each server's version, with *Check for updates*, *Update to …*, and *Update automatically* (on by default; kept in `updates/settings.json`). `MESHD_UPDATE_FEED=off` turns updating off altogether. Images from before 0.1.16 have no launcher: pull once.
 
+Claude Code and Codex update on their own schedule, without a release: the orchestrator installs new versions from npm into the shared harness volume, and threads pick them up when their containers next start (see meshd's README). Settings → Servers has *Update agents* and *Update agents automatically* for them, below the server's own updates.
+
 ## Running it in Docker (from source)
 
 ```sh

@@ -48,6 +48,18 @@ const echoHarness: HarnessAdapter = {
   },
 }
 
+/** What the server runs of the echo harness, as kept up to date (see HarnessUpdates) */
+const serverEcho: HarnessAdapter = {
+  ...echoHarness,
+  updates: { package: 'echo', current: () => ({ version: '2.0.0' }), pick: () => undefined },
+}
+/** What a container was told its server runs, which is newer than its own: it would install it, if it could */
+const toldToRun: string[][] = []
+const childEcho: HarnessAdapter = {
+  ...echoHarness,
+  updates: { package: 'echo', current: () => ({ version: '1.0.0' }), pick: (versions) => void toldToRun.push(versions) },
+}
+
 const relay = await startRelay(0)
 const relayUrl = `ws://localhost:${relay.port}`
 const account = generateKeypair()
@@ -83,7 +95,7 @@ const inProcessRuntime: ContainerRuntime = {
     const config = await nodeEnv('child', child.env)
     childRunDirs.push(config.runDir)
     const bootThread = config.bootThread && { ...config.bootThread, cwd: config.workspace }
-    stops.push((await startMeshd({ ...config, bootThread }, { harnesses: [echoHarness] })).stop)
+    stops.push((await startMeshd({ ...config, bootThread }, { harnesses: [childEcho] })).stop)
     children.push({ node: child.node, threadId: child.threadId, state: 'running', folder: child.folder })
   },
   stop: async () => {},
@@ -172,7 +184,7 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
     if (advert) adverts.set(advert.name, advert)
   }))
 
-  const node = await startMeshd(await nodeEnv('orchestrator'), { runtime: inProcessRuntime, harnesses: [echoHarness] })
+  const node = await startMeshd(await nodeEnv('orchestrator'), { runtime: inProcessRuntime, harnesses: [serverEcho] })
   stops.push(node.stop)
   const advert = await waitFor(() => adverts.get('orchestrator'))
   expect(advert.capabilities).toContain('spawn')
@@ -185,6 +197,11 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
 
   const rpc = new RpcClient<Api>(await retry(() => peers.open(advert.pubkey, 'control')))
   expect((await rpc.call('peer.info')).name).toBe('orchestrator')
+
+  // It keeps its harness CLIs up to date, and says which versions it runs; only its containers may ask to run the same
+  expect(advert.capabilities).toContain('harness-updates')
+  expect(await rpc.call('harness.updates.status')).toMatchObject({ auto: true, state: 'idle', harnesses: [{ harness: 'claude', current: '2.0.0', available: false }] })
+  await expect(rpc.call('harness.versions', {})).rejects.toThrow(/thread container/)
 
   // The thread list, pushed: every thread under the node (its own and its children's), by node
   const listed = new Map<string, { node: string; meta: ThreadMeta }>()
@@ -243,6 +260,9 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   await waitFor(() => childEvents.some((event) => event.type === 'turn.completed'))
   const childReply = childEvents.find((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message')
   expect(childReply?.type === 'item.completed' && childReply.item.kind === 'assistant_message' && childReply.item.text).toBe('echo: from a child')
+
+  // The container asked its server which versions to run, before its first turn
+  expect(toldToRun[0]).toEqual(['2.0.0'])
 
   // The child's thread reached the list through the parent, without asking
   await waitFor(() => listed.get(childThread)?.node === child.node && listed.get(childThread)!.meta.activity === 'idle')

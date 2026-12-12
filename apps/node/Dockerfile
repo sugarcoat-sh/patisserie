@@ -9,6 +9,7 @@
 #   --target alpine  meshd on node:alpine, for small images
 #
 # Harness CLIs (Codex, pi, the Antigravity CLI) install on first use into MESHD_HARNESS_DIR; the Claude CLI comes with meshd.
+# Newer Claude and Codex versions than these, which the server keeps up to date, go there too.
 
 FROM node:22-alpine AS alpine
 # util-linux-misc: `script`, the terminal Claude Code's sign-in needs

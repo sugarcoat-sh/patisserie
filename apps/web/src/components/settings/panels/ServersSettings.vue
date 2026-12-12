@@ -2,7 +2,7 @@
  Settings → Servers
   - This computer: the desktop app's local servers (inside the app)
   - Desktop app: its downloads (in a browser)
-  - Servers: adopted servers and their connection state; adopt ones that are advertising, allow thread containers, or remove one
+  - Servers: adopted servers and their connection state, their versions and their agents' (with updates); adopt ones that are advertising, allow thread containers, or remove one
   - Connections, and running a server elsewhere
 -->
 <template>
@@ -42,6 +42,7 @@
             <Button v-else variant="ghost" size="sm" class="text-muted-foreground" @click="confirming = server.id">Remove</Button>
           </div>
           <ServerUpdates :server="server" />
+          <AgentUpdates :server="server" />
         </li>
       </ul>
 
@@ -91,6 +92,7 @@ import { waitingToAdopt } from '@/components/settings/adoption'
 
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import ServerUpdates from '@/components/settings/ServerUpdates.vue'
+import AgentUpdates from '@/components/settings/AgentUpdates.vue'
 import ConnectionsSection from '@/components/settings/ConnectionsSection.vue'
 import ThisComputerSection from '@/components/settings/ThisComputerSection.vue'
 import DownloadSection from '@/components/settings/DownloadSection.vue'

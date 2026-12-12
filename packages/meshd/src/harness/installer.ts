@@ -1,10 +1,13 @@
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
 import { run } from '../exec'
 import { nodeCommand, which } from '../platform'
+import { compareVersions, npm, packageVersion, type HarnessVersions } from './versions'
+
+/** Where a harness CLI runs from: the machine's own (on the PATH), or a copy installed here, at `version` */
+export type Resolved = { path: string; version?: string; onPath?: boolean }
 
 /**
  * Harness CLIs, installed on first use. An image doesn't need them preinstalled: whatever isn't on
@@ -13,25 +16,48 @@ import { nodeCommand, which } from '../platform'
  * by its vendor's own install script, unmodified, into the same folder (`binary`).
  */
 export class Installer {
+  /** Copies of harnesses at versions of their own, kept up to date (see HarnessUpdates) */
+  public readonly versions: HarnessVersions | undefined
   private readonly dir: string
   private readonly installing = new Map<string, Promise<void>>()
 
-  public constructor(dir: string) {
+  public constructor(dir: string, versions?: HarnessVersions) {
     this.dir = dir
+    this.versions = versions
   }
 
   /** Is it there without installing anything? */
   public has(bin: string): boolean {
-    return Boolean(which(bin)) || existsSync(this.cached(bin)) || existsSync(this.native(bin))
+    return Boolean(which(bin)) || existsSync(this.cached(bin)) || existsSync(this.native(bin)) || Boolean(this.versions?.installed(bin).length)
   }
 
-  /** The command line that runs `bin`, installing `pkg` first if need be */
+  /**
+   * The command line that runs `bin`, installing `pkg` first if need be. Of the copies here, the
+   * newest: the one installed on first use, or one updated since (in `versions`, under `bin`'s name).
+   * Waits for an update under way that it should run (see HarnessVersions.settled)
+   */
   public async command(bin: string, pkg: string): Promise<string[]> {
-    const onPath = which(bin)
-    if (onPath) return [onPath]
-    if (!existsSync(this.cached(bin))) await this.install(pkg)
+    await this.versions?.settled()
+    const found = this.resolve(bin, pkg)
+    if (found?.onPath) return [found.path]
+    if (found) return nodeCommand(await realpath(found.path))
+    await this.install(pkg)
     // npm bins start with `#!/usr/bin/env node`, and there may be no Node on the PATH
     return nodeCommand(await realpath(this.cached(bin)))
+  }
+
+  /**
+   * Where `bin` (from npm's `pkg`) runs from now, without installing anything: the machine's own on
+   * the PATH, which is never updated here, else the newest copy here
+   */
+  public resolve(bin: string, pkg: string): Resolved | undefined {
+    const onPath = which(bin)
+    if (onPath) return { path: onPath, onPath: true }
+    const copies: Resolved[] = (this.versions?.installed(bin) ?? []).map((copy) => ({ path: join(copy.root, 'node_modules', '.bin', bin), version: copy.version }))
+    if (existsSync(this.cached(bin))) copies.push({ path: this.cached(bin), ...versionOf(join(this.dir, 'node_modules', pkg)) })
+    const present = copies.filter((copy) => existsSync(copy.path))
+    // Newest first; one whose version can't be read only if there's nothing else
+    return present.sort((a, b) => compareVersions(b.version ?? '', a.version ?? ''))[0]
   }
 
   /**
@@ -91,13 +117,7 @@ export class Installer {
   }
 }
 
-/** npm: the one on the PATH, else one installed beside meshd (the desktop app ships it) */
-function npm(): string[] {
-  const onPath = which('npm')
-  if (onPath) return [onPath]
-  try {
-    return nodeCommand(createRequire(import.meta.url).resolve('npm/bin/npm-cli.js'))
-  } catch {
-    throw new Error('Can’t install harness CLIs: npm isn’t on the PATH')
-  }
+const versionOf = (packageDir: string): { version?: string } => {
+  const version = packageVersion(packageDir)
+  return version ? { version } : {}
 }
