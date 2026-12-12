@@ -66,6 +66,7 @@ describe('usage', () => {
     const price = priceOf('gpt-6.2-sol')!
     // 300k fresh at $2, 600k read at $0.10, 100k written at $2.50, 10k out at $10
     expect(turnUsage(at, null, price).costUsd).toBeCloseTo(0.6 + 0.06 + 0.25 + 0.1)
+    expect(turnUsage(at, null, priceOf('gpt-6.3-astra')).costUsd).toBeCloseTo(2.4 + 0.24 + 1 + 0.4)
     // Writes cost the same as input where there's no separate price for them
     expect(costOf({ inputTokens: 100, outputTokens: 0, cacheWriteTokens: 100 }, priceOf('gpt-5.4')!)).toBeCloseTo(100 * 2.5 / 1_000_000)
     expect(priceOf('gpt-5-2025-08-07')).toEqual(priceOf('gpt-5'))

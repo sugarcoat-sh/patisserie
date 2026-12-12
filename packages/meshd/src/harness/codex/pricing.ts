@@ -16,6 +16,7 @@ import type { Usage } from '@patisserie/core'
 export type Price = { input: number; cachedInput: number; cacheWrite?: number; output: number }
 
 const PRICES: Record<string, Price> = {
+  'gpt-6.3-astra': { input: 8, cachedInput: 0.4, cacheWrite: 10, output: 40 },
   'gpt-6.2-astra': { input: 8, cachedInput: 0.4, cacheWrite: 10, output: 40 },
   'gpt-6.2-sol': { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 },
   'gpt-6.1-sol': { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 },
