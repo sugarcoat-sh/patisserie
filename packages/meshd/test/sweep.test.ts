@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import type { MeshSync, NodeRecord, SpawnedChild, ThreadMeta } from '@patisserie/core'
+import { MeshView, type MeshSync, type NodeRecord, type SpawnedChild, type ThreadMeta } from '@patisserie/core'
 
 import { Spawner, type ContainerRuntime, type SpawnerDeps } from '../src/spawn'
 
@@ -18,10 +18,11 @@ function setup(children: SpawnedChild[], nodes: NodeRecord[], threads: Record<st
     suspend: async (node) => void calls.push(`suspend ${node}`),
     resume: async (node) => void calls.push(`resume ${node}`),
   }
-  const view = { nodes: new Map(nodes.map((node) => [node.subject, node])), spawners: new Map() }
+  const view = new MeshView('account')
+  for (const node of nodes) view.nodes.set(node.subject, node)
   const mesh = { view, publish: async (entry: unknown) => void published.push(entry) } as unknown as MeshSync
   const spawner = new Spawner({ me, mesh, runtime, threadsOf: (node: string) => threads[node] ?? [], idleMs: 60_000 } as unknown as SpawnerDeps)
-  return { spawner, calls, published }
+  return { spawner, calls, published, view }
 }
 
 test('a sweep removes revoked children, suspends archived and idle ones, and leaves busy ones', async () => {
@@ -52,11 +53,15 @@ test('nothing is swept until the mesh is loaded', async () => {
   expect(calls).toEqual([])
 })
 
-test('a record about to lapse is renewed', async () => {
-  const { spawner, published } = setup([{ node: 'old', threadId: 'x', state: 'exited' }], [record('me'), record('old', now() + 3_600)], {})
+test('a child and its spawner’s links are renewed together', async () => {
+  const { spawner, published, view } = setup([{ node: 'old', threadId: 'x', state: 'exited' }], [record('me'), record('old', now() + 3_600)], {})
+  for (const signer of ['me', 'admin']) {
+    view.expiringLinks.push({ signer, at: now(), record: { type: 'link', from: signer, to: 'old', expires: now() + 3_600 } })
+  }
   await spawner.sweep()
-  expect(published).toHaveLength(1)
-  expect((published[0] as NodeRecord).expires).toBeGreaterThan(now() + 6 * 86_400)
+  const expires = (published[1] as NodeRecord).expires!
+  expect(expires).toBeGreaterThan(now() + 6 * 86_400)
+  expect(published).toEqual([{ type: 'link', from: 'me', to: 'old', expires }, record('old', expires)])
 })
 
 test('waking starts a suspended child of ours, once, and nothing else', async () => {
@@ -75,4 +80,19 @@ test('a child whose agent left something running in the background isn’t suspe
   })
   await spawner.sweep()
   expect(calls).toEqual(['suspend done'])
+})
+
+test('a legacy image receives explicit sibling links in both directions without reviving an unlink', async () => {
+  const older = record('older')
+  const legacy = { ...record('legacy'), siblingLinks: ['older', 'denied'] }
+  const newer = { ...record('newer'), siblingLinks: ['legacy'] }
+  const { spawner, published, view } = setup([], [record('me'), older, legacy, newer], {})
+  view.links.set('legacy', new Set(['older']))
+  view.links.set('newer', new Set(['legacy']))
+  await spawner.legacyLinks('legacy')
+  expect(published).toEqual([
+    { type: 'link', from: 'legacy', to: 'older', expires: legacy.expires },
+    { type: 'link', from: 'newer', to: 'legacy', expires: newer.expires },
+    { ...legacy, siblingLinks: undefined },
+  ])
 })

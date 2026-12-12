@@ -47,7 +47,7 @@ export class Links {
     if (view.nodes.get(child)?.parent !== me) return { status: 'pending' }
     const ours = target === me || view.nodes.get(target)?.parent === me || view.linked(me, target)
     if (!ours) return { status: 'pending' }
-    await mesh.publish({ type: 'link', from: child, to: target })
+    await mesh.publish({ type: 'link', from: child, to: target, expires: view.nodes.get(child)?.expires })
     return { status: 'linked' }
   }
 

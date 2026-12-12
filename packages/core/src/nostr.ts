@@ -52,8 +52,9 @@ const RESUBSCRIBE_FIRST_MS = 10_000
 const RESUBSCRIBE_MOST_MS = 5 * 60_000
 /** How long a query waits on a relay */
 const QUERY_WAIT_MS = 10_000
-/** Filling in a relay: how long to wait for what it holds, and between the events sent it */
-const FILL_QUERY_MS = 10_000
+/** One bounded check for omissions per repair pass, then at most this many spaced writes */
+const CHECK_BATCH = 50
+const MAX_REPAIRS = 20
 const FILL_SPACING_MS = 1_000
 const FILL_SEND_MS = 10_000
 
@@ -70,6 +71,8 @@ export class RelayPool implements Relays {
   /** How each relay is treating us, and what went to and from each */
   public readonly watch = new RelayWatch()
 
+  private readonly blockedUntil = new Map<string, number>()
+  private generation = 0
   private readonly pool = new SimplePool({ enableReconnect: true })
   /** Events on their way out, by id */
   private readonly sending = new Map<string, Promise<void>>()
@@ -87,7 +90,8 @@ export class RelayPool implements Relays {
   public publish(event: Event): Promise<void> {
     const sending = this.sending.get(event.id)
     if (sending) return sending
-    const urls = [...this.urls]
+    const urls = this.urls.filter((url) => this.canWrite(url))
+    if (!urls.length && this.urls.length) return Promise.reject(new Error('All relays are refusing writes. Retrying later.'))
     const sent = Promise.any(this.pool.publish(urls, event).map((attempt, index) => this.track(urls[index]!, event, attempt))).then(
       () => {},
       (error: AggregateError) => {
@@ -115,24 +119,26 @@ export class RelayPool implements Relays {
     const timers = new Set<ReturnType<typeof setTimeout>>()
     const delays = new Map<string, number>()
     const open = (url: string) => {
+      const started = Date.now()
       closers.set(url, this.pool.subscribeMany([url], filter, {
         onevent: (event) => {
           this.watch.received(url, event)
           onEvent(event)
         },
-        oneose: () => {
-          delays.delete(url)
-          this.watch.reached(url)
-        },
         onclose: (reasons) => {
           if (stopped) return
           const reason = reasons[0]?.reason
           if (reason) this.watch.failed(url, reason)
+          // The pool calls oneose even on CLOSED. Only a stable subscription resets the delay.
+          if (Date.now() - started >= RESUBSCRIBE_MOST_MS) delays.delete(url)
           const delay = Math.min((delays.get(url) ?? RESUBSCRIBE_FIRST_MS / 2) * 2, RESUBSCRIBE_MOST_MS)
           delays.set(url, delay)
           const timer = setTimeout(() => {
             timers.delete(timer)
-            if (!stopped) open(url)
+            if (!stopped) {
+              this.watch.retries++
+              open(url)
+            }
           }, delay)
           timers.add(timer)
         },
@@ -155,33 +161,76 @@ export class RelayPool implements Relays {
 
   /** What each relay holds that matches, separately */
   public queryEach(filter: Filter, maxWait = QUERY_WAIT_MS): Promise<{ url: string; events: Event[] }[]> {
-    return Promise.all(this.urls.map((url) => new Promise<{ url: string; events: Event[] }>((resolve) => {
-      const events: Event[] = []
-      this.pool.subscribeEose([url], filter, {
-        maxWait,
-        onevent: (event) => void events.push(event),
-        onclose: (reasons) => {
-          const reason = reasons[0]?.reason ?? ''
-          if (/eose/i.test(reason)) this.watch.reached(url)
-          else this.watch.failed(url, reason)
-          resolve({ url, events })
-        },
-      })
-    })))
+    return Promise.all(this.urls.map((url) => this.read(url, filter, maxWait)))
   }
 
-  /** Each relay on its own: ask what it holds, then send only what it lacks, one at a time and spaced out */
+  /** Only a real EOSE permits repair. The pool treats both CLOSED and timeout as EOSE,
+   * so use the underlying relay and end the query before its synthetic timeout. */
+  private async read(url: string, filter: Filter, maxWait: number) {
+    const events: Event[] = []
+    let cleanup = () => {}
+    try {
+      const relay = await this.pool.ensureRelay(url, { connectionTimeout: maxWait })
+      await new Promise<void>((resolve, reject) => {
+        const subscription = relay.subscribe([filter], {
+          eoseTimeout: maxWait + 1000,
+          onevent: (event) => {
+            events.push(event)
+            this.watch.received(url, event)
+          },
+          oneose: resolve,
+          onclose: (reason) => reject(new Error(reason)),
+        })
+        const timer = setTimeout(() => reject(new Error('Query timed out')), maxWait)
+        cleanup = () => {
+          clearTimeout(timer)
+          if (!subscription.closed) subscription.close()
+        }
+      })
+      if (this.canWrite(url)) this.watch.reached(url)
+      return { url, events, complete: true }
+    } catch (error) {
+      this.watch.failed(url, (error as Error).message)
+      return { url, events, complete: false }
+    } finally {
+      cleanup()
+    }
+  }
+
+  /** A relay can end a capped result normally. Check a batch of omitted ids before
+   * sending anything, and stop on the first failure or refusal. */
   public async fill(filter: Filter, events: Event[]): Promise<void> {
-    const holdings = await this.queryEach(filter, FILL_QUERY_MS)
-    await Promise.allSettled(holdings.map(async ({ url, events: holding }) => {
-      const held = new Map(holding.map((event) => [slot(event), event.created_at]))
-      for (const event of events) {
-        if ((held.get(slot(event)) ?? -Infinity) >= event.created_at || expired(event)) continue
-        const sent = this.track(url, event, this.pool.publish([url], event)[0]!)
-        await Promise.race([sent, sleep(FILL_SEND_MS)]).catch(() => {})
-        await sleep(FILL_SPACING_MS)
+    if (!events.length) return
+    const generation = this.generation
+    await Promise.allSettled(this.urls.map(async (url) => {
+      const active = () => generation === this.generation && this.canWrite(url)
+      if (!active()) return
+      const result = await this.read(url, filter, QUERY_WAIT_MS)
+      if (!result.complete) return
+      const held = new Map(result.events.map((event) => [slot(event), event.created_at]))
+      const candidates = events
+        .filter((event) => !expired(event) && (held.get(slot(event)) ?? -Infinity) < event.created_at)
+        .sort((a, b) => b.created_at - a.created_at)
+        .slice(0, CHECK_BATCH)
+      if (!active() || !candidates.length) return
+
+      // Even one hit means the inventory was incomplete. Leave the relay alone this pass.
+      const check = await this.read(url, { ids: candidates.map((event) => event.id) }, QUERY_WAIT_MS)
+      if (!check.complete || check.events.length) return
+      let sent = 0
+      for (const event of candidates) {
+        if (sent) await sleep(FILL_SPACING_MS)
+        if (!active()) return
+        if (expired(event) || this.sending.has(event.id)) continue
+        const attempt = this.track(url, event, this.pool.publish([url], event)[0]!)
+        if (!await Promise.race([attempt.then(() => true), sleep(FILL_SEND_MS)])) return
+        if (++sent >= MAX_REPAIRS) return
       }
     }))
+  }
+
+  private canWrite(url: string): boolean {
+    return (this.blockedUntil.get(url) ?? 0) <= Date.now()
   }
 
   /** Note how a relay answered an event we sent it */
@@ -190,6 +239,7 @@ export class RelayPool implements Relays {
       (result) => (this.watch.sent(url, event), result),
       (error: unknown) => {
         this.watch.sent(url, event, error instanceof Error ? error.message : String(error))
+        if (this.watch.status([url])[0]?.state === 'blocking') this.blockedUntil.set(url, Date.now() + RESUBSCRIBE_MOST_MS)
         throw error
       },
     )
@@ -197,11 +247,13 @@ export class RelayPool implements Relays {
 
   /** Point future publishes, queries and subscriptions at other relays */
   public setUrls(urls: string[]): void {
+    this.generation++
     this.pool.close(this.urls.filter((url) => !urls.includes(url)))
     this.urls = urls
   }
 
   public close(): void {
+    this.generation++
     this.pool.close(this.urls)
   }
 }

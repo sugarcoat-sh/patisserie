@@ -14,6 +14,7 @@ quietExperimentalWarnings()
 const USAGE = `Usage:
   meshd [run] [-- command…]       Run the node. Anything after -- runs alongside it, and the
                                   node lives as long as that command does (for image entrypoints).
+  meshd nostr-stats               Show this node’s Nostr traffic and retries since startup.
   meshd request-link <node> [why] Ask for SSH access to another node. Once linked, reach it
                                   with \`ssh <node>.mesh\`.
   meshd spawn-thread [options] <prompt>
@@ -47,7 +48,7 @@ if (verb === 'help' || verb === '--help' || verb === '-h') {
   process.exit(0)
 }
 
-const LOCAL_COMMANDS = ['request-link', 'spawn-thread', 'send-thread', 'thread-status', 'request-secret', 'ask-user', 'show-page']
+const LOCAL_COMMANDS = ['nostr-stats', 'request-link', 'spawn-thread', 'send-thread', 'thread-status', 'request-secret', 'ask-user', 'show-page']
 /** Commands about the thread an agent is in: its id goes first */
 const THREAD_COMMANDS = ['spawn-thread', 'send-thread', 'thread-status', 'request-secret', 'ask-user', 'show-page']
 

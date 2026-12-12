@@ -8,7 +8,7 @@ import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import {
   ADVERT_INTERVAL_SECONDS, createAdvert, eventsChannel, fingerprint, forwardedLabel, fromHex, MeshSync, Peers, pipe, RelayPool, relayNodes, Routes,
   RpcClient, RpcError, serveRpc, toNpub,
-  type Api, type Capability, type Channel, type PeerInfo, type Pubkey,
+  type Api, type ToChild, type Capability, type Channel, type PeerInfo, type Pubkey,
 } from '@patisserie/core'
 
 import { createChannelRouter } from './channels'
@@ -109,6 +109,8 @@ export type Meshd = {
   pubkey: Pubkey
   /** Is it part of the mesh yet? Changes reported through `MeshdOptions.onadopted` */
   readonly adopted: boolean
+  /** Nostr activity since startup */
+  readonly relayWatch: RelayPool['watch']
   stop: () => void
 }
 
@@ -159,7 +161,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     else if (state === 'unreachable') console.warn(`Can’t reach relay ${url}: ${reason}`)
     else if (state === 'ok' && previous && previous !== 'connecting') console.log(`Relay ${url} is taking this node’s messages again`)
   })
-  const mesh = new MeshSync({ relays, me, account: config.account, meshKeys: config.meshKeys?.map(fromHex) })
+  const mesh = new MeshSync({ child: !!config.parent, parentFeed: config.parentFeed, relays, me, account: config.account, meshKeys: config.meshKeys?.map(fromHex) })
   const credentials = await Credentials.load(config.runDir)
 
   const peers = new Peers({
@@ -198,6 +200,10 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     return delegation
   }
   const local = await serveLocal(socket, {
+    'nostr-stats': async () => JSON.stringify({
+      ...relays.watch.traffic,
+      subscriptionRetries: relays.watch.retries,
+    }, null, 2),
     'request-link': ([target, ...reason]) => {
       if (!target) throw new Error('Usage: meshd request-link <node> [why you need it]')
       return links.request(target, reason.join(' '))
@@ -301,6 +307,16 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   // What this server holds of its children's threads, so clients ask it, never the children
   const children: ChildThreads = new ChildThreads({
     store: childLog,
+    onConnected: (child, supportsMesh, channel) => {
+      if (supportsMesh) {
+        const stop = mesh.follow(child, (events) => {
+          void channel.send(JSON.stringify({ type: 'mesh', events } satisfies ToChild)).catch(() => channel.close())
+        })
+        void channel.closed.then(stop)
+      } else {
+        void spawner?.legacyLinks(child).catch((error) => console.warn('Couldn’t publish legacy links', error))
+      }
+    },
     folderOf: async (child): Promise<string | undefined> => spawner?.folderOf(child),
     archive: (child, by, threadId, archived) => callChild(child, by, 'thread.update', { threadId, archived }),
     onRecorded: usage.recorder(childLog),
@@ -394,13 +410,13 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   // Until it is adopted, the node announces itself to the account
   const advert = { name: config.name, capabilities, sshKey: sshKey?.publicKey, version: VERSION }
   const advertise = () => {
-    if (!adopted) relays.publish(createAdvert(advert, me, config.account)).catch(() => {})
+    if (!config.parent && !adopted) relays.publish(createAdvert(advert, me, config.account)).catch(() => {})
   }
   advertise()
   const advertising = setInterval(advertise, ADVERT_INTERVAL_SECONDS * 1000)
 
   // A spawned child reports its threads to its parent, which passes them on to whoever's watching
-  const stopReporting = config.parent ? reportToParent({ me: me.pubkey, parent: config.parent, peers, threads }) : () => {}
+  const stopReporting = config.parent ? reportToParent({ me: me.pubkey, parent: config.parent, peers, threads, mesh }) : () => {}
 
   // A spawned child starts its first thread straight away, whether or not anyone is watching. One too
   // big to come in its environment, it asks its parent for, until it has it
@@ -481,6 +497,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
 
   return {
     pubkey: me.pubkey,
+    relayWatch: relays.watch,
     get adopted() { return adopted },
     stop: () => {
       stopped = true
@@ -494,6 +511,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       children.stop()
       peers.stop()
       mesh.stop()
+      relays.close()
       threads.stop()
       ssh?.stop()
       local.close()

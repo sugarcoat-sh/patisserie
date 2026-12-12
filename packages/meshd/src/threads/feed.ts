@@ -1,4 +1,4 @@
-import { CHILD_THREADS_CHANNEL, type Channel, type ChildMessage, type Peers, type Pubkey, type ThreadMeta, type ThreadsMessage, type ToChild } from '@patisserie/core'
+import { CHILD_THREADS_CHANNEL, type Channel, type ChildMessage, type MeshSync, type Peers, type Pubkey, type ThreadMeta, type ThreadsMessage, type ToChild } from '@patisserie/core'
 
 import { sleep } from '../platform'
 import type { ChildThreads } from './children'
@@ -103,7 +103,7 @@ const RETRY_MAX_MS = 30_000
  * events too (`sync`): what it's missing, then everything as it happens. If the parent goes away,
  * connect again
  */
-export function reportToParent({ me, parent, peers, threads }: { me: Pubkey; parent: Pubkey; peers: Peers; threads: Threads }): () => void {
+export function reportToParent({ me, parent, peers, threads, mesh }: { mesh?: MeshSync; me: Pubkey; parent: Pubkey; peers: Peers; threads: Threads }): () => void {
   let stopped = false
   let current: Channel | null = null
 
@@ -119,10 +119,11 @@ export function reportToParent({ me, parent, peers, threads }: { me: Pubkey; par
         const unwatch = threads.watch((meta) => outgoing.push({ type: 'thread', node: me, meta }))
         let unfollow = () => {}
         try {
-          await channel.send(JSON.stringify({ type: 'threads', node: me, threads: threads.list() } satisfies ThreadsMessage))
+          await channel.send(JSON.stringify({ type: 'threads', node: me, threads: threads.list(), ...(mesh ? { mesh: true } : {}) } satisfies ChildMessage))
           // After the list, so the parent knows every thread before it hears their events
           channel.onmessage = (data) => {
             const message = JSON.parse(String(data)) as ToChild
+            if (message.type === 'mesh') return mesh?.fromParent(message.events)
             if (message.type !== 'sync') return
             unfollow()
             unfollow = threads.follow(message.heads, send)
@@ -131,6 +132,7 @@ export function reportToParent({ me, parent, peers, threads }: { me: Pubkey; par
           wait = RETRY_FIRST_MS
           await channel.closed
         } finally {
+          mesh?.waitForParent()
           unwatch()
           unfollow()
           outgoing.stop()

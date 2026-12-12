@@ -1,5 +1,5 @@
 import { createServer, type Socket } from 'node:net'
-import { afterAll, expect, test } from 'vitest'
+import { afterAll, expect, test, vi } from 'vitest'
 
 import { generateKeypair, MeshSync, randomKey, RelayPool, sealRecord, type NodeRecord } from '../src'
 import { startRelay } from '../tools/dev-relay'
@@ -109,4 +109,64 @@ test('a refusal in a relay’s own words, with no prefix, still counts as refusi
   pool.watch.failed('wss://a.example', 'Policy violated and pubkey is not in our web of trust.')
   pool.watch.failed('wss://b.example', 'couldn’t connect')
   expect(pool.watch.status(['wss://a.example', 'wss://b.example']).map(({ state }) => state)).toEqual(['blocking', 'unreachable'])
+})
+
+test.each(['capped', 'refused', 'check refused', 'write refused'] as const)('repair stops on a %s relay', async (mode) => {
+  const { WebSocketServer } = await import('ws')
+  const server = new WebSocketServer({ port: 0 })
+  await new Promise((resolve) => server.once('listening', resolve))
+  const pool = new RelayPool([url(server.address() as { port: number })])
+  const events = [record, { ...record, subject: admin.pubkey }].map((entry) => sealRecord(entry, admin, account.pubkey, [randomKey()]))
+  let writes = 0
+  const checks: string[][] = []
+  server.on('connection', (socket) => socket.on('message', (raw) => {
+    const [type, id, query] = JSON.parse(String(raw))
+    if (type === 'EVENT') {
+      writes++
+      socket.send(JSON.stringify(['OK', id.id, false, 'rate-limited: slow down']))
+    }
+    if (type !== 'REQ') return
+    if (query.ids) checks.push(query.ids)
+    if (mode === 'refused' || (query.ids && mode === 'check refused')) {
+      socket.send(JSON.stringify(['CLOSED', id, 'rate-limited: slow down']))
+      return
+    }
+    if (mode === 'capped' && query.ids) socket.send(JSON.stringify(['EVENT', id, events[0]]))
+    socket.send(JSON.stringify(['EOSE', id]))
+  }))
+  try {
+    await pool.fill(filter, events)
+    expect(checks).toEqual(mode === 'refused' ? [] : [events.map((event) => event.id)])
+    if (mode === 'write refused') await expect(pool.publish(events[1]!)).rejects.toThrow(/refusing/)
+    expect(writes).toBe(mode === 'write refused' ? 1 : 0)
+    expect(pool.watch.traffic.sent.events).toBe(writes)
+    if (mode === 'capped') expect(pool.watch.traffic.received.events).toBe(1)
+    else expect(pool.status()[0]?.state).toBe('blocking')
+  } finally {
+    pool.close()
+    server.close()
+  }
+})
+
+test('synthetic EOSE before CLOSED does not reset subscription backoff', () => {
+  vi.useFakeTimers()
+  const pool = new RelayPool([url(first)])
+  const subscribe = vi.spyOn(pool['pool'], 'subscribeMany').mockImplementation(([url], _, params) => {
+    params.oneose?.()
+    params.onclose?.([{ url: url!, reason: 'rate-limited: slow down' }])
+    return { close: async () => {} }
+  })
+  try {
+    const stop = pool.subscribe(filter, () => {})
+    vi.advanceTimersByTime(29_999)
+    expect(subscribe).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(1)
+    expect(pool.watch.retries).toBe(2)
+    stop()
+    vi.advanceTimersByTime(300_000)
+    expect(subscribe).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.useRealTimers()
+    pool.close()
+  }
 })

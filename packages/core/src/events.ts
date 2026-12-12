@@ -465,9 +465,12 @@ export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
  * a client gets a thread's list, history and live stream from the parent, whether or not the child
  * is up. A child from before `sync` never answers it: its parent then passes clients through to it
  */
-export type ToChild = { type: 'sync'; heads: Record<string, number> }
+export type ToChild =
+  | { type: 'sync'; heads: Record<string, number> }
+  /** Sent only on request by a child that understands signed mesh records */
+  | { type: 'mesh'; events: import('./nostr').Event[] }
 export type ChildMessage =
-  | ThreadsMessage
+  | (ThreadsMessage & { mesh?: true })
   | { type: 'event'; event: Envelope }
   | { type: 'live'; threadId: string; event: LiveEvent }
   | { type: 'snapshot'; threadId: string; items: Item[]; activity: Activity }

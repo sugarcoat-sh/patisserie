@@ -87,6 +87,7 @@ const nodeEnv = async (name: string, extra: Record<string, string> = {}) => {
 
 /** Runs each "container" as another meshd in this process */
 const children: SpawnedChild[] = []
+const childNodes: Awaited<ReturnType<typeof startMeshd>>[] = []
 const childRunDirs: string[] = []
 const childEnvs: Record<string, string>[] = []
 const inProcessRuntime: ContainerRuntime = {
@@ -95,7 +96,9 @@ const inProcessRuntime: ContainerRuntime = {
     const config = await nodeEnv('child', child.env)
     childRunDirs.push(config.runDir)
     const bootThread = config.bootThread && { ...config.bootThread, cwd: config.workspace }
-    stops.push((await startMeshd({ ...config, bootThread }, { harnesses: [childEcho] })).stop)
+    const node = await startMeshd({ ...config, bootThread }, { harnesses: [childEcho] })
+    childNodes.push(node)
+    stops.push(node.stop)
     children.push({ node: child.node, threadId: child.threadId, state: 'running', folder: child.folder })
   },
   stop: async () => {},
@@ -314,6 +317,15 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   const big = 'x'.repeat(200 * 1024)
   const bigChild = await rpc.call('spawn.thread', { threadId: bigThread, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: big }] })
   await waitFor(() => admin.view.nodes.get(bigChild.node)?.parent === advert.pubkey)
+  expect(admin.view.linked(bigChild.node, child.node)).toBe(true)
+  expect(admin.view.linked(child.node, bigChild.node)).toBe(false)
+  expect(node.relayWatch.log.some((entry) => entry.what === `link:${bigChild.node}:${child.node}`)).toBe(false)
+  await waitFor(() => childNodes[0]?.adopted)
+  expect(childNodes[0]!.relayWatch.log.filter((entry) => entry.kind === 30078 || entry.kind === 20078)).toEqual([])
+  const stats = JSON.parse(await callLocal(childSocket, 'nostr-stats', []))
+  expect(stats.sent.events).toBeGreaterThan(0)
+  expect(stats.received.bytes).toBeGreaterThan(0)
+  expect(stats.subscriptionRetries).toBe(0)
   const bigEvents = follow(() => peers.open(advert.pubkey, eventsChannel(bigThread)))
   const bigReply = await waitFor(() => bigEvents.find((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message'), 30_000)
   expect(bigReply.type === 'item.completed' && bigReply.item.kind === 'assistant_message' && bigReply.item.text).toBe(`echo: ${big}`)

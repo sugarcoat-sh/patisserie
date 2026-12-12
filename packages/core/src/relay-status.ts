@@ -52,6 +52,11 @@ export function describeEvent(event: Event): string {
 }
 
 export class RelayWatch {
+  /** Totals since startup, including short queries and unsuccessful publish attempts */
+  public readonly traffic = { sent: { events: 0, bytes: 0 }, received: { events: 0, bytes: 0 } }
+  /** Subscription retries since startup */
+  public retries = 0
+
   /** Oldest first */
   public readonly log: RelayActivity[] = []
 
@@ -115,6 +120,11 @@ export class RelayWatch {
   }
 
   private add(activity: Omit<RelayActivity, 'at'>): void {
+    if (activity.direction !== 'status') {
+      const total = this.traffic[activity.direction]
+      total.events++
+      total.bytes += activity.bytes ?? 0
+    }
     this.log.push({ at: Date.now(), ...activity, url: normalizeURL(activity.url) })
     if (this.log.length > LOG_SIZE) this.log.splice(0, this.log.length - LOG_SIZE)
     this.notify()

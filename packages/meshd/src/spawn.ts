@@ -126,6 +126,24 @@ export class Spawner {
     this.deps = deps
   }
 
+  /** An older image needs individual links in both directions. Remember that on its node
+   * record so future siblings publish explicit links to it from the start. */
+  public async legacyLinks(child: Pubkey): Promise<void> {
+    const { me, mesh } = this.deps
+    const view = mesh.view
+    const node = view.nodes.get(child)
+    if (node?.parent !== me.pubkey || !node.siblingLinks) return
+    for (const source of view.nodes.values()) {
+      if (source.parent !== me.pubkey) continue
+      for (const to of source.siblingLinks ?? []) {
+        if ((source.subject === child || to === child) && view.linked(source.subject, to)) {
+          await mesh.publish({ type: 'link', from: source.subject, to, expires: source.expires })
+        }
+      }
+    }
+    await mesh.publish({ ...node, siblingLinks: undefined })
+  }
+
   /** Look over the children now and then: see `sweep` */
   public start(): void {
     this.sweeping ??= setInterval(() => void this.sweep().catch((error: Error) => console.warn(`Couldn’t look over the thread containers: ${error.message}`)), SWEEP_INTERVAL_MS)
@@ -164,7 +182,13 @@ export class Spawner {
         continue
       }
       if (record.expires !== undefined && record.expires - now() < RENEW_BEFORE_SECONDS) {
-        await mesh.publish({ ...record, expires: now() + CHILD_LIFETIME_SECONDS })
+        const expires = now() + CHILD_LIFETIME_SECONDS
+        for (const link of view.expiringLinks) {
+          if (link.signer !== me.pubkey) continue
+          const owner = link.record.from === me.pubkey ? link.record.to : link.record.from
+          if (owner === child.node) await mesh.publish({ ...link.record, expires })
+        }
+        await mesh.publish({ ...record, expires })
       }
       if (child.state !== 'running' || !runtime.suspend) continue
       const threads = threadsOf?.(child.node) ?? []
@@ -227,6 +251,9 @@ export class Spawner {
     const child = generateKeypair()
     const name = `thread-${request.threadId.slice(0, 8)}`
     const sshKey = config.ssh ? await generateSshKey(name) : undefined
+    const targets = mesh.view.targetsOf(me.pubkey)
+    const siblings = new Set(targets.filter((target) => target.parent === me.pubkey && target.siblingLinks).map((target) => target.subject))
+    const expires = now() + CHILD_LIFETIME_SECONDS
     const record: NodeRecord = {
       type: 'node',
       subject: child.pubkey,
@@ -235,14 +262,15 @@ export class Spawner {
       tags: config.tags.filter((tag) => matchesScope(tag, grant.scope?.tags)),
       sshKey: sshKey?.publicKey,
       parent: me.pubkey,
-      expires: now() + CHILD_LIFETIME_SECONDS,
+      expires,
+      siblingLinks: [...siblings],
     }
 
     // Born trusted: the record and links exist before the container does
     await mesh.publish(record)
-    await mesh.publish({ type: 'link', from: me.pubkey, to: child.pubkey })
-    for (const target of mesh.view.targetsOf(me.pubkey)) {
-      if (target.subject !== child.pubkey) await mesh.publish({ type: 'link', from: child.pubkey, to: target.subject })
+    await mesh.publish({ type: 'link', from: me.pubkey, to: child.pubkey, expires })
+    for (const target of targets) {
+      if (!siblings.has(target.subject)) await mesh.publish({ type: 'link', from: child.pubkey, to: target.subject, expires })
     }
 
     // The first thread, as the child runs it: in its folder as it sees it. A scratch thread in a
@@ -268,6 +296,7 @@ export class Spawner {
         ...(this.deps.antigravityDir ? { MESHD_ANTIGRAVITY_DIR: this.deps.antigravityDir } : {}),
         MESHD_NAME: name,
         MESHD_PARENT: me.pubkey,
+        MESHD_PARENT_FEED: '1',
         ...(runtime.isolated ? { MESHD_ISOLATED: '1' } : {}),
         MESHD_NODE_KEY: toHex(child.secret),
         MESHD_MESH_KEY: mesh.meshKeys.map(toHex).join(','),

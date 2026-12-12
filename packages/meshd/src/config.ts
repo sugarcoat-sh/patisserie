@@ -48,6 +48,8 @@ export type MeshdConfig = {
 
   /* Set by a spawner for the containers it creates; absent for nodes that wait to be adopted */
   parent?: Pubkey
+  /** The parent supplies signed mesh records over child-threads (MESHD_PARENT_FEED=1) */
+  parentFeed?: boolean
   /**
    * In a container of its own (MESHD_ISOLATED=1, set by a server whose runtime is Docker or Apple's):
    * its home folder is the container's, so the vault's home files are written there (see HomeFiles).
@@ -107,6 +109,7 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     antigravityDir: env.MESHD_ANTIGRAVITY_DIR || undefined,
     bridge: env.MESHD_BRIDGE === '1',
     childIdleMinutes: minutes(env.MESHD_CHILD_IDLE_MINUTES, 30),
+    parentFeed: env.MESHD_PARENT_FEED === '1',
     parent: env.MESHD_PARENT ? parsePubkey(env.MESHD_PARENT) : undefined,
     isolated: env.MESHD_ISOLATED === '1',
     runAs: parseRunAs(env.MESHD_RUN_AS),

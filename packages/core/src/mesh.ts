@@ -38,6 +38,8 @@ export type NodeRecord = {
   sshKey?: string
   /** The spawner that created this node, if one did */
   parent?: Pubkey
+  /** Older siblings linked at birth by this child's spawner. Absent on legacy children. */
+  siblingLinks?: Pubkey[]
   /** Epoch seconds. Spawned children expire so dead ones don't pile up */
   expires?: number
 }
@@ -53,7 +55,7 @@ export type Delegation = {
 }
 /** `expires`: only when what it revokes lapses then anyway (a thread's container), so relays may drop it after */
 export type Revocation = { type: 'revocation'; subject: Pubkey; at: number; expires?: number }
-export type Link = { type: 'link' | 'unlink'; from: Pubkey; to: Pubkey }
+export type Link = { type: 'link' | 'unlink'; from: Pubkey; to: Pubkey; expires?: number }
 export type MeshSettings = { type: 'settings'; relays: string[]; stun: string[] }
 /** A node asking to reach another over SSH. Signed by the node itself; an admin answers with a link or unlink */
 export type LinkRequest = { type: 'link-request'; from: Pubkey; to: Pubkey; reason: string }
@@ -179,6 +181,8 @@ export class MeshView {
   public readonly revoked = new Map<Pubkey, number>()
   /** `from` → the nodes it may SSH into */
   public readonly links = new Map<Pubkey, Set<Pubkey>>()
+  /** Explicit links to renew with a child, only by their original signer */
+  public readonly expiringLinks: Signed<Link>[] = []
   /** Requests for links nobody has answered yet */
   public readonly linkRequests: Signed<LinkRequest>[] = []
   /** Each node's connections to other nodes, as it last said: the mesh's map for routing */
@@ -278,7 +282,8 @@ export function foldMesh(account: Pubkey, records: Signed[], at = now()): MeshVi
     && signed.record.parent === signed.signer
     && signed.record.tags.every((tag) => matchesScope(tag, spawners.get(signed.signer)?.scope?.tags))
   )
-  for (const { record } of newestPerTag(ofType('node').filter(mayRegister))) {
+  const registered = newestPerTag(ofType('node').filter(mayRegister))
+  for (const { record } of registered) {
     if (current(record)) view.nodes.set(record.subject, record)
   }
 
@@ -292,7 +297,7 @@ export function foldMesh(account: Pubkey, records: Signed[], at = now()): MeshVi
 
   // 5. Links: admins draw them. A spawner may wire up its own children, but only pass on links it holds itself
   const links = ofType('link', 'unlink')
-  const adminDrawn = linkSet(newestPerTag(links.filter(byAdmin)))
+  const adminDrawn = linkSet(newestPerTag(links.filter(byAdmin)).filter(({ record }) => unexpired(record)))
   const ownedBy = (spawner: Pubkey, node: Pubkey) => node === spawner || view.nodes.get(node)?.parent === spawner
   const passedOn = (signed: Signed<Link>) => {
     const { signer, record } = signed
@@ -300,10 +305,23 @@ export function foldMesh(account: Pubkey, records: Signed[], at = now()): MeshVi
     return record.type === 'unlink' || ownedBy(signer, record.to) || adminDrawn.has(`${signer}>${record.to}`)
   }
   const decidedAt = new Map<string, number>()
-  for (const { record, at: decided } of newestPerTag(links.filter((signed) => byAdmin(signed) || passedOn(signed)))) {
+  for (const signed of newestPerTag(links.filter((signed) => byAdmin(signed) || passedOn(signed)))) {
+    const { record, at: decided } = signed
     decidedAt.set(`${record.from}>${record.to}`, decided)
-    if (record.type !== 'link' || !view.nodes.has(record.from) || !view.nodes.has(record.to)) continue
+    if (!unexpired(record) || record.type !== 'link' || !view.nodes.has(record.from) || !view.nodes.has(record.to)) continue
+    if (record.expires) view.expiringLinks.push(signed)
     view.links.set(record.from, (view.links.get(record.from) ?? new Set()).add(record.to))
+  }
+
+  // A spawner can bundle sibling links in the node it signs. Explicit decisions always win,
+  // even when a renewal gives the node a newer timestamp than an admin's unlink.
+  for (const { record, signer } of registered) {
+    const from = record.subject
+    if (record.parent !== signer || !view.nodes.has(from) || !Array.isArray(record.siblingLinks)) continue
+    for (const to of record.siblingLinks) {
+      if (to === from || view.nodes.get(to)?.parent !== signer || decidedAt.has(`${from}>${to}`)) continue
+      view.links.set(from, (view.links.get(from) ?? new Set()).add(to))
+    }
   }
 
   // 6. Link requests: a node asks for itself, and the request stands until a link or unlink answers it

@@ -1,3 +1,6 @@
+import { verifyEvent } from 'nostr-tools/pure'
+import { matchFilter } from 'nostr-tools/filter'
+
 import { randomKey, type Keypair, type Pubkey } from './keys'
 import { foldMesh, meshKeysTag, MeshView, openRecord, recordTag, sealRecord, unwrapKeys, wrapKeys, type MeshRecord } from './mesh'
 import { KIND, now, type Event, type Filter, type Relays } from './nostr'
@@ -8,6 +11,10 @@ export type MeshSyncDeps = {
   account: Pubkey
   /** Known up front by spawned children and by the device that created the account; others find theirs on the relays */
   meshKeys?: Uint8Array[]
+  /** Children take signed records from their parent when available and never repair relays */
+  child?: boolean
+  /** Known at spawn, so a child of an older server subscribes immediately */
+  parentFeed?: boolean
 }
 
 const REFOLD_DELAY_MS = 50
@@ -37,6 +44,9 @@ export class MeshSync {
   /** The newest event per author and d-tag, as replaceable events work */
   private readonly events = new Map<string, Event>()
   private refoldTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly followers = new Set<(events: Event[]) => void>()
+  private unsubscribe?: () => void
+  private fallback?: ReturnType<typeof setTimeout>
   private stopFns: (() => void)[] = []
 
   public constructor(deps: MeshSyncDeps) {
@@ -52,21 +62,66 @@ export class MeshSync {
     const keyless = setInterval(() => {
       if (this.meshKeys.length === 0) void this.refresh().catch(() => {})
     }, KEYLESS_REFRESH_MS)
+    this.stopFns = [() => clearInterval(interval), () => clearInterval(keyless)]
+    if (this.deps.child) {
+      if (this.deps.parentFeed) this.waitForParent()
+      else this.listen()
+      return
+    }
+    this.listen()
     const [soonest, latest] = FILL_FIRST_MS
     const firstFill = setTimeout(() => void this.fillRelays(), soonest + Math.random() * (latest - soonest))
     const fill = setInterval(() => void this.fillRelays(), FILL_INTERVAL_MS)
-    this.stopFns = [
-      this.deps.relays.subscribe(this.filter, (event) => this.receive(event)),
-      () => clearInterval(interval),
-      () => clearInterval(keyless),
-      () => clearTimeout(firstFill),
-      () => clearInterval(fill),
-    ]
-    void this.refresh().catch(() => {})
+    this.stopFns.push(() => clearTimeout(firstFill), () => clearInterval(fill))
+  }
+
+  private listen(): void {
+    // The subscription already replays stored records.
+    this.unsubscribe ??= this.deps.relays.subscribe(this.filter, (event) => this.receive(event))
+  }
+
+  /** Fall back to the relays for an older or disconnected parent. */
+  public waitForParent(): void {
+    if (!this.stopFns.length || this.unsubscribe || this.fallback) return
+    this.fallback = setTimeout(() => this.listen(), 10_000)
+  }
+
+  /** A parent forwards the original events. Check the account and signature before caching them. */
+  public fromParent(events: Event[]): void {
+    for (const event of events) {
+      if (matchFilter(this.filter, event) && verifyEvent(event)) this.receive(event)
+    }
+    clearTimeout(this.fallback)
+    this.fallback = undefined
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
+  }
+
+  /** Send a child the current records and then just changed slots. */
+  public follow(child: Pubkey, send: (events: Event[]) => void): () => void {
+    // Vault data and wraps for other members are of no use to a child.
+    const forward = (events: Event[]) => {
+      const records = events.filter((event) => {
+        const tag = event.tags.find(([name]) => name === 'd')?.[1]
+        return tag && tag !== 'vault' && !tag.startsWith('vault-key:') && (!tag.startsWith('key:') || tag === meshKeysTag(child))
+      })
+      if (records.length) send(records)
+    }
+    this.followers.add(forward)
+    forward([...this.events.values()])
+    return () => this.followers.delete(forward)
   }
 
   public stop(): void {
     this.stopFns.forEach((stop) => stop())
+    this.stopFns = []
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
+    clearTimeout(this.fallback)
+    this.fallback = undefined
+    if (this.refoldTimer) clearTimeout(this.refoldTimer)
+    this.refoldTimer = null
+    this.followers.clear()
   }
 
   /** Ask the relays again for everything, in case the subscription missed something */
@@ -76,6 +131,7 @@ export class MeshSync {
 
   /** Give each relay the records we hold that it lacks */
   public async fillRelays(): Promise<void> {
+    if (this.deps.child) return
     await this.deps.relays.fill?.(this.filter, [...this.events.values()]).catch(() => {})
   }
 
@@ -121,6 +177,7 @@ export class MeshSync {
     const held = this.events.get(key)
     if (held && held.created_at >= event.created_at) return
     this.events.set(key, event)
+    for (const send of this.followers) send([event])
 
     this.refoldTimer ??= setTimeout(() => {
       this.refoldTimer = null

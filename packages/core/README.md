@@ -13,3 +13,13 @@ npm run relay        # an in-memory Nostr relay on ws://localhost:7777, for deve
 ```
 
 The relay can also be started from tests with `import { startRelay } from '@patisserie/core/dev-relay'` (it's async: `const relay = await startRelay(0)`).
+
+## Relay traffic
+
+MeshSync uses the live subscription's initial replay to load the mesh. Servers and devices check
+for missing records once after a random delay of one to five minutes, then every six hours. A relay
+must finish its inventory query and a separate check of up to 50 omitted event IDs. If the check
+finds even one of them, the inventory was incomplete and repair skips that relay. Otherwise it
+sends up to 20 records, a second apart, stopping at the first failure. A write refusal pauses
+publishes to that relay for five minutes. Subscription retries back off from ten seconds to five
+minutes. Children never run repair.

@@ -153,6 +153,8 @@ export class ChildLog {
 }
 
 export type ChildThreadsDeps = {
+  /** A child asks for signed mesh records with its first thread list */
+  onConnected?: (child: Pubkey, supportsMesh: boolean, channel: Channel) => void
   store: ChildLog
   /** The folder on this server a child works in (its threads see it as /workspace), when not told at spawn */
   folderOf?: (child: Pubkey) => Promise<string | undefined>
@@ -259,7 +261,15 @@ export class ChildThreads {
     const known = this.children.get(child)?.folder || !this.deps.folderOf
       ? Promise.resolve()
       : this.deps.folderOf(child).then((folder) => void (folder && this.child(child, { folder })), () => {})
-    channel.onmessage = (data) => void known.then(() => this.receive(child, JSON.parse(String(data)) as ChildMessage))
+    let first = true
+    channel.onmessage = (data) => {
+      const message = JSON.parse(String(data)) as ChildMessage
+      if (first && message.type === 'threads') {
+        first = false
+        this.deps.onConnected?.(child, !!message.mesh, channel)
+      }
+      void known.then(() => this.receive(child, message))
+    }
     const heads: Record<string, number> = {}
     for (const held of this.threads.values()) if (held.node === child && held.head > 0) heads[held.meta.id] = held.head
     void channel.send(JSON.stringify({ type: 'sync', heads } satisfies ToChild)).catch(() => {})

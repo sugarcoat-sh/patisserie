@@ -158,3 +158,19 @@ npm test             # an in-process mesh: adoption, spawning, links, key rotati
 State lives in `$XDG_DATA_HOME/meshd` (node key, event log, harness installs); runtime files (sockets, credentials) in `$XDG_RUNTIME_DIR/meshd`. `src/config.ts` lists every `MESHD_*` variable.
 
 As a library, `startMeshd` takes the config and an optional container runtime; the orchestrator is meshd with one (Docker, Apple's containers, or plain processes). After upgrading Codex, regenerate its protocol types with `npm run codex-types`.
+
+## Nostr traffic
+
+Run `meshd nostr-stats` on a node to see its sent and received event counts, event JSON sizes in
+bytes and subscription retry count since startup. Counts include each relay separately, failed
+publish attempts and query results. They exclude WebSocket framing and subscription commands.
+
+The spawner sets `MESHD_PARENT_FEED=1` when it can supply signed mesh records over the existing
+`child-threads` channel. A child asks with its first thread list, verifies the records itself and
+uses Nostr for signaling. It subscribes directly to mesh records if the feed is missing for ten
+seconds, or immediately with an older spawner. It never advertises for adoption.
+
+The spawner lists existing compatible sibling targets in the signed child node record. An explicit
+unlink overrides the list across renewals. Older images and external targets still use individual
+links. The spawner sets an expiration on new explicit child links and renews its active grants with
+the child. Records already on relays keep their original expiration.

@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { matchFilter } from 'nostr-tools/filter'
 
@@ -117,7 +117,8 @@ describe('foldMesh', () => {
     ]
     expect(foldMesh(account.pubkey, records, T + 10).linked(child.pubkey, other.pubkey)).toBe(false)
 
-    records.push(signed(admin, { type: 'link', from: spawner.pubkey, to: other.pubkey }))
+    records.push(signed(admin, { type: 'link', from: spawner.pubkey, to: other.pubkey, expires: T + 11 }))
+    expect(foldMesh(account.pubkey, records, T + 11).linked(child.pubkey, other.pubkey)).toBe(false)
     expect(foldMesh(account.pubkey, records, T + 10).linked(child.pubkey, other.pubkey)).toBe(true)
   })
 })
@@ -203,6 +204,37 @@ describe('MeshSync', () => {
   }
   const settle = () => new Promise((resolve) => setTimeout(resolve, 120))
 
+  test('a child uses the parent feed, falls back after disconnection, and never repairs', async () => {
+    vi.useFakeTimers()
+    const relays = { ...memoryRelays(), fill: vi.fn(async () => {}) }
+    const subscribe = vi.spyOn(relays, 'subscribe')
+    const query = vi.spyOn(relays, 'query')
+    const meshKeys = [randomKey()]
+    const sync = new MeshSync({ relays, me: child, account: account.pubkey, meshKeys, child: true, parentFeed: true })
+    try {
+      sync.start()
+      const event = sealRecord(node(child), account, account.pubkey, meshKeys)
+      const wrongAccount = sealRecord(node(other), account, child.pubkey, meshKeys)
+      sync.fromParent([event, wrongAccount, { ...JSON.parse(JSON.stringify(event)), created_at: event.created_at + 1 }])
+      vi.advanceTimersByTime(6 * 60 * 60_000)
+      expect(sync.view.nodes.has(child.pubkey)).toBe(true)
+      expect(sync.view.nodes.has(other.pubkey)).toBe(false)
+      expect(subscribe).not.toHaveBeenCalled()
+      expect(relays.fill).not.toHaveBeenCalled()
+      sync.waitForParent()
+      vi.advanceTimersByTime(10_000)
+      expect(subscribe).toHaveBeenCalledTimes(1)
+      expect(query).not.toHaveBeenCalled()
+      sync.fromParent([event])
+      await relays.publish(sealRecord(node(other), account, account.pubkey, meshKeys))
+      vi.advanceTimersByTime(100)
+      expect(sync.view.nodes.has(other.pubkey)).toBe(false)
+    } finally {
+      sync.stop()
+      vi.useRealTimers()
+    }
+  })
+
   test('after a rotation, a revoked node reads nothing new and the others carry on', async () => {
     const relays = memoryRelays()
     const meshKey = randomKey()
@@ -260,4 +292,23 @@ describe('MeshSync', () => {
     expect(childSync.view.nodes.has(child.pubkey)).toBe(true)
     childSync.stop()
   })
+})
+
+test('bundled links are confined to siblings, and an explicit unlink survives renewal', () => {
+  const records = [
+    ...chain(),
+    signed(admin, node(admin)),
+    signed(spawner, node(other, { parent: spawner.pubkey, siblingLinks: [child.pubkey, admin.pubkey] }), T + 5),
+  ]
+  const view = foldMesh(account.pubkey, records, T + 10)
+  expect(view.targetsOf(other.pubkey).map((target) => target.subject)).toEqual([child.pubkey])
+  expect(view.linked(child.pubkey, other.pubkey)).toBe(false)
+  records.push(signed(admin, { type: 'unlink', from: other.pubkey, to: child.pubkey }, T + 2))
+  expect(foldMesh(account.pubkey, records, T + 10).targetsOf(other.pubkey)).toEqual([])
+})
+
+test('expired explicit links stop granting access even on a relay that keeps them', () => {
+  const link = signed(spawner, { type: 'link', from: spawner.pubkey, to: child.pubkey, expires: T + 10 })
+  expect(foldMesh(account.pubkey, [...chain(), link], T + 9).expiringLinks).toEqual([link])
+  expect(foldMesh(account.pubkey, [...chain(), link], T + 10).targetsOf(spawner.pubkey)).toEqual([])
 })
