@@ -7,11 +7,10 @@
  release drops off for a moment and comes back on it.
 -->
 <template>
-  <div v-if="server.info" class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-5 text-xs text-muted-foreground">
-    <span class="flex min-w-0 items-center gap-1.5">
-      <span>Version {{ status?.current ?? server.info.version }}</span>
+  <div v-if="server.info" class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-3 text-xs text-muted-foreground">
+    <span class="flex w-full flex-col gap-1">
+      <span class="text-sm font-medium text-foreground">Server version {{ status?.current ?? server.info.version }}</span>
       <template v-if="updates">
-        <span aria-hidden="true">·</span>
         <span :class="cn(status?.state === 'failed' && 'text-destructive', status?.available && status.state === 'idle' && 'text-foreground')">{{ summary }}</span>
       </template>
     </span>
@@ -19,19 +18,19 @@
     <template v-if="updates && status">
       <Button
         v-if="status.available && status.state === 'idle' || status.state === 'failed' && status.available"
-        size="sm" class="h-7" :disabled="acting"
+        size="sm" class="h-10 max-sm:w-full" :disabled="acting"
         @click="act('update.apply')"
       >
         <RiDownloadLine /> Update to {{ status.latest }}
       </Button>
       <Button
-        v-else-if="!busy" variant="ghost" size="sm" class="h-7" :disabled="acting"
+        v-else-if="!busy" variant="outline" size="sm" class="h-10 max-sm:w-full" :disabled="acting"
         @click="act('update.check')"
       >
         Check for updates
       </Button>
-      <label class="ml-auto flex items-center gap-1.5" title="Install new releases as they come out, restarting once no thread on it is working">
-        <input type="checkbox" class="accent-brand" :checked="status.auto" :disabled="acting" @change="configure(($event.target as HTMLInputElement).checked)">
+      <label class="flex min-h-11 items-center gap-2 sm:ml-auto" title="Install new releases as they come out, restarting once no thread on it is working">
+        <input type="checkbox" class="size-4 accent-brand" :checked="status.auto" :disabled="acting" @change="configure(($event.target as HTMLInputElement).checked)">
         Update automatically
       </label>
     </template>
@@ -78,6 +77,15 @@ const summary = computed(() => {
   if (current.available) return `${current.latest} is out`
   return current.checkedAt ? `Up to date · checked ${since(current.checkedAt)}` : 'Up to date'
 })
+
+const notice = computed(() => {
+  if (!updates.value || !status.value) return ''
+  if (error.value || status.value.state === 'failed') return 'Server update failed'
+  if (status.value.needsImage) return 'Server image required'
+  if (busy.value && status.value.state !== 'checking') return summary.value
+  return status.value.available ? 'Server update available' : ''
+})
+defineExpose({ notice })
 
 const since = (at: number) => {
   const minutes = Math.round((Date.now() - at) / 60_000)

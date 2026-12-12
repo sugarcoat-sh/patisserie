@@ -7,32 +7,31 @@
  Followed while shown, more often while something is under way.
 -->
 <template>
-  <div v-if="updates && status" class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-5 text-xs text-muted-foreground">
-    <span class="flex min-w-0 flex-wrap items-center gap-x-1.5">
-      <span>Agents</span>
-      <template v-for="harness in status.harnesses" :key="harness.harness">
-        <span aria-hidden="true">·</span>
-        <span :title="harness.unmanaged" :class="cn(harness.available && 'text-foreground')">{{ describe(harness) }}</span>
-      </template>
-      <span aria-hidden="true">·</span>
-      <span :class="cn(status.state === 'failed' && 'text-destructive')">{{ summary }}</span>
-    </span>
+  <div v-if="updates && status" class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-3 text-xs text-muted-foreground">
+    <div class="w-full space-y-1">
+      <p class="text-sm font-medium text-foreground">Agents</p>
+      <p v-for="harness in status.harnesses" :key="harness.harness"
+        :title="harness.unmanaged" :class="cn(harness.available && 'text-foreground')">
+        {{ describe(harness) }}
+      </p>
+      <p :class="cn(status.state === 'failed' && 'text-destructive')">{{ summary }}</p>
+    </div>
 
     <Button
       v-if="available && !busy"
-      size="sm" class="h-7" :disabled="acting"
+      size="sm" class="h-10 max-sm:w-full" :disabled="acting"
       @click="act('harness.updates.apply')"
     >
       <RiDownloadLine /> Update agents
     </Button>
     <Button
-      v-else-if="!busy" variant="ghost" size="sm" class="h-7" :disabled="acting"
+      v-else-if="!busy" variant="outline" size="sm" class="h-10 max-sm:w-full" :disabled="acting"
       @click="act('harness.updates.check')"
     >
       Check for updates
     </Button>
-    <label class="ml-auto flex items-center gap-1.5" title="Install new versions of Claude Code and Codex as they come out. Threads pick them up when they next start">
-      <input type="checkbox" class="accent-brand" :checked="status.auto" :disabled="acting" @change="configure(($event.target as HTMLInputElement).checked)">
+    <label class="flex min-h-11 items-center gap-2 sm:ml-auto" title="Install new versions of Claude Code and Codex as they come out. Threads pick them up when they next start">
+      <input type="checkbox" class="size-4 accent-brand" :checked="status.auto" :disabled="acting" @change="configure(($event.target as HTMLInputElement).checked)">
       Update agents automatically
     </label>
     <p v-if="error" class="w-full text-destructive">{{ error }}</p>
@@ -82,6 +81,14 @@ const summary = computed(() => {
   if (available.value) return 'New versions are out'
   return current.checkedAt ? `Up to date · checked ${since(current.checkedAt)}` : 'Not checked yet'
 })
+
+const notice = computed(() => {
+  if (!updates.value || !status.value) return ''
+  if (error.value || status.value.state === 'failed') return 'Agent update failed'
+  if (status.value.state === 'installing') return 'Updating agents…'
+  return available.value ? 'Agent update available' : ''
+})
+defineExpose({ notice })
 
 const since = (at: number) => {
   const minutes = Math.round((Date.now() - at) / 60_000)
