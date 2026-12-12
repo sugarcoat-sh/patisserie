@@ -1,8 +1,8 @@
-import { afterAll, expect, test } from 'vitest'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
-import { generateKeypair, MeshView, Peers, RelayPool, relayNodes, Routes, type Channel, type Keypair, type MeshSync, type Pubkey } from '@patisserie/core'
+import { generateKeypair, KIND, MeshView, Peers, RelayPool, relayNodes, Routes, type Channel, type Keypair, type MeshSync, type Pubkey } from '@patisserie/core'
 import { startRelay } from '@patisserie/core/dev-relay'
 
 import { createChannelRouter } from '../src/channels'
@@ -68,6 +68,10 @@ const node = (me: Keypair) => {
 
 const [bPeers, cPeers, dPeers, aPeers] = [node(b), node(c), node(d), peers(a)]
 afterAll(() => [aPeers, bPeers, cPeers, dPeers].forEach((each) => each.stop()))
+
+beforeAll(async () => {
+  await vi.waitFor(() => expect([a, b, c, d].every(({ pubkey }) => nostr.subscribed(KIND.sealed, pubkey))).toBe(true), { timeout: 5_000 })
+})
 
 const firstMessage = (channel: Channel) => new Promise<string>((resolve) => (channel.onmessage = (data) => resolve(String(data))))
 const closesUnanswered = async (channel: Channel) => {

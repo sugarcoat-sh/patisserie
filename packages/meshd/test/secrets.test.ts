@@ -3,7 +3,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { secretsFor, type Envelope, type Secret, type UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../src/async-queue'
@@ -75,7 +75,9 @@ test('A folder pattern covers the folder and everything in it, and nothing besid
   expect(secretsFor([secret(['/code/*/web'])], '/code/x/web')).toHaveLength(1)
 })
 
-test('A thread gets the vault’s secrets for its folder as files, and git gets the SSH key', async () => {
+test('A thread gets the vault’s secrets for its folder as files, and git gets the SSH key', async ({ onTestFinished }) => {
+  vi.stubEnv('GIT_SSH_COMMAND', undefined)
+  onTestFinished(() => { vi.unstubAllEnvs() })
   const { starts, create } = await setUp([
     { name: 'GITHUB_TOKEN', value: 'ghp_secret', description: 'GitHub, for gh' },
     { name: 'DEPLOY_KEY', value: KEY, folders: ['/code/app'] },

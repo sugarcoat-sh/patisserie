@@ -1,8 +1,8 @@
-import { afterAll, expect, test } from 'vitest'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
-import { chunksOf, generateKeypair, MeshView, Peers, readChunk, RelayPool, type Channel, type Keypair, type MeshSync, type Pubkey } from '@patisserie/core'
+import { chunksOf, generateKeypair, KIND, MeshView, Peers, readChunk, RelayPool, type Channel, type Keypair, type MeshSync, type Pubkey } from '@patisserie/core'
 import { startRelay } from '@patisserie/core/dev-relay'
 
 import { createChannelRouter } from '../src/channels'
@@ -49,6 +49,15 @@ const node = (me: Keypair, parent?: Pubkey) => {
 const [bPeers, cPeers, aPeers] = [node(b), node(c, b.pubkey), peers(a)]
 afterAll(() => [aPeers, bPeers, cPeers].forEach((each) => each.stop()))
 
+// A failed DTLS handshake on either hop can close the forwarding channel mid-test.
+// Establish the links first. Only a failed connection gets a second dial, never a transfer.
+beforeAll(async () => {
+  // Offers are ephemeral. A dial before the relay receives the subscriptions is lost.
+  await vi.waitFor(() => expect([a, b, c].every(({ pubkey }) => nostr.subscribed(KIND.sealed, pubkey))).toBe(true), { timeout: 5_000 })
+  const connect = (peers: Peers, target: Pubkey) => peers.connect(target).catch(() => peers.connect(target))
+  await Promise.all([connect(aPeers, c.pubkey), connect(aPeers, b.pubkey), connect(bPeers, c.pubkey)])
+}, 70_000)
+
 const collect = (channel: Channel, count: number) => new Promise<(string | Uint8Array)[]>((resolve) => {
   const got: (string | Uint8Array)[] = []
   channel.onmessage = (data) => {
@@ -60,18 +69,28 @@ const collect = (channel: Channel, count: number) => new Promise<(string | Uint8
 const big = 'é'.repeat(1_500_000) + JSON.stringify({ end: true })
 const bytes = Uint8Array.from({ length: 1_000_000 }, (_, index) => index % 251)
 
+// Report the mismatch without asking Vitest to diff several megabytes.
+function checkBytes(label: string, actual: Buffer, expected: Uint8Array) {
+  if (actual.equals(expected)) return
+  let at = 0
+  while (at < actual.length && actual[at] === expected[at]) at++
+  throw new Error(`${label}: got ${actual.length} bytes, expected ${expected.length}. At byte ${at} got ${actual[at]}, expected ${expected[at]}`)
+}
+
 const roundTrip = async (channel: Channel) => {
   const back = collect(channel, 4)
-  void channel.send('before')
-  void channel.send(big)
-  void channel.send(bytes)
-  void channel.send('after')
-  const [first, text, binary, last] = await back
-  expect(first).toBe('before')
-  expect(typeof text === 'string' && text.length === big.length && text === big).toBe(true)
-  expect(binary).toBeInstanceOf(Uint8Array)
-  expect(Buffer.from(binary as Uint8Array).equals(Buffer.from(bytes))).toBe(true)
-  expect(last).toBe('after')
+  await Promise.all(['before', big, bytes, 'after'].map((data) => channel.send(data)))
+  const [first, text, binary, last] = await Promise.race([
+    back,
+    channel.closed.then(() => { throw new Error('Channel closed before all four replies arrived') }),
+  ])
+
+  const order = [first, text, binary, last].map((part) => `${typeof part}(${part?.length})`).join(', ')
+  expect(typeof text, order).toBe('string')
+  expect(binary instanceof Uint8Array, order).toBe(true)
+  checkBytes('text', Buffer.from(text!), Buffer.from(big))
+  checkBytes('binary', Buffer.from(binary!), bytes)
+  expect(first === 'before' && last === 'after', order).toBe(true)
 }
 
 test('a message bigger than a connection carries arrives whole and in order', async () => {

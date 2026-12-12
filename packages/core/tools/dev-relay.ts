@@ -11,7 +11,12 @@ const isEphemeral = (kind: number) => kind >= 20000 && kind < 30000
 const isReplaceable = (kind: number) => kind >= 30000 && kind < 40000
 const dTag = (event: Event) => event.tags.find(([name]) => name === 'd')?.[1] ?? ''
 
-export type DevRelay = { port: number; stop: () => Promise<void> }
+export type DevRelay = {
+  port: number
+  /** Whether the relay has received a subscription for this recipient's ephemeral events */
+  subscribed: (kind: number, recipient: string) => boolean
+  stop: () => Promise<void>
+}
 
 export async function startRelay(port = 7777): Promise<DevRelay> {
   const stored = new Map<string, Event>()
@@ -60,6 +65,9 @@ export async function startRelay(port = 7777): Promise<DevRelay> {
   const address = server.address()
   return {
     port: typeof address === 'object' && address ? address.port : port,
+    subscribed: (kind, recipient) => [...clients.values()].some((subscriptions) =>
+      [...subscriptions.values()].some((filters) => filters.some((filter) =>
+        filter.kinds?.includes(kind) && filter['#p']?.includes(recipient)))),
     stop: () => new Promise((resolve) => {
       for (const client of clients.keys()) client.terminate()
       server.close(() => resolve())

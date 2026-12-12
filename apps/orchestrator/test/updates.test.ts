@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { isNewer, RESTART_EXIT_CODE } from '../src/updates/layout'
 import { SelfUpdater, type Manifest, type SelfUpdaterDeps } from '../src/updates/updater'
@@ -71,7 +71,9 @@ function updater(overrides: Partial<SelfUpdaterDeps> & Pick<SelfUpdaterDeps, 'fe
 }
 
 describe('an orchestrator updating itself', () => {
-  test('installs a newer release, gets its thread image ready, and restarts once no thread is working', async () => {
+  test('installs a newer release, gets its thread image ready, and restarts once no thread is working', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
     const { fetch } = feed('0.1.16')
     const { updates, dir, calls } = updater({ fetch })
     let busy = true
@@ -79,7 +81,7 @@ describe('an orchestrator updating itself', () => {
 
     expect(await updates.check()).toMatchObject({ current: '0.1.15', latest: '0.1.16', available: true, auto: true, state: 'idle' })
     await updates.apply()
-    await wait(() => updates.status().state === 'waiting')
+    await vi.waitFor(() => expect(updates.status().state).toBe('waiting'), { timeout: 10_000 })
     expect(existsSync(join(dir, 'versions', '0.1.16', '.ready'))).toBe(true)
     expect(existsSync(join(dir, 'versions', '0.1.16', 'orchestrator.mjs'))).toBe(true)
     expect(JSON.parse(readFileSync(join(dir, 'current.json'), 'utf8'))).toEqual({ version: '0.1.16' })
@@ -89,10 +91,14 @@ describe('an orchestrator updating itself', () => {
     expect(calls.restarts).toBe(0)
 
     busy = false
-    await wait(() => calls.restarts === 1, 40_000)
+    // The next idle check schedules the restart, leaving time for the RPC reply.
+    vi.advanceTimersToNextTimer()
     expect(updates.status().state).toBe('restarting')
+    expect(calls.restarts).toBe(0)
+    vi.advanceTimersByTime(1_000)
+    expect(calls.restarts).toBe(1)
     updates.stop()
-  }, 60_000)
+  }, 15_000)
 
   test('refuses a download that isn’t what the release says', async () => {
     const { fetch } = feed('0.1.16', { tamper: true })

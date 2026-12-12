@@ -1,0 +1,11 @@
+name: Install workspace
+description: Install the pinned workspace dependencies with the npm download cache
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+    - run: npm ci --prefer-offline --no-audit --no-fund
+      shell: bash

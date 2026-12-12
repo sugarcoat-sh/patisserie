@@ -1,17 +1,12 @@
-# Publishes the server's Docker images to GitHub's container registry (ghcr.io), for amd64 and arm64:
-#
-#   ghcr.io/sugarcoat-sh/patisserie-orchestrator   the server: meshd that starts a container per thread
-#   ghcr.io/sugarcoat-sh/patisserie-node           the image each thread runs in, which the
-#                                                  orchestrator pulls (it names it, same version)
-#
-# Each is tagged with the environment's version and latest. It runs with each environment release
-# (environment-v<version>), so the images and the environment desktop apps install match; run it by
-# hand to publish main as edge. Settings → Run a server elsewhere, in the app, uses latest.
+# Environment supplies versioned bundles for a release. A manual run builds edge instead.
 name: Images
 
 on:
-  push:
-    tags: ['environment-v*']
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        required: true
   workflow_dispatch:
 
 permissions:
@@ -19,64 +14,129 @@ permissions:
   packages: write
 
 jobs:
-  images:
+  edge:
+    if: ${{ !inputs.release }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Names and tags
-        run: |
-          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
-          if [[ "$GITHUB_REF" == refs/tags/environment-v* ]]; then
-            version="${GITHUB_REF_NAME#environment-v}"
-            tags=("$version" latest)
-          else
-            version="edge-${GITHUB_SHA::7}"
-            tags=("$version" edge)
-          fi
-          # The bundles say which release they are, and an orchestrator that updates itself starts
-          # threads in the thread image of the release it's on: {version} is filled in as it runs
-          echo "PATISSERIE_ENVIRONMENT_VERSION=$version" >> "$GITHUB_ENV"
-          echo "NODE_IMAGE=$registry/patisserie-node:{version}" >> "$GITHUB_ENV"
-          for name in node orchestrator; do
-            list=$(printf "$registry/patisserie-$name:%s," "${tags[@]}")
-            echo "${name^^}_TAGS=${list%,}" >> "$GITHUB_ENV"
-          done
+      - uses: ./.github/actions/install
       - name: Bundles
         run: |
+          export PATISSERIE_ENVIRONMENT_VERSION="edge-${GITHUB_SHA::7}"
           npm run build -w @patisserie/meshd
           npm run build -w @patisserie/orchestrator
-      - uses: docker/setup-qemu-action@v3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundles
+          path: |
+            packages/meshd/dist
+            apps/orchestrator/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: edge
+    if: ${{ !cancelled() && (inputs.release || needs.edge.result == 'success') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundles
+      - name: Image names
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          prefix="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/patisserie"
+          echo "NODE=$prefix-node" >> "$GITHUB_ENV"
+          echo "SERVER=$prefix-orchestrator" >> "$GITHUB_ENV"
+          if [[ "$RELEASE" == true ]]; then
+            echo "VERSION=${GITHUB_REF_NAME#environment-v}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=edge-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          fi
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      # Keep the cache with the published layers so the next release tag can reuse it.
       - name: The thread image
+        id: node
         uses: docker/build-push-action@v6
         with:
           context: packages/meshd
           file: apps/node/Dockerfile
           target: node
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ env.NODE_TAGS }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.NODE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ env.NODE }}:latest
+          cache-to: type=inline
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=The image a Patisserie thread runs in
       - name: The orchestrator
+        id: server
         uses: docker/build-push-action@v6
         with:
           context: apps/orchestrator
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: CHILD_IMAGE=${{ env.NODE_IMAGE }}
-          tags: ${{ env.ORCHESTRATOR_TAGS }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: CHILD_IMAGE=${{ env.NODE }}:${{ env.VERSION }}
+          outputs: type=image,name=${{ env.SERVER }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ env.SERVER }}:latest
+          cache-to: type=inline
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=A Patisserie server that runs each thread in its own container
+      - name: Record image digests
+        run: |
+          mkdir digests
+          echo "${{ steps.node.outputs.digest }}" > digests/node-${{ matrix.arch }}
+          echo "${{ steps.server.outputs.digest }}" > digests/orchestrator-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: digests
+          overwrite: true
+
+  publish:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-*
+          merge-multiple: true
+          path: digests
+      - name: Publish both architectures together
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          if [[ "$RELEASE" == true ]]; then
+            version="${GITHUB_REF_NAME#environment-v}"
+            alias=latest
+          else
+            version="edge-${GITHUB_SHA::7}"
+            alias=edge
+          fi
+          for name in node orchestrator; do
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/patisserie-$name"
+            docker buildx imagetools create -t "$image:$version" -t "$image:$alias" \
+              "$image@$(cat digests/$name-amd64)" "$image@$(cat digests/$name-arm64)"
+          done

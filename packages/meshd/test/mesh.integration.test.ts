@@ -128,13 +128,6 @@ const retry = async <T>(attempt: () => Promise<T>, timeoutMs = 20_000): Promise<
   }
 }
 
-const subscribe = async (channel: Awaited<ReturnType<typeof peers.open>>) => {
-  const received: StreamMessage[] = []
-  channel.onmessage = (data) => received.push(JSON.parse(String(data)))
-  await channel.send(JSON.stringify({ sinceSeq: 0 }))
-  return received
-}
-
 /**
  * A thread's events, followed as the app does: when the channel closes (a node that has only just
  * started closes it while it hasn't read the mesh yet, so it can't tell we're an admin), open it
@@ -198,12 +191,22 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   await admin.shareKey(advert.pubkey)
   await waitFor(() => admin.view.spawners.has(advert.pubkey))
 
-  const rpc = new RpcClient<Api>(await retry(() => peers.open(advert.pubkey, 'control')))
+  // WebRTC can open before the node has read our delegation. Include the first read-only
+  // request in the readiness check, without replaying any writes.
+  const { rpc, status } = await retry(async () => {
+    const rpc = new RpcClient<Api>(await peers.open(advert.pubkey, 'control'))
+    try {
+      return { rpc, status: await rpc.call('harness.updates.status') }
+    } catch (error) {
+      rpc.close()
+      throw error
+    }
+  })
   expect((await rpc.call('peer.info')).name).toBe('orchestrator')
 
   // It keeps its harness CLIs up to date, and says which versions it runs; only its containers may ask to run the same
   expect(advert.capabilities).toContain('harness-updates')
-  expect(await rpc.call('harness.updates.status')).toMatchObject({ auto: true, state: 'idle', harnesses: [{ harness: 'claude', current: '2.0.0', available: false }] })
+  expect(status).toMatchObject({ auto: true, state: 'idle', harnesses: [{ harness: 'claude', current: '2.0.0', available: false }] })
   await expect(rpc.call('harness.versions', {})).rejects.toThrow(/thread container/)
 
   // The thread list, pushed: every thread under the node (its own and its children's), by node
@@ -218,7 +221,7 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   const threadId = crypto.randomUUID()
   const workspace = (await rpc.call('peer.info')).workspace
   await rpc.call('thread.create', { threadId, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'hi' }] })
-  const events = await subscribe(await peers.open(advert.pubkey, eventsChannel(threadId)))
+  const events = follow(() => peers.open(advert.pubkey, eventsChannel(threadId)))
   await waitFor(() => events.some((event) => event.type === 'turn.completed'))
   const reply = events.find((event): event is Envelope => event.type === 'item.completed' && event.item.kind === 'assistant_message')
   expect(reply?.type === 'item.completed' && reply.item.kind === 'assistant_message' && reply.item.text).toBe('echo: hi')
@@ -307,7 +310,7 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   await waitFor(() => childEvents.some((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message' && event.item.text === 'echo: again'))
 
   // A device that opens the thread only now gets all of it from the node
-  const late = await subscribe(await retry(() => peers.open(advert.pubkey, eventsChannel(childThread))))
+  const late = follow(() => peers.open(advert.pubkey, eventsChannel(childThread)))
   await waitFor(() => late.some((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message' && event.item.text === 'echo: again'))
   expect(late.filter((event) => event.type === 'item.completed' && event.item.kind === 'assistant_message')).toHaveLength(2)
 
@@ -408,35 +411,34 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   expect(lateList.has(threadId) || lateList.has(bigThread)).toBe(false)
   expect(lateList.has(childThread)).toBe(true)
   lateChannel.close()
-}, 90_000)
 
-test('links: a child asks for one, a rotation keeps everyone current', async () => {
-  const [orchestrator] = [...admin.view.spawners.keys()]
-  const [child] = children
-  const rpc = new RpcClient<Api>(await retry(() => peers.open(orchestrator!, 'control')))
+  // Link requests and rotation exercise the same child we just spawned.
+  await checkLinks(advert.pubkey, child, childSocket, rpc)
+}, 150_000)
 
+async function checkLinks(orchestrator: SeenAdvert['pubkey'], child: SpawnedChild, socket: string, rpc: RpcClient<Api>) {
   // Within its spawner's reach: granted straight away
-  const reply = await callLocal(join(childRunDirs[0]!, 'meshd.sock'), 'request-link', ['orchestrator', 'run the tests'])
+  const reply = await callLocal(socket, 'request-link', ['orchestrator', 'run the tests'])
   expect(reply).toContain('Linked')
-  await waitFor(() => admin.view.linked(child!.node, orchestrator!))
+  await waitFor(() => admin.view.linked(child.node, orchestrator))
 
   // Outside it: a request waits for an admin
   const outsider = generateKeypair()
   await admin.publish({ type: 'node', subject: outsider.pubkey, name: 'db', capabilities: [], tags: [] })
   await waitFor(() => admin.view.nodes.has(outsider.pubkey))
   await sleep(300)
-  expect(await callLocal(join(childRunDirs[0]!, 'meshd.sock'), 'request-link', ['db'])).toContain('approve')
-  await waitFor(() => admin.view.linkRequests.some(({ record }) => record.from === child!.node && record.to === outsider.pubkey))
+  expect(await callLocal(socket, 'request-link', ['db'])).toContain('approve')
+  await waitFor(() => admin.view.linkRequests.some(({ record }) => record.from === child.node && record.to === outsider.pubkey))
 
   // Revoke the outsider and rotate: the orchestrator reads records sealed with the new key
   await admin.publish({ type: 'revocation', subject: outsider.pubkey, at: Math.floor(Date.now() / 1000) })
   await sleep(100)
   await admin.rotate()
-  await admin.publish({ type: 'delegation', subject: orchestrator!, role: 'spawner', scope: { paths: ['/*'] } })
+  await admin.publish({ type: 'delegation', subject: orchestrator, role: 'spawner', scope: { paths: ['/*'] } })
   const hello = await retry(async () => {
     const answer = await rpc.call('peer.hello', { version: 'test', capabilities: ['ui'] })
     if (!answer.grants[0]?.scope) throw new Error('not yet')
     return answer
   })
   expect(hello.grants[0]?.scope?.paths).toEqual(['/*'])
-}, 60_000)
+}

@@ -61,6 +61,8 @@ before this (no `children` capability).
 
 `ghcr.io/sugarcoat-sh/patisserie-orchestrator` (amd64 and arm64), with `ghcr.io/sugarcoat-sh/patisserie-node` beside it: the thread image, which it pulls the first time a thread starts. `.github/workflows/images.yml` publishes both with each environment release (`environment-v<version>`: tagged `<version>` and `latest`). Settings → *Run a server elsewhere* in the app gives the `docker run` command and the Compose service, with the account filled in.
 
+The Environment workflow runs the checks and builds the bundles in parallel. It hands those bundles to Images, which builds on native AMD64 and ARM64 runners and reuses layers from the previous release. Only once both images have both architectures does Environment create the GitHub release and request a Pages deployment. To publish an edge build without releasing an environment, run Images manually.
+
 ### Updates, without pulling
 
 The image updates itself. Its entry point is a launcher (`src/updates/launcher.ts`) that runs the orchestrator, and the orchestrator checks the release feed (`MESHD_UPDATE_FEED`, else `https://patisserie.sugarcoat.sh/environment/`: the environment the desktop app installs) a minute after starting and every six hours (`src/updates/updater.ts`). A newer release is:

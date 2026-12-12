@@ -23,3 +23,11 @@ finds even one of them, the inventory was incomplete and repair skips that relay
 sends up to 20 records, a second apart, stopping at the first failure. A write refusal pauses
 publishes to that relay for five minutes. Subscription retries back off from ten seconds to five
 minutes. Children never run repair.
+
+## Large messages
+
+WebRTC channels split oversized messages into binary chunks. The low two bits of the flags byte
+identify text and the final chunk. The upper six bits count from 1 to 63 and wrap within each
+message. This lets the receiver restore order when the native binding delivers nearby callbacks
+out of order. Older senders leave those bits zero, so their chunks are still read in arrival order.
+Older receivers ignore the counter. Both ends must support numbering to correct reordered chunks.

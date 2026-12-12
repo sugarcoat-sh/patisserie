@@ -54,6 +54,11 @@ const HIGH_WATER_MARK = 1 << 20
 const CHUNK_MAGIC = Uint8Array.of(0x8e, 0x1f, 0x6d, 0xc3, 0x52, 0xa9, 0x07, 0xbe)
 const CHUNK_TEXT = 1
 const CHUNK_LAST = 2
+// The native binding can dispatch adjacent callbacks out of order. Older receivers ignore
+// the high six bits, and older senders leave them zero. Number each message's chunks 1…63
+// and wrap, so a receiver can put nearby chunks back in order without changing their size.
+const CHUNK_CYCLE = 63
+const chunkNumber = (index: number) => index % CHUNK_CYCLE + 1
 const CHUNK_HEADER = CHUNK_MAGIC.length + 1
 const CHUNK_SIZE = 64 * 1024
 /** What a connection that doesn't say is assumed to carry whole */
@@ -66,23 +71,34 @@ const MAX_ASSEMBLED_SIZE = 64 * 1024 * 1024
 /** A message as chunks, each at most `size` with its header */
 export function chunksOf(bytes: Uint8Array, text: boolean, size: number): Uint8Array[] {
   const room = size - CHUNK_HEADER
+  if (room <= 0) throw new RangeError('Message limit too small for a chunk')
   const chunks: Uint8Array[] = []
   for (let at = 0; at < bytes.length; at += room) {
     const payload = bytes.subarray(at, at + room)
     const chunk = new Uint8Array(CHUNK_HEADER + payload.length)
     chunk.set(CHUNK_MAGIC)
-    chunk[CHUNK_MAGIC.length] = (text ? CHUNK_TEXT : 0) | (at + room >= bytes.length ? CHUNK_LAST : 0)
+    chunk[CHUNK_MAGIC.length] = (chunkNumber(chunks.length) << 2) | (text ? CHUNK_TEXT : 0) | (at + room >= bytes.length ? CHUNK_LAST : 0)
     chunk.set(payload, CHUNK_HEADER)
     chunks.push(chunk)
   }
   return chunks
 }
 
+type Chunk = { payload: Uint8Array; text: boolean; last: boolean; number: number }
+
+type Assembly = {
+  text: boolean
+  numbered: boolean
+  parts: Uint8Array[]
+  pending: Map<number, Chunk>
+  size: number
+}
+
 /** A chunk's part of its message, or null for a message that isn't a chunk */
-export function readChunk(data: Uint8Array): { payload: Uint8Array; text: boolean; last: boolean } | null {
+export function readChunk(data: Uint8Array): Chunk | null {
   if (data.length < CHUNK_HEADER || CHUNK_MAGIC.some((byte, index) => data[index] !== byte)) return null
   const flags = data[CHUNK_MAGIC.length]!
-  return { payload: data.subarray(CHUNK_HEADER), text: (flags & CHUNK_TEXT) !== 0, last: (flags & CHUNK_LAST) !== 0 }
+  return { number: flags >> 2, payload: data.subarray(CHUNK_HEADER), text: (flags & CHUNK_TEXT) !== 0, last: (flags & CHUNK_LAST) !== 0 }
 }
 
 function concat(parts: Uint8Array[], size: number): Uint8Array {
@@ -101,6 +117,20 @@ const DISCONNECTED_GRACE_MS = 10_000
 const nextEvent = (target: EventTarget, type: string) =>
   new Promise<void>((resolve) => target.addEventListener(type, () => resolve(), { once: true }))
 
+/** A channel may close during negotiation without ever firing open. */
+async function waitForOpen(raw: RTCDataChannel, closed: Promise<void>): Promise<void> {
+  if (raw.readyState === 'connecting') {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('Timed out opening a channel')), OPEN_TIMEOUT_MS)))
+    try {
+      await Promise.race([nextEvent(raw, 'open'), closed, timeout])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  if (raw.readyState !== 'open') throw new Error(`The channel ${raw.label} closed before opening`)
+}
+
 class DataChannel implements Channel {
   public readonly label: string
   public readonly closed: Promise<void>
@@ -112,8 +142,9 @@ class DataChannel implements Channel {
   private readonly maxMessageSize: () => number
   /** Sends go one after another, so a message sent in chunks arrives in one piece and in order */
   private sending: Promise<void> = Promise.resolve()
+  private ended = false
   /** A message arriving in chunks, so far */
-  private assembling: { parts: Uint8Array[]; size: number } | null = null
+  private assembling: Assembly | null = null
 
   /**
    * `connectionClosed`: the connection it runs on. Browsers don't fire the channel's own `close` when that goes.
@@ -130,19 +161,39 @@ class DataChannel implements Channel {
   }
 
   private receive(data: ChannelData): void {
+    if (this.ended) return
     const chunk = typeof data === 'string' ? null : readChunk(data)
+    // A sender finishes each message before starting the next. Never splice a later message
+    // onto an interrupted one, or deliver it ahead of the missing data.
+    if (this.assembling && (!chunk || chunk.text !== this.assembling.text)) return this.close()
     if (!chunk) return this.inbox.deliver(data)
-    const assembling = (this.assembling ??= { parts: [], size: 0 })
-    assembling.parts.push(chunk.payload)
-    assembling.size += chunk.payload.length
-    if (assembling.size > MAX_ASSEMBLED_SIZE) {
-      this.assembling = null
-      return this.close()
+    const message: Assembly = this.assembling ??= {
+      text: chunk.text, numbered: chunk.number !== 0, parts: [], pending: new Map(), size: 0,
     }
-    if (!chunk.last) return
-    this.assembling = null
-    const whole = concat(assembling.parts, assembling.size)
-    this.inbox.deliver(chunk.text ? new TextDecoder().decode(whole) : whole)
+    message.size += chunk.payload.length
+    if (!chunk.payload.length || message.size > MAX_ASSEMBLED_SIZE || message.numbered !== (chunk.number !== 0)) return this.close()
+
+    const expected = chunkNumber(message.parts.length)
+    if (message.numbered && chunk.number !== expected) {
+      // Bound the gap to less than half a cycle so a duplicate can't look like a future chunk.
+      const ahead = (chunk.number - expected + CHUNK_CYCLE) % CHUNK_CYCLE
+      if (ahead > CHUNK_CYCLE / 2 || message.pending.has(chunk.number)) return this.close()
+      message.pending.set(chunk.number, chunk)
+      return
+    }
+    let next: Chunk | undefined = chunk
+    while (next) {
+      message.parts.push(next.payload)
+      if (next.last) {
+        if (message.pending.size) return this.close()
+        this.assembling = null
+        const whole = concat(message.parts, message.size)
+        return this.inbox.deliver(message.text ? new TextDecoder().decode(whole) : whole)
+      }
+      const number = chunkNumber(message.parts.length)
+      next = message.pending.get(number)
+      message.pending.delete(number)
+    }
   }
 
   public get onmessage() {
@@ -153,27 +204,15 @@ class DataChannel implements Channel {
     this.inbox.listen(listener)
   }
 
-  /** Resolves once the channel can carry data. On a live connection that takes moments, so a wait means it's dead */
-  public async opened(): Promise<this> {
-    if (this.raw.readyState === 'connecting') {
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('Timed out opening a channel')), OPEN_TIMEOUT_MS)))
-      try {
-        await Promise.race([nextEvent(this.raw, 'open'), timeout])
-      } finally {
-        clearTimeout(timer)
-      }
-    }
-    return this
-  }
-
   /**
    * A message bigger than the connection carries whole goes in chunks (see `chunksOf`), which the other
    * end puts back together. Anything smaller goes as it is, as it always has
    */
   public send(data: ChannelData): Promise<void> {
     const sent = this.sending.then(() => this.sendNow(data))
-    this.sending = sent.catch(() => {})
+    // A native send can fail even after readyState said open. The other end may already
+    // have part of this message, so fail queued sends too and let subscribers reconnect.
+    this.sending = sent.catch(() => this.close())
     return sent
   }
 
@@ -186,12 +225,15 @@ class DataChannel implements Channel {
 
   private async sendRaw(data: ChannelData): Promise<void> {
     // Sends queue behind this one: one that waits on a channel that has closed must not wait forever
-    if (this.raw.bufferedAmount > HIGH_WATER_MARK) await Promise.race([nextEvent(this.raw, 'bufferedamountlow'), this.closed])
-    if (this.raw.readyState === 'closing' || this.raw.readyState === 'closed') throw new Error(`The channel ${this.label} is closed`)
+    if (!this.ended && this.raw.bufferedAmount > HIGH_WATER_MARK) await Promise.race([nextEvent(this.raw, 'bufferedamountlow'), this.closed])
+    if (this.ended || this.raw.readyState !== 'open') throw new Error(`The channel ${this.label} is closed`)
     this.raw.send(data as string & Uint8Array<ArrayBuffer>)
   }
 
   public close(): void {
+    if (this.ended) return
+    this.ended = true
+    this.assembling = null
     this.raw.close()
   }
 }
@@ -207,6 +249,7 @@ export class Peer {
   public readonly closed: Promise<void>
 
   private readonly rtc: RTCPeerConnection
+  private bootstrap?: RTCDataChannel
   private readonly incoming = new Mailbox<Channel>()
   private markClosed!: () => void
 
@@ -242,7 +285,10 @@ export class Peer {
   /** A channel that won't open means the connection is dead: close it, so the next try dials afresh */
   public async open(label: string): Promise<Channel> {
     try {
-      return await new DataChannel(this.rtc.createDataChannel(label), this.closed, this.maxMessageSize).opened()
+      const raw = this.rtc.createDataChannel(label)
+      const channel = new DataChannel(raw, this.closed, this.maxMessageSize)
+      await waitForOpen(raw, channel.closed)
+      return channel
     } catch (error) {
       this.close()
       throw error
@@ -255,7 +301,7 @@ export class Peer {
   }
 
   public async createOffer(): Promise<string> {
-    this.rtc.createDataChannel(BOOTSTRAP_CHANNEL)
+    this.bootstrap = this.rtc.createDataChannel(BOOTSTRAP_CHANNEL)
     await this.rtc.setLocalDescription(await this.rtc.createOffer())
     return this.gatheredDescription()
   }
@@ -270,8 +316,8 @@ export class Peer {
     await this.rtc.setRemoteDescription({ type: 'answer', sdp: answer })
   }
 
-  public connected(): Promise<void> {
-    return new Promise((resolve, reject) => {
+  public async connected(): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Timed out connecting')), CONNECT_TIMEOUT_MS)
       const check = () => {
         if (this.rtc.connectionState === 'connected') resolve()
@@ -283,6 +329,9 @@ export class Peer {
       this.rtc.addEventListener('connectionstatechange', check)
       check()
     })
+    // The native connection can say connected while it is still opening its initial
+    // streams. Creating one then can cause two opens on the same stream and a reset.
+    if (this.bootstrap) await waitForOpen(this.bootstrap, Promise.race([nextEvent(this.bootstrap, 'close'), this.closed]))
   }
 
   /**
