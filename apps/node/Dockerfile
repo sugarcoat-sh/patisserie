@@ -22,6 +22,7 @@ ENV IS_SANDBOX=1
 ENV MESHD_HARNESS_DIR=/opt/harnesses
 WORKDIR /workspace
 VOLUME /var/lib/meshd
+LABEL patisserie.private-child="1"
 ENTRYPOINT ["meshd"]
 
 FROM node:22-bookworm AS node
@@ -39,4 +40,5 @@ ENV IS_SANDBOX=1
 ENV MESHD_HARNESS_DIR=/opt/harnesses
 WORKDIR /workspace
 VOLUME /var/lib/meshd
+LABEL patisserie.private-child="1"
 ENTRYPOINT ["meshd"]

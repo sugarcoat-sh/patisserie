@@ -6,6 +6,7 @@ import {
   type Api, type BootThread, type HarnessId, type HomeFile, type Secret, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type RestoredThread, type ThreadMeta,
 } from '@patisserie/core'
 
+import type { Directory } from './directory'
 import type { MeshdConfig } from './config'
 import type { Credentials } from './credentials'
 import { generateSshKey } from './identity'
@@ -37,6 +38,10 @@ export interface ContainerRuntime {
    * they get the vault's home files. Not the host runtime: its children run as the user, at home
    */
   readonly isolated?: boolean
+  /** Whether the selected image accepts private signaling. Older runtimes keep the mesh path. */
+  privateChildren?(image?: string): Promise<boolean>
+  /** Exchange a sealed WebRTC offer with a running child through the runtime */
+  exchange?(node: Pubkey, offer: string): Promise<string>
   run(child: ChildSpec): Promise<void>
   /** Stop a child for good and remove it */
   stop(node: Pubkey): Promise<void>
@@ -65,6 +70,10 @@ export type SpawnerDeps = {
   me: Keypair
   config: MeshdConfig
   mesh: MeshSync
+  /** Private children registered on this server only */
+  directory?: Directory
+  /** Establish a local connection when a child is started by the runtime */
+  connect?: (node: Pubkey) => Promise<unknown>
   credentials: Credentials
   runtime: ContainerRuntime
   /** What children run: the same harnesses as their spawner */
@@ -120,6 +129,7 @@ export class Spawner {
   /** When each child was last started again, so it isn't suspended before its threads report in */
   private readonly wokenAt = new Map<Pubkey, number>()
   private readonly waking = new Map<Pubkey, Promise<boolean>>()
+  private reconnecting?: ReturnType<typeof setInterval>
   private sweeping: ReturnType<typeof setInterval> | null = null
 
   public constructor(deps: SpawnerDeps) {
@@ -146,10 +156,23 @@ export class Spawner {
 
   /** Look over the children now and then: see `sweep` */
   public start(): void {
+    if (this.deps.directory && this.deps.runtime.exchange) {
+      // A runtime can restart a child without telling us, including after a server update.
+      const reconnect = async () => {
+        const { mesh, directory, connect, runtime } = this.deps
+        if (!directory || !connect || !mesh.view.spawners.has(this.deps.me.pubkey)) return
+        for (const child of await runtime.list()) {
+          if (directory.owns(child.node) && child.state !== 'exited' && this.isChild(child.node)) void connect(child.node).catch(() => {})
+        }
+      }
+      this.reconnecting ??= setInterval(() => void reconnect().catch(() => {}), 10_000)
+    }
     this.sweeping ??= setInterval(() => void this.sweep().catch((error: Error) => console.warn(`Couldn’t look over the thread containers: ${error.message}`)), SWEEP_INTERVAL_MS)
   }
 
   public stopSweeping(): void {
+    clearInterval(this.reconnecting)
+    this.reconnecting = undefined
     if (this.sweeping) clearInterval(this.sweeping)
     this.sweeping = null
   }
@@ -171,6 +194,8 @@ export class Spawner {
     if (!view.nodes.has(me.pubkey)) return
     for (const child of await runtime.list()) {
       const record = view.nodes.get(child.node)
+      // Loss of a grant or an incomplete public view must never delete a private container.
+      if (!record && this.deps.directory?.owns(child.node)) continue
       // Another server on the same Docker daemon lists its containers too, unless each labels its own
       // (MESHD_RUNTIME_OWNER). One we can't place in the mesh is removed only if it's ours: we keep its
       // threads. Otherwise a server whose view of the mesh is behind would remove every other
@@ -248,10 +273,15 @@ export class Spawner {
     const folder = request.scratch ? undefined : request.cwd
     if (folder !== undefined && !matchesScope(folder, grant.scope?.paths)) throw RpcError.forbidden(`${folder} is outside this node’s spawn grant`)
 
+    const directory = this.deps.directory && runtime.exchange && await runtime.privateChildren?.(request.image)
+      ? this.deps.directory : undefined
+    // Preparing an image can take minutes. Check the signed scope again before registering anything.
+    const current = mesh.view.spawners.get(me.pubkey)
+    if (!current || (folder !== undefined && !matchesScope(folder, current.scope?.paths))) throw RpcError.forbidden('The spawn grant changed')
     const child = generateKeypair()
     const name = `thread-${request.threadId.slice(0, 8)}`
     const sshKey = config.ssh ? await generateSshKey(name) : undefined
-    const targets = mesh.view.targetsOf(me.pubkey)
+    const targets = directory ? [] : mesh.view.targetsOf(me.pubkey).filter((target) => !this.deps.directory?.owns(target.subject))
     const siblings = new Set(targets.filter((target) => target.parent === me.pubkey && target.siblingLinks).map((target) => target.subject))
     const expires = now() + CHILD_LIFETIME_SECONDS
     const record: NodeRecord = {
@@ -259,18 +289,19 @@ export class Spawner {
       subject: child.pubkey,
       name,
       capabilities: [...harnesses.map((id) => `harness:${id}` as const), ...(sshKey ? ['ssh' as const] : [])],
-      tags: config.tags.filter((tag) => matchesScope(tag, grant.scope?.tags)),
+      tags: config.tags.filter((tag) => matchesScope(tag, current.scope?.tags)),
       sshKey: sshKey?.publicKey,
       parent: me.pubkey,
-      expires,
-      siblingLinks: [...siblings],
+      ...(directory ? {} : { expires, siblingLinks: [...siblings] }),
     }
 
     // Born trusted: the record and links exist before the container does
-    await mesh.publish(record)
-    await mesh.publish({ type: 'link', from: me.pubkey, to: child.pubkey, expires })
-    for (const target of targets) {
-      if (!siblings.has(target.subject)) await mesh.publish({ type: 'link', from: child.pubkey, to: target.subject, expires })
+    if (!directory) {
+      await mesh.publish(record)
+      await mesh.publish({ type: 'link', from: me.pubkey, to: child.pubkey, expires })
+      for (const target of targets) {
+        if (!siblings.has(target.subject)) await mesh.publish({ type: 'link', from: child.pubkey, to: target.subject, expires })
+      }
     }
 
     // The first thread, as the child runs it: in its folder as it sees it. A scratch thread in a
@@ -280,30 +311,41 @@ export class Spawner {
     const thread: BootThread = folder === undefined
       ? { ...first, cwd: runtime.workspaceFor ? '' : '/workspace', scratch: true }
       : { ...first, cwd: runtime.workspaceFor?.(folder) ?? '/workspace' }
-    beforeRun?.(child.pubkey)
-    await runtime.run({
+    const spec: ChildSpec = {
       node: child.pubkey,
       threadId: request.threadId,
       folder,
       image,
       env: {
-        ...credentials.env,
+        ...Object.fromEntries(Object.entries(credentials.env).filter(([name]) =>
+          !['MESHD_PRIVATE_CHILD', 'MESHD_RELAYS', 'MESHD_MESH_KEY', 'MESHD_PARENT_FEED', 'MESHD_STUN'].includes(name))),
         ...TRUST_THE_FOLDER,
         MESHD_ACCOUNT: config.account,
-        MESHD_RELAYS: config.relays.join(','),
-        MESHD_STUN: config.stun.join(','),
+        ...(directory ? { MESHD_PRIVATE_CHILD: '1' } : {
+          MESHD_RELAYS: config.relays.join(','),
+          MESHD_STUN: config.stun.join(','),
+          MESHD_MESH_KEY: mesh.meshKeys.map(toHex).join(','),
+          MESHD_PARENT_FEED: '1',
+        }),
         ...(config.harnesses ? { MESHD_HARNESSES: config.harnesses.join(',') } : {}),
         ...(this.deps.antigravityDir ? { MESHD_ANTIGRAVITY_DIR: this.deps.antigravityDir } : {}),
         MESHD_NAME: name,
         MESHD_PARENT: me.pubkey,
-        MESHD_PARENT_FEED: '1',
         ...(runtime.isolated ? { MESHD_ISOLATED: '1' } : {}),
         MESHD_NODE_KEY: toHex(child.secret),
-        MESHD_MESH_KEY: mesh.meshKeys.map(toHex).join(','),
         ...await (restore ? this.bootRestored(child.pubkey, { ...thread, restore }) : this.boot(child.pubkey, thread)),
         ...(sshKey ? { MESHD_SSH: '1', MESHD_SSH_KEY: sshKey.privateKey } : { MESHD_SSH: '0' }),
       },
-    })
+    }
+    directory?.add(record, child)
+    try {
+      beforeRun?.(child.pubkey)
+      await runtime.run(spec)
+    } catch (error) {
+      directory?.remove(child.pubkey)
+      throw error
+    }
+    if (directory) void this.deps.connect?.(child.pubkey).catch(() => {})
     this.deps.onspawned?.(child.pubkey, thread, folder)
     return { node: child.pubkey, threadId: request.threadId, state: 'starting', ...(folder === undefined ? { scratch: true } : { folder }) }
   }
@@ -399,6 +441,7 @@ export class Spawner {
     const running = (await this.deps.runtime.list()).filter((child) => child.state !== 'exited')
     await Promise.all(running.map(async (child) => {
       const { node } = child
+      if (!this.isChild(node)) return
       try {
         const rpc = await this.deps.rpc(node)
         const theirs = secrets && forChild(secrets, child)
@@ -410,11 +453,18 @@ export class Spawner {
     }))
   }
 
-  /** Stop a child's container and revoke it, so it drops out of every peer's mesh */
+  /** A replacement has taken over a lost container's history. Retire its old local identity. */
+  public replaced(node: Pubkey): void {
+    this.deps.directory?.remove(node)
+  }
+
+  /** Forget private children locally. Only legacy membership needs a public revocation. */
   public async stop(node: Pubkey): Promise<void> {
     await this.deps.runtime.stop(node)
     await this.removed(node)
+    if (this.deps.directory?.owns(node)) return this.deps.directory.remove(node)
     // Needed only as long as its record lasts
+    if (!this.isChild(node)) return
     const expires = this.deps.mesh.view.nodes.get(node)?.expires
     await this.deps.mesh.publish({ type: 'revocation', subject: node, at: now(), ...(expires ? { expires } : {}) })
   }

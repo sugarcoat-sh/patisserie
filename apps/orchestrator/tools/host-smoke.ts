@@ -193,7 +193,7 @@ try {
 
   step('Stopping the child')
   await rpcAgain.call('spawn.stop', { node: child.node })
-  await waitFor('its revocation', () => admin.view.revoked.has(child.node))
+  if (admin.view.nodes.has(child.node) || admin.view.revoked.has(child.node)) throw new Error('A private child reached Nostr')
   await waitFor('it to be gone', async () => (await rpcAgain.call('spawn.list')).length === 0)
   console.log(`\n✓ The ${runtime} runtime works end to end`)
 } catch (error) {

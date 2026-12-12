@@ -111,8 +111,11 @@ itself the next time anything asks it to act (a message, an archive, a report fr
 started). A thread whose agent has something running in the background (a monitor, say) isn't
 idle, because that work may wake the agent, and suspending the container would stop it. Nor is one its
 node plans to compact before its prompt cache expires (`compaction.plannedAt`; see meshd's README),
-which would otherwise not happen. A child revoked from the mesh (its thread removed in the app) has its container removed,
-and a long-lived child's record is renewed before it lapses.
+which would otherwise not happen. Children from current images are private (see meshd's README): they
+have no mesh record and nothing about them reaches Nostr. The orchestrator signals them through the
+runtime and removes the container when their thread is removed. A child from an older image is still a
+mesh member: when it's revoked (its thread removed in the app), its container is removed, and a
+long-lived child's record is renewed before it lapses.
 
 The desktop app runs it this way, and reads what it reports over the IPC channel (`process.send`).
 

@@ -177,6 +177,8 @@ export class MeshView {
   public readonly admins = new Map<Pubkey, Delegation>()
   public readonly spawners = new Map<Pubkey, Delegation>()
   public readonly nodes = new Map<Pubkey, NodeRecord>()
+  /** Local routing entries that never receive account keys */
+  public readonly privateNodes = new Set<Pubkey>()
   /** Revoked keys, with the moment their signatures stop counting */
   public readonly revoked = new Map<Pubkey, number>()
   /** `from` → the nodes it may SSH into */
@@ -200,7 +202,7 @@ export class MeshView {
 
   /** Everyone who should hold the mesh key */
   public members(): Pubkey[] {
-    return [this.account, ...this.admins.keys(), ...this.nodes.keys()]
+    return [this.account, ...this.admins.keys(), ...[...this.nodes.keys()].filter((node) => !this.privateNodes.has(node))]
   }
 
   public isAdmin(pubkey: Pubkey): boolean {

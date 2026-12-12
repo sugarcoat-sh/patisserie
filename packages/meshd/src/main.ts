@@ -48,7 +48,7 @@ if (verb === 'help' || verb === '--help' || verb === '-h') {
   process.exit(0)
 }
 
-const LOCAL_COMMANDS = ['nostr-stats', 'request-link', 'spawn-thread', 'send-thread', 'thread-status', 'request-secret', 'ask-user', 'show-page']
+const LOCAL_COMMANDS = ['child-offer', 'nostr-stats', 'request-link', 'spawn-thread', 'send-thread', 'thread-status', 'request-secret', 'ask-user', 'show-page']
 /** Commands about the thread an agent is in: its id goes first */
 const THREAD_COMMANDS = ['spawn-thread', 'send-thread', 'thread-status', 'request-secret', 'ask-user', 'show-page']
 

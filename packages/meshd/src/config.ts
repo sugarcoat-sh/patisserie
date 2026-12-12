@@ -50,6 +50,8 @@ export type MeshdConfig = {
   parent?: Pubkey
   /** The parent supplies signed mesh records over child-threads (MESHD_PARENT_FEED=1) */
   parentFeed?: boolean
+  /** Runtime signaling only. No public relay or mesh key (MESHD_PRIVATE_CHILD=1). */
+  privateChild?: boolean
   /**
    * In a container of its own (MESHD_ISOLATED=1, set by a server whose runtime is Docker or Apple's):
    * its home folder is the container's, so the vault's home files are written there (see HomeFiles).
@@ -88,8 +90,10 @@ const list = (value: string | undefined) => value?.split(',').map((item) => item
 export function configFromEnv(env: Record<string, string | undefined> = process.env): MeshdConfig {
   const account = env.MESHD_ACCOUNT ?? env.ACCOUNT_PUBKEY
   if (!account) throw new Error('Set MESHD_ACCOUNT to your account’s public key (Settings → Account in the app).')
-  const relays = list(env.MESHD_RELAYS)
-  if (relays.length === 0) throw new Error('Set MESHD_RELAYS to one or more Nostr relay URLs, comma separated.')
+  const privateChild = env.MESHD_PRIVATE_CHILD === '1'
+  if (privateChild && (!env.MESHD_PARENT || !env.MESHD_NODE_KEY)) throw new Error('A private child needs its parent and its own identity')
+  const relays = privateChild ? [] : list(env.MESHD_RELAYS)
+  if (!privateChild && relays.length === 0) throw new Error('Set MESHD_RELAYS to one or more Nostr relay URLs, comma separated.')
 
   const dataHome = env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share')
   const stateDir = env.MESHD_STATE_DIR ?? (inContainer ? '/var/lib/meshd' : join(dataHome, 'meshd'))
@@ -109,12 +113,13 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     antigravityDir: env.MESHD_ANTIGRAVITY_DIR || undefined,
     bridge: env.MESHD_BRIDGE === '1',
     childIdleMinutes: minutes(env.MESHD_CHILD_IDLE_MINUTES, 30),
+    privateChild,
     parentFeed: env.MESHD_PARENT_FEED === '1',
     parent: env.MESHD_PARENT ? parsePubkey(env.MESHD_PARENT) : undefined,
     isolated: env.MESHD_ISOLATED === '1',
     runAs: parseRunAs(env.MESHD_RUN_AS),
     nodeKey: env.MESHD_NODE_KEY,
-    meshKeys: env.MESHD_MESH_KEY ? list(env.MESHD_MESH_KEY) : undefined,
+    meshKeys: !privateChild && env.MESHD_MESH_KEY ? list(env.MESHD_MESH_KEY) : undefined,
     sshKey: env.MESHD_SSH_KEY,
     bootThread: env.MESHD_BOOT_THREAD ? JSON.parse(env.MESHD_BOOT_THREAD) : undefined,
     bootThreadFromParent: env.MESHD_BOOT_THREAD_FROM_PARENT,

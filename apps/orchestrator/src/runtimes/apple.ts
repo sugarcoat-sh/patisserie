@@ -58,6 +58,19 @@ export class AppleRuntime implements ContainerRuntime {
     })
   }
 
+  public async privateChildren(image = this.deps.image): Promise<boolean> {
+    await this.start()
+    await this.images.ensure(image)
+    const info = await this.cli(['image', 'inspect', image])
+    return /"patisserie\.private-child"\s*:\s*"1"/.test(info)
+  }
+
+  public async exchange(node: Pubkey, offer: string): Promise<string> {
+    const child = (await this.containers()).find((entry) => entry.labels[LABEL_NODE] === node)
+    if (!child || child.status !== 'running') throw new Error('Child is not running')
+    return (await this.cli(['exec', child.id, 'meshd', 'child-offer', offer])).trim()
+  }
+
   public prepareImage(image: string): Promise<void> {
     return this.images.ensure(image)
   }

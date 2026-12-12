@@ -1,3 +1,4 @@
+import { PassThrough } from 'node:stream'
 import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 
@@ -61,6 +62,32 @@ export class DockerRuntime implements ContainerRuntime {
         })
       }),
     })
+  }
+
+  public async privateChildren(image = this.deps.image): Promise<boolean> {
+    await this.images.ensure(image)
+    const info = await this.deps.docker.getImage(image).inspect()
+    return info.Config?.Labels?.['patisserie.private-child'] === '1'
+  }
+
+  public async exchange(node: Pubkey, offer: string): Promise<string> {
+    const [child] = await this.containers({ [LABEL_NODE]: node })
+    if (!child || child.State !== 'running') throw new Error('Child is not running')
+    const exec = await this.deps.docker.getContainer(child.Id).exec({
+      Cmd: ['meshd', 'child-offer', offer], AttachStdout: true, AttachStderr: true,
+    })
+    const stream = await exec.start({})
+    const output = new PassThrough()
+    const errors = new PassThrough()
+    let answer = ''
+    output.setEncoding('utf8').on('data', (chunk) => { answer += chunk })
+    errors.resume()
+    await new Promise<void>((resolve, reject) => {
+      stream.once('end', resolve).once('error', reject)
+      this.deps.docker.modem.demuxStream(stream, output, errors)
+    })
+    if (!answer) throw new Error('Child is not ready')
+    return answer.trim()
   }
 
   public prepareImage(image: string): Promise<void> {

@@ -6,11 +6,12 @@ import { join } from 'node:path'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
 import {
-  ADVERT_INTERVAL_SECONDS, createAdvert, eventsChannel, fingerprint, forwardedLabel, fromHex, MeshSync, Peers, pipe, RelayPool, relayNodes, Routes,
+  ADVERT_INTERVAL_SECONDS, createAdvert, eventsChannel, fingerprint, forwardedLabel, relayLabel, fromHex, MeshSync, Peers, pipe, RelayPool, relayNodes, Routes,
   RpcClient, RpcError, serveRpc, toNpub,
   type Api, type ToChild, type Capability, type Channel, type PeerInfo, type Pubkey,
 } from '@patisserie/core'
 
+import { Directory, PARENT_VIEW, parentView } from './directory'
 import { createChannelRouter } from './channels'
 import { VERSION, type MeshdConfig } from './config'
 import { Credentials } from './credentials'
@@ -153,6 +154,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     console.log(`Agents here run as ${user.name} (${user.uid}:${user.gid}), the owner of the thread’s folder`)
   }
 
+  let stopped = false
   const me = await loadNodeKey(config)
   const relays = new RelayPool(config.relays)
   // Say when a relay stops taking what we send, or can't be reached, and when it's back: once each
@@ -161,15 +163,39 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     else if (state === 'unreachable') console.warn(`Can’t reach relay ${url}: ${reason}`)
     else if (state === 'ok' && previous && previous !== 'connecting') console.log(`Relay ${url} is taking this node’s messages again`)
   })
-  const mesh = new MeshSync({ child: !!config.parent, parentFeed: config.parentFeed, relays, me, account: config.account, meshKeys: config.meshKeys?.map(fromHex) })
+  const mesh = new MeshSync({
+    child: !!config.parent, parentFeed: config.parentFeed, relays, me,
+    account: config.account, meshKeys: config.meshKeys?.map(fromHex),
+  })
   const credentials = await Credentials.load(config.runDir)
 
+  const directory = config.parent || config.bridge ? undefined : new Directory(config.stateDir, me.pubkey, mesh.view, (view) => {
+    mesh.view = view
+    changed(view)
+  })
   const peers = new Peers({
+    privateParent: config.privateChild ? config.parent : undefined,
+    localExchange: (node) => {
+      if (!directory?.owns(node)) return undefined
+      return async (offer) => {
+        // A container may have just started or been woken. Its socket comes up after the runtime returns.
+        const deadline = Date.now() + 20_000
+        for (;;) {
+          if (!directory.owns(node) || !runtime?.exchange || stopped || mesh.view.nodes.get(node)?.parent !== me.pubkey) throw new Error('Child is unavailable')
+          try {
+            return JSON.parse(await runtime.exchange(node, JSON.stringify(offer)))
+          } catch (error) {
+            if (Date.now() >= deadline) throw error
+            await sleep(500)
+          }
+        }
+      }
+    },
     me,
     relays,
     createConnection: (rtcConfig) => new RTCPeerConnection(rtcConfig) as unknown as globalThis.RTCPeerConnection,
     iceServers: () => (mesh.view.settings?.stun ?? config.stun).map((urls) => ({ urls })),
-    accept: (pubkey) => mesh.view.isMember(pubkey),
+    accept: (pubkey) => !directory?.owner(pubkey) && mesh.view.isMember(pubkey),
     log: (message) => console.warn(message),
   })
 
@@ -180,6 +206,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
 
   /** Reach a node directly, or through its parent when it has one that isn't us */
   const open = (target: Pubkey, label: string): Promise<Channel> => {
+    if (config.privateChild && config.parent) return peers.open(config.parent, target === config.parent ? label : relayLabel(target, label))
+    if (directory?.owns(target)) return reachChild(target, label, { act: true })
     const parent = mesh.view.nodes.get(target)?.parent
     const via = parent && parent !== me.pubkey && target !== config.parent ? parent : undefined
     return routes.open(target, label, via)
@@ -188,7 +216,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const sshKey = config.ssh && !config.bridge ? await loadSshKey(config) : undefined
   const ssh = sshKey && new SshBridge({ me: me.pubkey, runDir: config.runDir, key: sshKey, open })
   const rpc = async (node: Pubkey) => new RpcClient<Api>(await open(node, 'control'))
-  const links = new Links({ me: me.pubkey, parent: config.parent, mesh, rpc })
+  const links = new Links({ me: me.pubkey, directory, privateChild: config.privateChild, parent: config.parent, mesh, rpc })
 
   // The agent asks for links by running a command, which finds this meshd through its socket
   const socket = join(config.runDir, 'meshd.sock')
@@ -200,6 +228,10 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     return delegation
   }
   const local = await serveLocal(socket, {
+    'child-offer': async ([offer]) => {
+      if (!config.privateChild || !offer) throw new Error('Not a private child')
+      return JSON.stringify(await peers.answerLocal(JSON.parse(offer)))
+    },
     'nostr-stats': async () => JSON.stringify({
       ...relays.watch.traffic,
       subscriptionRetries: relays.watch.retries,
@@ -265,7 +297,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   })
 
   const spawner: Spawner | undefined = runtime && new Spawner({
-    me, config, mesh, credentials, runtime, rpc,
+    me, config, mesh, credentials, runtime, rpc, directory, connect: (node) => peers.connect(node),
     harnesses: harnesses.map((harness) => harness.id),
     antigravityDir: antigravity?.there,
     threadsOf: (node) => children.threadsOf(node),
@@ -283,7 +315,10 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const reachChild = async (child: Pubkey, label: string, { act }: { act: boolean }): Promise<Channel> => {
     try {
       const connected = peers.get(child)
-      if (connected) return await connected.open(label)
+      if (connected) {
+        if (directory?.owns(child)) await directory.waitForView(connected)
+        return await connected.open(label)
+      }
       if (!act) throw new Error('it isn’t connected')
       const woken = spawner ? await spawner.wake(child).catch(() => false) : false
       const peer = await peers.connect(child).catch(async (error: unknown) => {
@@ -291,6 +326,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
         await sleep(WAKE_RETRY_DELAY_MS)
         return peers.connect(child)
       })
+      if (directory?.owns(child)) await directory.waitForView(peer)
       return await peer.open(label)
     } catch (error) {
       throw RpcError.unreachable(`Couldn’t reach the thread’s container: ${error instanceof Error ? error.message : error}`)
@@ -308,6 +344,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const children: ChildThreads = new ChildThreads({
     store: childLog,
     onConnected: (child, supportsMesh, channel) => {
+      if (directory?.owns(child)) return
       if (supportsMesh) {
         const stop = mesh.follow(child, (events) => {
           void channel.send(JSON.stringify({ type: 'mesh', events } satisfies ToChild)).catch(() => channel.close())
@@ -332,7 +369,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
 
   const capabilities: Capability[] = [
     ...harnesses.map((harness) => `harness:${harness.id}` as const),
-    'relay',
+    ...(config.privateChild ? [] : ['relay' as const]),
     ...(ssh ? ['ssh' as const] : []),
     ...(spawner ? ['spawn' as const, 'children' as const] : []),
     ...(updater ? ['update' as const] : []),
@@ -362,6 +399,13 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     recovery: spawner && new Recovery({ spawner, children, connected: (node) => peers.get(node) !== undefined }),
   })
   const route = createChannelRouter({
+    owner: (node) => directory?.owner(node),
+    openPrivate: (origin, target, label) => {
+      if (directory?.owns(target)) return reachChild(target, forwardedLabel(origin, label), { act: true })
+      const server = directory?.owner(target)
+      if (server) return routes.open(server, forwardedLabel(origin, relayLabel(target, label)))
+      return routes.open(target, forwardedLabel(origin, label))
+    },
     me,
     parent: config.parent,
     mesh,
@@ -383,14 +427,24 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     wake: spawner && ((target) => spawner.wake(target)),
   })
   peers.onpeer = (peer) => {
-    peer.onchannel = (channel) => route(channel, peer.pubkey)
+    peer.onchannel = (channel) => {
+      if (config.privateChild && peer.pubkey === config.parent && channel.label === PARENT_VIEW) {
+        return parentView(channel, mesh, config.parent, () => permissions)
+      }
+      if (!directory?.receive(channel, peer.pubkey)) route(channel, peer.pubkey)
+    }
+    directory?.connected(peer)
   }
 
+  let permissions = Promise.resolve()
   let adopted = false
-  mesh.onchange = (view) => {
+  const changed = (view: MeshSync['view']) => {
     peers.prune((pubkey) => view.isMember(pubkey))
     peers.reconsider()
-    void ssh?.sync(view)
+    if (ssh) {
+      permissions = ssh.sync(view)
+      void permissions.catch((error) => console.warn('Couldn’t update SSH permissions', error))
+    }
     if (adopted !== view.nodes.has(me.pubkey)) {
       adopted = !adopted
       console.log(adopted ? 'Adopted: this node is part of the mesh.' : 'No longer part of the mesh.')
@@ -398,8 +452,9 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     }
   }
 
+  mesh.onchange = directory ? (view) => directory.refresh(view) : changed
   await ssh?.start()
-  mesh.start()
+  if (!config.privateChild) mesh.start()
   peers.start()
   neighbors?.start()
   spawner?.start()
@@ -410,17 +465,16 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   // Until it is adopted, the node announces itself to the account
   const advert = { name: config.name, capabilities, sshKey: sshKey?.publicKey, version: VERSION }
   const advertise = () => {
-    if (!config.parent && !adopted) relays.publish(createAdvert(advert, me, config.account)).catch(() => {})
+    if (!adopted) relays.publish(createAdvert(advert, me, config.account)).catch(() => {})
   }
-  advertise()
-  const advertising = setInterval(advertise, ADVERT_INTERVAL_SECONDS * 1000)
+  if (!config.parent) advertise()
+  const advertising = config.parent ? undefined : setInterval(advertise, ADVERT_INTERVAL_SECONDS * 1000)
 
   // A spawned child reports its threads to its parent, which passes them on to whoever's watching
-  const stopReporting = config.parent ? reportToParent({ me: me.pubkey, parent: config.parent, peers, threads, mesh }) : () => {}
+  const stopReporting = config.parent ? reportToParent({ me: me.pubkey, parent: config.parent, peers, threads, mesh: config.privateChild ? undefined : mesh }) : () => {}
 
   // A spawned child starts its first thread straight away, whether or not anyone is watching. One too
   // big to come in its environment, it asks its parent for, until it has it
-  let stopped = false
   // A server's container gets its credentials and secrets from the server before its first thread starts (a while at most)
   const pulled = config.parent ? pullCredentials(config.parent) : Promise.resolve()
   // And runs the versions of the harness CLIs its server does, which may be newer than its image's: no harness starts until it has them (a while at most)

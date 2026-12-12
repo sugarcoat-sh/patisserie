@@ -1,3 +1,4 @@
+import { schnorr } from '@noble/curves/secp256k1.js'
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure'
 import { decode, npubEncode } from 'nostr-tools/nip19'
 import { hkdf } from '@noble/hashes/hkdf.js'
@@ -53,3 +54,19 @@ export const fingerprint = (pubkey: Pubkey): string => {
   const chars = [...sha256(hexToBytes(pubkey)).slice(0, 6)].map((byte) => FINGERPRINT_ALPHABET[byte % 32])
   return `${chars.slice(0, 4).join('')}-${chars.slice(4).join('')}`
 }
+
+/** Bind an otherwise private child's identity to its server, so another server cannot
+ * claim that identity when exchanging directories over authenticated channels. */
+export function bindChild(child: Keypair, parent: Pubkey): string {
+  return bytesToHex(schnorr.sign(binding(parent), child.secret))
+}
+
+export function validChildBinding(child: Pubkey, parent: Pubkey, proof: string): boolean {
+  try {
+    return schnorr.verify(hexToBytes(proof), binding(parent), hexToBytes(child))
+  } catch {
+    return false
+  }
+}
+
+const binding = (parent: Pubkey) => sha256(utf8ToBytes(`patisserie private child v1:${parent}`))

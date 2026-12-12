@@ -4,7 +4,7 @@ import type { Spawner } from './spawn'
 import type { ChildThreads } from './threads/children'
 
 export type RecoveryDeps = {
-  spawner: Pick<Spawner, 'lost' | 'spawnThread'>
+  spawner: Pick<Spawner, 'lost' | 'spawnThread'> & Partial<Pick<Spawner, 'replaced'>>
   children: Pick<ChildThreads, 'meta' | 'mirrored' | 'folder' | 'history' | 'rehome'>
   /** Whether a child is connected to us now: one that is isn't lost, whatever its runtime says */
   connected: (node: Pubkey) => boolean
@@ -73,6 +73,7 @@ export class Recovery {
           beforeRun: (child) => void (moved = children.rehome(threadId, child) !== undefined),
         },
       )
+      spawner.replaced?.(node)
       return { ok: true }
     } catch (error) {
       if (moved) children.rehome(threadId, node)

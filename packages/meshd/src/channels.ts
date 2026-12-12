@@ -11,6 +11,9 @@ export type ChannelRouterDeps = {
   parent?: Pubkey
   mesh: MeshSync
   peers: Peers
+  /** A private identity can only be vouched for by its own authenticated server */
+  owner?: (node: Pubkey) => Pubkey | undefined
+  openPrivate?: (origin: Pubkey, target: Pubkey, label: string) => Promise<Channel>
   serve: {
     control: (channel: Channel, origin: Pubkey) => void
     /** A thread's stream: ours, or (a server's) one of its children's. `origin`: who asks */
@@ -33,7 +36,7 @@ export type ChannelRouterDeps = {
  * `from` is the peer the channel arrived from; who it's really from (its origin) can differ when
  * it was relayed, and is only believed with proof: a parent's word, or a sealed channel's handshake
  */
-export function createChannelRouter({ me, parent, mesh, peers, serve, wake }: ChannelRouterDeps) {
+export function createChannelRouter({ me, parent, mesh, peers, serve, wake, owner, openPrivate }: ChannelRouterDeps) {
   const accept = (channel: Channel, origin: Pubkey, label: string) => {
     const view = mesh.view
     if (label === 'control') return serve.control(channel, origin)
@@ -55,6 +58,16 @@ export function createChannelRouter({ me, parent, mesh, peers, serve, wake }: Ch
     const view = mesh.view
     // Only between members, so a node is never an open proxy
     if (!view.isMember(origin) || !view.isMember(target) || target === me.pubkey) return channel.close()
+    if (owner?.(origin) || owner?.(target)) {
+      if (!proven || !openPrivate || (label !== 'control' && !label.startsWith('ssh:'))) return channel.close()
+      if (label.startsWith('ssh:') && !view.linked(origin, target)) return channel.close()
+      try {
+        pipe(channel, await openPrivate(origin, target, label))
+      } catch {
+        channel.close()
+      }
+      return
+    }
     const { sealed, hops } = routeAhead(label)
     if ((!proven && !sealed) || hops > MAX_HOPS) return channel.close()
     try {
@@ -91,6 +104,13 @@ export function createChannelRouter({ me, parent, mesh, peers, serve, wake }: Ch
     const sealed = unsealedLabel(label)
     if (sealed !== null) return void unseal(channel, origin, sealed)
     const onward = parseRoutedLabel(label)
+    if (owner?.(origin) === from && mesh.view.isMember(origin)) {
+      if (onward?.route === 'relay' && owner?.(onward.pubkey) === me.pubkey) {
+        return void forward(channel, origin, true, onward.pubkey, onward.label)
+      }
+      if (!onward && (label === 'control' || label.startsWith('ssh:'))) return accept(channel, origin, label)
+      return channel.close()
+    }
     if (onward?.route === 'relay') return void forward(channel, origin, from === parent, onward.pubkey, onward.label)
     if (from === parent) return accept(channel, origin, label)
     channel.close()

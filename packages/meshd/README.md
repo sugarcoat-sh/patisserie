@@ -182,3 +182,32 @@ The spawner lists existing compatible sibling targets in the signed child node r
 unlink overrides the list across renewals. Older images and external targets still use individual
 links. The spawner sets an expiration on new explicit child links and renews its active grants with
 the child. Records already on relays keep their original expiration.
+
+## Private children
+
+A thread container started from an image labelled `patisserie.private-child=1` (and every host-runtime
+child) is private: it never touches Nostr. Its spawner sets `MESHD_PRIVATE_CHILD=1` and passes no
+relays, STUN servers or mesh key. Nothing about it is published: no node record, no links, no revocation
+when it stops. The spawner keeps it in a local directory (`<state>/private-children.json`, see
+`src/directory.ts`) with a signature from the child binding it to that server.
+
+The two connect over ordinary WebRTC, but the sealed offer and answer travel through the runtime
+(`ContainerRuntime.exchange`: `docker exec`, `container exec`, or the child's local socket on the host)
+as `meshd child-offer`, not through relays. The child accepts only its parent. Once connected, the parent
+sends it the public identities and links it needs on `parent-view-v1`, and waits for the child to apply
+its SSH permissions before forwarding the first call.
+
+Access is decided by the server:
+
+- Server → child: always.
+- Child → its server and the servers its server may reach: inherited.
+- Child → sibling, or a child on another server: only after `meshd request-link`, which its server
+  grants locally, and across servers only when the two servers are linked both ways.
+
+Linked servers exchange their children's identities and grants on `private-children-v1`, checking each
+binding, so a server can only vouch for its own children. Traffic to and from a private child always
+goes through its server, which rechecks links before forwarding `control` or `ssh:*` channels. Unlinking
+the servers, or losing the spawn grant, drops the access. The sweep never removes a private container
+just because the public mesh doesn't list it.
+
+Images without the label, and runtimes without `exchange`, keep the older path described above.

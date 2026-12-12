@@ -134,7 +134,7 @@ try {
 
   step('Stopping the child')
   await rpc.call('spawn.stop', { node: child.node })
-  await waitFor('its revocation', () => admin.view.revoked.has(child.node))
+  if (admin.view.nodes.has(child.node) || admin.view.revoked.has(child.node)) throw new Error('A private child reached Nostr')
   console.log('\n✓ The Docker path works end to end')
 } catch (error) {
   failed = true

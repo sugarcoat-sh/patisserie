@@ -1,5 +1,6 @@
 import { parsePubkey, RpcClient, type Api, type MeshSync, type NodeRecord, type Pubkey } from '@patisserie/core'
 
+import type { Directory } from './directory'
 import { hostAlias } from './ssh'
 
 export type LinksDeps = {
@@ -7,6 +8,8 @@ export type LinksDeps = {
   /** Our spawner, who can grant links within its own */
   parent?: Pubkey
   mesh: MeshSync
+  directory?: Directory
+  privateChild?: boolean
   /** An RPC client on another node's control channel */
   rpc: (node: Pubkey) => Promise<RpcClient<Api>>
 }
@@ -33,6 +36,7 @@ export class Links {
     if (parent && (await this.askParent(node.subject, reason)) === 'linked') {
       return `Linked to ${node.name}. In a few seconds you can reach it with \`ssh ${host}\` (the .mesh name, not ${node.name}).`
     }
+    if (this.deps.privateChild || this.deps.directory?.owner(node.subject)) throw new Error('This thread can only request access within its server’s links. Ask an admin to link the servers.')
     await mesh.publish({ type: 'link-request', from: me, to: node.subject, reason })
     return [
       `Asked for access to ${node.name}; the user needs to approve it in the app. It isn't reachable until then.`,
@@ -45,6 +49,9 @@ export class Links {
     const { me, mesh } = this.deps
     const view = mesh.view
     if (view.nodes.get(child)?.parent !== me) return { status: 'pending' }
+    const directory = this.deps.directory
+    if (directory?.owns(child)) return { status: directory.grant(child, target) ? 'linked' : 'pending' }
+    if (directory?.owner(target)) return { status: 'pending' }
     const ours = target === me || view.nodes.get(target)?.parent === me || view.linked(me, target)
     if (!ours) return { status: 'pending' }
     await mesh.publish({ type: 'link', from: child, to: target, expires: view.nodes.get(child)?.expires })

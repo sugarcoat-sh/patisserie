@@ -5,3 +5,4 @@ export type { HarnessAdapter, HarnessEvent, HarnessSession, StartOptions } from 
 export { nodeCommand, quietExperimentalWarnings, sleep, which } from './platform'
 export type { Updater } from './updates'
 export { VERSION } from './config'
+export { callLocal } from './local'

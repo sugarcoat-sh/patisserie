@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'vitest'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { readFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -442,3 +444,86 @@ async function checkLinks(orchestrator: SeenAdvert['pubkey'], child: SpawnedChil
   })
   expect(hello.grants[0]?.scope?.paths).toEqual(['/*'])
 }
+
+test('private children delegate across servers without relay membership, keys or signaling', async () => {
+  const ssh = process.env.PATISSERIE_TEST_SSH === '1'
+  const sockets = new Map<string, string>()
+  const nodes = new Map<string, Awaited<ReturnType<typeof startMeshd>>>()
+  const makeServer = async (name: string) => {
+    const running = new Map<string, SpawnedChild>()
+    const runtime: ContainerRuntime = {
+      privateChildren: async () => true,
+      exchange: (node, offer) => callLocal(sockets.get(node)!, 'child-offer', [offer]),
+      list: async () => [...running.values()],
+      run: async (child) => {
+        expect(child.env).not.toHaveProperty('MESHD_MESH_KEY')
+        expect(child.env).not.toHaveProperty('MESHD_RELAYS')
+        const config = await nodeEnv('private', child.env)
+        sockets.set(child.node, join(config.runDir, 'meshd.sock'))
+        const bootThread = config.bootThread && { ...config.bootThread, cwd: config.workspace }
+        const node = await startMeshd({ ...config, bootThread }, { harnesses: [echoHarness] })
+        nodes.set(child.node, node)
+        running.set(child.node, { node: child.node, threadId: child.threadId, folder: child.folder, state: 'running' })
+      },
+      stop: async (node) => {
+        nodes.get(node)?.stop()
+        running.delete(node)
+      },
+    }
+    const config = await nodeEnv(name, { MESHD_SSH: ssh ? '1' : '0' })
+    const server = await startMeshd(config, { runtime, harnesses: [echoHarness] })
+    stops.push(server.stop)
+    const subject = server.pubkey
+    await admin.publish({ type: 'node', subject, name, capabilities: ['relay', 'spawn', 'children', 'harness:claude'], tags: [] })
+    await admin.publish({ type: 'delegation', subject, role: 'spawner' })
+    await admin.shareKey(subject)
+    await waitFor(() => server.adopted)
+    const rpc = new RpcClient<Api>(await peers.open(subject, 'control'))
+    return { subject, rpc, cwd: config.workspace, server }
+  }
+  const a = await makeServer('east')
+  const b = await makeServer('west')
+  for (const [from, to] of [[a.subject, b.subject], [b.subject, a.subject]] as const) {
+    await admin.publish({ type: 'link', from, to })
+  }
+  const spawn = async (server: typeof a) => {
+    const threadId = crypto.randomUUID()
+    const child = await server.rpc.call('spawn.thread', {
+      threadId, cwd: server.cwd, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'private' }],
+    })
+    await waitFor(() => nodes.get(child.node)?.adopted)
+    return { ...child, socket: sockets.get(child.node)! }
+  }
+  const source = await spawn(a)
+  const sibling = await spawn(a)
+  const target = await spawn(b)
+  expect(await callLocal(source.socket, 'request-link', ['thread-' + sibling.threadId.slice(0, 8)])).toContain('Linked')
+  await retry(async () => {
+    const reply = await callLocal(source.socket, 'request-link', ['thread-' + target.threadId.slice(0, 8)])
+    expect(reply).toMatch(/Linked|already/)
+  }, 45_000)
+  // Optional on machines with OpenSSH and socat, using an isolated HOME.
+  if (ssh) {
+    for (const dest of [sibling, target]) {
+      const host = 'thread-' + dest.threadId.slice(0, 8) + '.mesh'
+      const config = join(source.socket, '..', 'ssh_config')
+      const answer = await retry(() => promisify(execFile)('ssh', [
+        '-F', config, '-S', 'none', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', host, 'echo connected',
+      ]))
+      expect(answer.stdout.trim()).toBe('connected')
+    }
+  }
+  const reply = await callLocal(source.socket, 'spawn-thread', [source.threadId, '--on', 'west', '--wait', 'private helper'])
+  expect(reply).toContain('echo: private helper')
+  for (const [key, node] of nodes) {
+    expect(admin.view.nodes.has(key)).toBe(false)
+    expect(node.relayWatch.log).toEqual([])
+    for (const server of [a, b]) expect(server.server.relayWatch.log.some(({ what }) => what.includes(key))).toBe(false)
+  }
+  for (const server of [a, b]) {
+    for (const child of await server.rpc.call('spawn.list')) await server.rpc.call('spawn.stop', { node: child.node })
+    server.rpc.close()
+  }
+  await admin.refresh()
+  for (const key of nodes.keys()) expect(relays.watch.log.some(({ what }) => what.includes(key))).toBe(false)
+}, 90_000)

@@ -365,6 +365,10 @@ const SIGNAL_MAX_AGE_SECONDS = 60
 export type PeersDeps = {
   me: Keypair
   relays: Relays
+  /** An isolated child waits for this parent. It neither subscribes nor dials over Nostr. */
+  privateParent?: Pubkey
+  /** Local signaling, when the runtime can reach this child directly */
+  localExchange?: (node: Pubkey) => ((offer: Event) => Promise<Event>) | undefined
   /** The platform's RTCPeerConnection: the browser's own, or node-datachannel's polyfill */
   createConnection: (config: RTCConfiguration) => RTCPeerConnection
   /** STUN servers, read for each new connection so settings changes apply */
@@ -386,6 +390,8 @@ export class Peers {
   private readonly answeredSessions = new Set<string>()
   /** Offers from peers we couldn't accept yet, kept until `reconsider` or until they go stale */
   private readonly held = new Map<string, { from: Pubkey; signal: Signal; sentAt: number }>()
+  private readonly waiting = new Set<(peer: Peer) => void>()
+  private stopped = false
   private stopListening: (() => void) | null = null
 
   public constructor(deps: PeersDeps) {
@@ -393,11 +399,14 @@ export class Peers {
   }
 
   public start(): void {
+    this.stopped = false
+    if (this.deps.privateParent) return
     const filter = { kinds: [KIND.sealed], '#p': [this.deps.me.pubkey], since: now() - SIGNAL_MAX_AGE_SECONDS }
     this.stopListening = this.deps.relays.subscribe(filter, (event) => this.onSignal(event))
   }
 
   public stop(): void {
+    this.stopped = true
     this.stopListening?.()
     for (const peer of this.connections.values()) peer.close()
   }
@@ -434,6 +443,21 @@ export class Peers {
   public connect(pubkey: Pubkey): Promise<Peer> {
     const peer = this.connections.get(pubkey)
     if (peer) return Promise.resolve(peer)
+    if (this.deps.privateParent) {
+      if (pubkey !== this.deps.privateParent) return Promise.reject(new Error('Only the parent can connect to this child'))
+      return new Promise((resolve, reject) => {
+        const ready = (peer: Peer) => {
+          clearTimeout(timer)
+          this.waiting.delete(ready)
+          resolve(peer)
+        }
+        const timer = setTimeout(() => {
+          this.waiting.delete(ready)
+          reject(new Error('Waiting for the parent to connect'))
+        }, CONNECT_TIMEOUT_MS)
+        this.waiting.add(ready)
+      })
+    }
     return this.dials.get(pubkey)?.result ?? this.dial(pubkey)
   }
 
@@ -445,7 +469,8 @@ export class Peers {
 
   private dial(pubkey: Pubkey): Promise<Peer> {
     const session = crypto.randomUUID()
-    const peer = this.createPeer(pubkey)
+    const exchange = this.deps.localExchange?.(pubkey)
+    const peer = this.createPeer(pubkey, !!exchange)
     let answer!: (sdp: string) => void
     let yieldTo!: (incoming: Promise<Peer>) => void
     const answered = new Promise<string>((resolve) => (answer = resolve))
@@ -454,11 +479,43 @@ export class Peers {
       resolve(incoming)
     }))
 
-    const ours = this.offer(peer, session, answered)
+    const ours = exchange ? this.offerLocal(peer, session, exchange) : this.offer(peer, session, answered)
     ours.catch(() => peer.close())
     const result = Promise.race([ours, yielded]).finally(() => this.dials.delete(pubkey))
     this.dials.set(pubkey, { session, answer, result, yieldTo })
     return result
+  }
+
+  /** The runtime carries only the signed, sealed descriptions. The WebRTC connection then
+   * has the same authenticated fingerprint and ordered channels as every other peer. */
+  private async offerLocal(peer: Peer, session: string, exchange: (offer: Event) => Promise<Event>): Promise<Peer> {
+    const offer = seal({ type: 'offer', session, sdp: await peer.createOffer() }, this.deps.me, peer.pubkey)
+    const answer = unseal(await exchange(offer), this.deps.me)
+    const signal = answer?.message as Signal
+    if (answer?.from !== peer.pubkey || signal?.type !== 'answer' || signal.session !== session) throw new Error('Invalid child answer')
+    await peer.acceptAnswer(signal.sdp)
+    await peer.connected()
+    if (!this.deps.localExchange?.(peer.pubkey)) throw new Error('Child was removed')
+    return this.register(peer)
+  }
+
+  /** A private child accepts a fresh offer from its configured parent exactly once. */
+  public async answerLocal(event: Event): Promise<Event> {
+    const parent = this.deps.privateParent
+    const offer = unseal(event, this.deps.me)
+    const signal = offer?.message as Signal
+    if (!parent || offer?.from !== parent || Math.abs(now() - offer.sentAt) > SIGNAL_MAX_AGE_SECONDS
+      || signal?.type !== 'offer' || this.answeredSessions.has(signal.session)) throw new Error('Invalid parent offer')
+    this.answeredSessions.add(signal.session)
+    const peer = this.createPeer(parent, true)
+    try {
+      const sdp = await peer.answerOffer(signal.sdp)
+      void peer.connected().then(() => this.register(peer)).catch(() => peer.close())
+      return seal({ type: 'answer', session: signal.session, sdp }, this.deps.me, parent)
+    } catch (error) {
+      peer.close()
+      throw error
+    }
   }
 
   private async offer(peer: Peer, session: string, answer: Promise<string>): Promise<Peer> {
@@ -514,6 +571,10 @@ export class Peers {
   }
 
   private register(peer: Peer): Peer {
+    if (this.stopped) {
+      peer.close()
+      throw new Error('Stopped')
+    }
     const previous = this.connections.get(peer.pubkey)
     this.connections.set(peer.pubkey, peer)
     void peer.closed.then(() => {
@@ -522,11 +583,12 @@ export class Peers {
     // A fresh offer from a peer we're connected to means it restarted: the old connection is dead
     previous?.close()
     this.onpeer?.(peer)
+    for (const ready of this.waiting) ready(peer)
     return peer
   }
 
-  private createPeer(pubkey: Pubkey): Peer {
-    return new Peer(pubkey, this.deps.createConnection({ iceServers: this.deps.iceServers() }))
+  private createPeer(pubkey: Pubkey, local = false): Peer {
+    return new Peer(pubkey, this.deps.createConnection({ iceServers: local ? [] : this.deps.iceServers() }))
   }
 
   private async signal(to: Pubkey, signal: Signal): Promise<void> {

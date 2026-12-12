@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 
 import type { Pubkey, SpawnedChild } from '@patisserie/core'
-import type { ChildSpec, ContainerRuntime } from '@patisserie/meshd'
+import { callLocal, type ChildSpec, type ContainerRuntime } from '@patisserie/meshd'
 
 export type HostRuntimeDeps = {
   /** The orchestrator's state folder: children keep theirs under it */
@@ -40,6 +40,19 @@ export class HostRuntime implements ContainerRuntime {
 
   public constructor(deps: HostRuntimeDeps) {
     this.deps = deps
+  }
+
+  public async privateChildren(): Promise<boolean> {
+    return true
+  }
+
+  public async exchange(node: Pubkey, offer: string): Promise<string> {
+    if (!this.processes.has(node)) throw new Error('Child is not running')
+    return callLocal(join(this.runDir(node), 'meshd.sock'), 'child-offer', [offer])
+  }
+
+  private runDir(node: Pubkey): string {
+    return join(tmpdir(), `patisserie-${node.slice(0, 12)}`)
   }
 
   public workspaceFor(folder: string): string {
@@ -97,7 +110,7 @@ export class HostRuntime implements ContainerRuntime {
     const dir = this.childDir(spec.node)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     // Sockets: a short path of its own (Unix sockets have a ~100 character limit)
-    const runDir = join(tmpdir(), `patisserie-${spec.node.slice(0, 12)}`)
+    const runDir = this.runDir(spec.node)
     const log = openSync(join(dir, 'meshd.log'), 'a')
     const [program, ...args] = this.deps.meshd as [string, ...string[]]
     const child = spawn(program, args, {
