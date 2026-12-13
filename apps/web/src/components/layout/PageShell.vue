@@ -3,7 +3,7 @@
   - Header with a back button and the page title (desktop: instant, mobile: slides back)
   - Scrolling body in a centred column, or with `fill`, the body as is for pages that lay out
     and scroll their own (desktop settings: the tab rail beside the open tab)
-  - Swipe right from the left edge to go back
+  - Swipe right anywhere on the page to go back
  Provides pageActiveKey so floating UI on the page closes when it moves away.
 -->
 <template>
@@ -50,7 +50,7 @@ defineProps<{
 const origin = useOrigin()
 
 const backGesture = gesture.from
-  .left('clamp(24px, 8%, 48px)')
+  .when(({ event }) => event.pointerType !== 'mouse')
   .to.right()
   .navigate((context) => (context.canGoBack ? back() : null))
   .animate(slideRight)
