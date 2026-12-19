@@ -3,9 +3,9 @@ import type { Server } from '@/services/servers'
 
 /*
  * How a thread's status is shown:
- *   Orange + pulsing ring: Requires attention
+ *   Orange + three pulses: Requires attention
  *   Spinner: Running (or its turn is over, but it left a monitor or subagent running that will wake it)
- *   Green + pulsing ring: Completed, not viewed yet
+ *   Green + outline and three pulses: Completed, not viewed yet
  *   Green: Completed
  *   Hollow gray ring: Not started
  *   Red: The agent's run failed

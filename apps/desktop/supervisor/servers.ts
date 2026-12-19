@@ -171,6 +171,8 @@ export class LocalServers {
         MESHD_RUNTIME: spec.runtime,
         MESHD_RUNTIME_OWNER: id,
         MESHD_SUSPEND_CHILDREN: '1',
+        // Each running child keeps a native WebRTC timer active even between turns.
+        MESHD_CHILD_IDLE_MINUTES: process.env.MESHD_CHILD_IDLE_MINUTES ?? '5',
         // Tagged with the environment's version, so an update builds the image again
         MESHD_CHILD_IMAGE: `patisserie/node:desktop-${paths.version}`,
         MESHD_IMAGE_CONTEXT: paths.imageContext,

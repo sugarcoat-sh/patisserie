@@ -15,9 +15,10 @@
     <span v-else class="relative grid size-2.5 place-items-center">
       <span
         v-if="threadStatusPulses(thread, server, below)"
-        :class="cn('absolute inset-0 animate-status-pulse rounded-full', status.fill)"
+        :key="displayStatus"
+        :class="cn('absolute inset-0 rounded-full opacity-0 motion-safe:animate-[status-pulse_1.8s_ease-out_3]', status.fill)"
       />
-      <span :class="cn('relative size-2.5 rounded-full', status.fill, status.dot)" />
+      <span :class="cn('relative size-2.5 rounded-full', status.fill, status.dot, unseen && 'outline-1 outline-offset-2 outline-status-done')" />
     </span>
     <span class="sr-only">{{ threadStatusLabel(thread, server, below) }}</span>
   </span>
@@ -27,7 +28,7 @@
 import { computed } from 'vue'
 
 import { cn } from '@/lib/utils'
-import { threadDisplayStatus, threadStatuses, threadStatusLabel, threadStatusPulses } from '@/lib/thread-status'
+import { hasUnseenResult, threadDisplayStatus, threadStatuses, threadStatusLabel, threadStatusPulses } from '@/lib/thread-status'
 import { useAppService } from '@/services/app'
 import type { Thread } from '@/services/threads'
 
@@ -40,5 +41,6 @@ const { servers, threads } = useAppService()
 const server = computed(() => servers.get(props.thread.serverId))
 const below = computed(() => threads.below(props.thread.id))
 const displayStatus = computed(() => threadDisplayStatus(props.thread, server.value, below.value))
+const unseen = computed(() => hasUnseenResult(props.thread, server.value, below.value))
 const status = computed(() => threadStatuses[displayStatus.value])
 </script>

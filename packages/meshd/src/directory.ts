@@ -91,6 +91,14 @@ export class Directory {
     }
   }
 
+  /** Only a disconnected child that might be running needs a runtime check between sweeps. */
+  public needsConnection(stopped: ReadonlySet<Pubkey>): boolean {
+    for (const node of this.local.keys()) {
+      if (!this.peers.has(node) && !stopped.has(node)) return true
+    }
+    return false
+  }
+
   public owns(node: Pubkey): boolean {
     return this.local.has(node)
   }

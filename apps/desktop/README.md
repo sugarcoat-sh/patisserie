@@ -18,6 +18,8 @@ Settings → This computer → *Add local environment*: a name, the folder it's 
 
 One button (*Install and start*) installs whatever's missing, with its progress shown, then starts the server. A server joins your account by itself: the app tells it the account and relays, and adopts it the moment it advertises, with a spawn grant covering its folder. Its agents are its own: meshd offers only those (`MESHD_HARNESSES`), and its threads too. Closing the window keeps servers running behind the tray (menu bar) icon; quitting stops them and their threads, and starting the app starts them (and their threads) again.
 
+To save power, local servers suspend idle threads after five minutes by default, checked once a minute. Sending a message wakes the thread, so the first reply may take a little longer. Threads with background work or scheduled compaction stay awake. Set `MESHD_CHILD_IDLE_MINUTES` when launching the app to change the delay (`0` disables idle suspension).
+
 The thread image isn't pulled from a registry: Docker or `container build` builds `patisserie/node:desktop-<environment version>` from the package's `image/` the first time a server needs it, which takes a few minutes. Containers share a harness cache volume and the app's own Codex and Antigravity sign-ins (in the app's data folder, `codex/` and `antigravity/`; never this computer's `~/.codex` or `~/.gemini`, and Antigravity's kept in a file there rather than the Keychain). Servers without a container use your own `~/.codex` and Antigravity sign-in.
 
 ## How it fits together

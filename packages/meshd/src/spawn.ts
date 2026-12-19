@@ -129,6 +129,8 @@ export class Spawner {
   /** When each child was last started again, so it isn't suspended before its threads report in */
   private readonly wokenAt = new Map<Pubkey, number>()
   private readonly waking = new Map<Pubkey, Promise<boolean>>()
+  /** A hint for reconnects only. The minute sweep still sees restarts outside us. */
+  private readonly stopped = new Set<Pubkey>()
   private reconnecting?: ReturnType<typeof setInterval>
   private sweeping: ReturnType<typeof setInterval> | null = null
 
@@ -161,6 +163,7 @@ export class Spawner {
       const reconnect = async () => {
         const { mesh, directory, connect, runtime } = this.deps
         if (!directory || !connect || !mesh.view.spawners.has(this.deps.me.pubkey)) return
+        if (!directory.needsConnection(this.stopped)) return
         for (const child of await runtime.list()) {
           if (directory.owns(child.node) && child.state !== 'exited' && this.isChild(child.node)) void connect(child.node).catch(() => {})
         }
@@ -192,7 +195,12 @@ export class Spawner {
     const view = mesh.view
     // Until we see ourselves, the mesh isn't loaded (or we aren't adopted): absence means nothing yet
     if (!view.nodes.has(me.pubkey)) return
-    for (const child of await runtime.list()) {
+    const children = await runtime.list()
+    this.stopped.clear()
+    for (const child of children) {
+      if (child.state === 'exited') this.stopped.add(child.node)
+    }
+    for (const child of children) {
       const record = view.nodes.get(child.node)
       // Loss of a grant or an incomplete public view must never delete a private container.
       if (!record && this.deps.directory?.owns(child.node)) continue
@@ -224,7 +232,12 @@ export class Spawner {
       const archived = threads.every((thread) => thread.archived)
       if (archived || (idleMs > 0 && Date.now() - lastActive > idleMs)) {
         console.log(`Suspending the container of thread ${child.threadId}: ${archived ? 'archived' : 'idle'}`)
-        await runtime.suspend(child.node).catch((error: Error) => console.warn(`Couldn’t suspend it: ${error.message}`))
+        try {
+          await runtime.suspend(child.node)
+          this.stopped.add(child.node)
+        } catch (error) {
+          console.warn(`Couldn’t suspend it: ${error instanceof Error ? error.message : error}`)
+        }
       }
     }
   }
@@ -240,6 +253,7 @@ export class Spawner {
     if (!waking) {
       waking = (async () => {
         const child = (await runtime.list()).find((candidate) => candidate.node === node)
+        this.stopped.delete(node)
         if (child?.state !== 'exited') return false
         console.log(`Waking the container of thread ${child.threadId}`)
         this.wokenAt.set(node, Date.now())

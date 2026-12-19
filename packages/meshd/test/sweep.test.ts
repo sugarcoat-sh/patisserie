@@ -1,6 +1,10 @@
-import { expect, test } from 'vitest'
-import { MeshView, type MeshSync, type NodeRecord, type SpawnedChild, type ThreadMeta } from '@patisserie/core'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test, vi } from 'vitest'
+import { generateKeypair, MeshView, type Peer, type MeshSync, type NodeRecord, type SpawnedChild, type ThreadMeta } from '@patisserie/core'
 
+import { Directory } from '../src/directory'
 import { Spawner, type ContainerRuntime, type SpawnerDeps } from '../src/spawn'
 
 const me = { pubkey: 'me', secret: new Uint8Array() }
@@ -95,4 +99,52 @@ test('a legacy image receives explicit sibling links in both directions without 
     { type: 'link', from: 'newer', to: 'legacy', expires: newer.expires },
     { ...legacy, siblingLinks: undefined },
   ])
+})
+
+test('idle servers only list children at the minute sweep and retry disconnected children promptly', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reconnect-'))
+  vi.useFakeTimers()
+  const view = new MeshView('account')
+  view.nodes.set('me', record('me'))
+  view.spawners.set('me', { type: 'delegation', role: 'spawner', subject: 'me' })
+  const mesh = { view }
+  const directory = new Directory(dir, 'me', view, (next) => { mesh.view = next })
+  const key = generateKeypair()
+  const node = key.pubkey
+  const children: SpawnedChild[] = []
+  const list = vi.fn(async () => children)
+  const connect = vi.fn(async () => {})
+  const runtime = { list, exchange: async () => '', resume: async () => {} }
+  const spawner = new Spawner({ me, mesh, directory, runtime, connect } as unknown as SpawnerDeps)
+  try {
+    spawner.start()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(list).toHaveBeenCalledTimes(1)
+    directory.add(record(node), key)
+    children.push({ node, threadId: 't', state: 'running' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(connect).toHaveBeenCalledWith(node)
+    let disconnect!: () => void
+    const closed = new Promise<void>((resolve) => { disconnect = resolve })
+    directory.connected({ pubkey: node, closed, open: () => new Promise(() => {}) } as unknown as Peer)
+    list.mockClear()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(list).toHaveBeenCalledTimes(1)
+    disconnect()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(connect).toHaveBeenCalledTimes(2)
+    children[0]!.state = 'exited'
+    await spawner.sweep()
+    list.mockClear()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(await spawner.wake(node)).toBe(true)
+    children[0]!.state = 'running'
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(connect).toHaveBeenCalledTimes(3)
+  } finally {
+    spawner.stopSweeping()
+    vi.useRealTimers()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
