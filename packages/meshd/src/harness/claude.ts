@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type {
-  AccountInfo, CanUseTool, Options, PermissionMode, Query,
+  AccountInfo, CanUseTool, ModelInfo as SdkModelInfo, Options, PermissionMode, Query,
   SDKAssistantMessage, SDKMessage, SDKPartialAssistantMessage, SDKResultMessage, SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
@@ -92,13 +92,86 @@ const OFF = level('off', 'Off', 'Answers straight away without thinking first. F
 const LOW = level('low', 'Low', 'Quick answers with a little thinking. Best for simple edits and questions.')
 const MEDIUM = level('medium', 'Medium', 'Balanced thinking for most tasks.')
 const HIGH = level('high', 'High', 'Thinks longer before acting. Best for tricky bugs and bigger changes.')
+const XHIGH = level('xhigh', 'Extra high', 'Thinks longer still. Best for hard, long-running work.')
 const MAX = level('max', 'Max', 'Thinks as long as it needs. Slowest; for the hardest problems.')
+const EFFORTS: Record<string, ModelInfo['efforts'][number]> = { low: LOW, medium: MEDIUM, high: HIGH, xhigh: XHIGH, max: MAX }
 
+/** The models to offer when Claude Code can't say which it has (see `listModels`) */
 const MODELS: ModelInfo[] = [
+  { id: 'claude-opus-5-6', label: 'Opus 5.6', efforts: [LOW, MEDIUM, HIGH, MAX], defaultEffort: 'high' },
   { id: 'claude-opus-5-5', label: 'Opus 5.5', efforts: [LOW, MEDIUM, HIGH, MAX], defaultEffort: 'high' },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', efforts: [OFF, LOW, MEDIUM, HIGH], defaultEffort: 'medium' },
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5', efforts: [OFF, LOW, MEDIUM], defaultEffort: 'off' },
 ]
+
+/** Where a thread starts, by model family, since Claude Code doesn't say */
+const DEFAULT_EFFORTS: Record<string, string> = { fable: 'high', mythos: 'high', opus: 'high', sonnet: 'medium', haiku: 'low' }
+
+/**
+ * A model as Claude Code lists it. Newer Claude Code also says whether thinking can be turned off,
+ * which its types don't have yet
+ */
+type ClaudeModel = SdkModelInfo & { supportsThinkingOff?: boolean }
+
+/** `claude-opus-5-6` → "Opus 5.6"; undefined for an id that isn't shaped like that */
+function modelLabel(id: string): string | undefined {
+  const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(id)
+  if (!match) return undefined
+  const [, family, major, minor] = match
+  return `${family![0]!.toUpperCase()}${family!.slice(1)} ${major}${minor ? `.${minor}` : ''}`
+}
+
+/**
+ * The models Claude Code offers, as the picker shows them. Claude Code lists aliases ("opus", and
+ * "default" for whichever it recommends), each with the model it stands for now: threads are given
+ * that model, so they keep to it when the alias moves on, and the "default" row is dropped when it's
+ * one of the others
+ */
+export function claudeModels(listed: ClaudeModel[]): ModelInfo[] {
+  const rows = [...listed.filter((model) => model.value !== 'default'), ...listed.filter((model) => model.value === 'default')]
+  const models = new Map<string, ModelInfo>()
+  for (const model of rows) {
+    const id = model.resolvedModel || model.value
+    if (models.has(id)) continue
+    const known = MODELS.find((info) => info.id === id)
+    const canTurnOff = model.supportsThinkingOff ?? known?.efforts.some((effort) => effort.id === 'off') ?? false
+    const efforts = [
+      ...(canTurnOff ? [OFF] : []),
+      ...(model.supportsEffort === false ? [] : (model.supportedEffortLevels ?? []).flatMap((effort) => EFFORTS[effort] ?? [])),
+    ]
+    const family = /^claude-([a-z]+)-/.exec(id)?.[1] ?? model.value
+    const preferred = [known?.defaultEffort, DEFAULT_EFFORTS[family], 'high', 'medium']
+    const defaultEffort = preferred.find((effort) => efforts.some((level) => level.id === effort)) ?? efforts[0]?.id ?? ''
+    models.set(id, { id, label: modelLabel(id) ?? model.displayName, efforts, defaultEffort })
+  }
+  return [...models.values()]
+}
+
+/** How long Claude Code's list of models is kept before asking again, as for Codex's */
+const MODELS_TTL_MS = 5 * 60_000
+const MODELS_TIMEOUT_MS = 30_000
+
+/**
+ * The models a Claude Code started just to ask offers. It needs no sign-in and never calls the
+ * model; the account's settings are left out, as for `/usage`
+ */
+async function askModels(sdk: ClaudeSdk, env: Record<string, string | undefined>): Promise<ModelInfo[]> {
+  const input = new AsyncQueue<SDKUserMessage>()
+  const query = sdk.query({ prompt: input, options: { cwd: agentHome(), env, settingSources: [], ...spawnAsThreadUser() } })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Claude Code took too long to list its models')), MODELS_TIMEOUT_MS)
+  })
+  try {
+    const models = claudeModels(await Promise.race([query.supportedModels(), timeout]))
+    if (!models.length) throw new Error('Claude Code listed no models')
+    return models
+  } finally {
+    clearTimeout(timer)
+    input.end()
+    query.close()
+  }
+}
 
 /**
  * How a turn ended, from Claude Code's result message. An API error (not signed in, out of credit,
@@ -229,6 +302,8 @@ export class ClaudeHarness implements HarnessAdapter {
   private readonly harnessDir: string | undefined
   private readonly limitsDir: string | undefined
   private readonly versions: HarnessVersions | undefined
+  /** Claude Code's models, from the copy of the SDK that answered, while they're fresh (see `listModels`) */
+  private models: { entry: string; at: number; list: Promise<ModelInfo[]> } | null = null
 
   /**
    * `harnessDir`: where to look for the SDK when it isn't installed beside meshd. `limitsDir`: where
@@ -261,7 +336,7 @@ export class ClaudeHarness implements HarnessAdapter {
       id: 'claude',
       installed,
       authed: signedIn,
-      models: MODELS,
+      models: installed && signedIn ? await this.listModels(env) : MODELS,
       supports: this.supports,
     }
   }
@@ -322,6 +397,29 @@ export class ClaudeHarness implements HarnessAdapter {
     const copy = this.newest()
     if (!copy) throw new Error('The Claude Agent SDK isn’t installed here')
     return loadSdk(copy)
+  }
+
+  /**
+   * The models Claude Code offers, asked of the newest copy of the SDK and kept for a few minutes,
+   * so a model it adds shows up once the SDK updates, without a release of meshd. Asked again at
+   * once when a newer SDK arrives (not waited for, as a session does: the node's info shouldn't wait
+   * on an install). Until then, or when it can't say, the models this release knew
+   */
+  private async listModels(env: Record<string, string>): Promise<ModelInfo[]> {
+    const copy = this.newest()
+    if (!copy) return MODELS
+    const cached = this.models
+    if (cached && cached.entry === copy.entry && Date.now() - cached.at < MODELS_TTL_MS) return cached.list
+    // Kept while it's asked too, so probes at the same time share one Claude Code
+    const asking = { entry: copy.entry, at: Date.now(), list: loadSdk(copy).then((sdk) => askModels(sdk, { ...process.env, ...env })) }
+    this.models = asking
+    try {
+      return await asking.list
+    } catch (error) {
+      console.warn(`Couldn’t list Claude’s models: ${(error as Error).message}`)
+      if (this.models === asking) this.models = null
+      return MODELS
+    }
   }
 
   private newest(): SdkCopy | undefined {

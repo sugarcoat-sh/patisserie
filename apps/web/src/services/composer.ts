@@ -33,6 +33,7 @@ const MAX = level('max', 'Max', 'Thinks as long as it needs. Slowest; for the ha
 
 /** Until a server says what it offers (or with none connected yet), offer Claude's models */
 const FALLBACK_MODELS: Model[] = [
+  { id: 'claude-opus-5-6', label: 'Opus 5.6', harness: 'claude', reasoning: [LOW, MEDIUM, HIGH, MAX], defaultReasoning: 'high' },
   { id: 'claude-opus-5-5', label: 'Opus 5.5', harness: 'claude', reasoning: [LOW, MEDIUM, HIGH, MAX], defaultReasoning: 'high' },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', harness: 'claude', reasoning: [OFF, LOW, MEDIUM, HIGH], defaultReasoning: 'medium' },
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5', harness: 'claude', reasoning: [OFF, LOW, MEDIUM], defaultReasoning: 'off' },
