@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { claudeModels } from '../src/harness/claude'
+import { claudeModels, withKnownModels } from '../src/harness/claude'
 
 const levels = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const row = (value: string, resolvedModel: string | undefined, displayName: string, extra: object = {}) => ({
@@ -35,5 +35,19 @@ describe('claudeModels', () => {
       ['custom', 'My model', 0, ''],
       ['claude-opus-5-6', 'Opus 5.6', 5, 'high'],
     ])
+  })
+
+  it('doesn’t offer off as the only effort, which would turn thinking off for good', () => {
+    const [model] = claudeModels([row('custom', undefined, 'My model', { supportsEffort: undefined, supportedEffortLevels: undefined, supportsThinkingOff: true })])
+    expect([model!.efforts, model!.defaultEffort]).toEqual([[], ''])
+  })
+})
+
+describe('withKnownModels', () => {
+  it('keeps the models an alias has moved on from, after those listed and without repeating them', () => {
+    const models = withKnownModels(claudeModels([row('sonnet', 'claude-sonnet-5-6', 'Sonnet'), row('opus', 'claude-opus-5-6', 'Opus')]))
+    expect(models.map((model) => model.id)).toEqual(['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
+    expect(models[1]!.efforts.map((effort) => effort.id)).toContain('xhigh')
+    expect(models[2]!.efforts.length).toBeGreaterThan(0)
   })
 })

@@ -22,6 +22,7 @@ import { agentHome, asThreadUser, threadUser } from '../thread-user'
 import { startClaudeLogin } from './claude-login'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions, TurnOptions, UpdatableHarness } from './harness'
 import { imagesIn, isImagePath } from './images'
+import { ModelList } from './model-list'
 import { compareVersions, isMusl, newestRelease, packageVersion, sameRange, type HarnessVersions } from './versions'
 
 type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk')
@@ -69,14 +70,14 @@ export function sdkCopies(harnessDir: string | undefined, versions: HarnessVersi
 /** Each SDK copy loaded once: a module, once imported, stays */
 const loadedSdks = new Map<string, Promise<ClaudeSdk>>()
 
-function loadSdk(copy: SdkCopy): Promise<ClaudeSdk> {
-  let loading = loadedSdks.get(copy.entry)
+function loadSdk(entry: string): Promise<ClaudeSdk> {
+  let loading = loadedSdks.get(entry)
   if (!loading) {
-    loading = (import(pathToFileURL(copy.entry).href) as Promise<ClaudeSdk>).catch((error: unknown) => {
-      loadedSdks.delete(copy.entry)
+    loading = (import(pathToFileURL(entry).href) as Promise<ClaudeSdk>).catch((error: unknown) => {
+      loadedSdks.delete(entry)
       throw error
     })
-    loadedSdks.set(copy.entry, loading)
+    loadedSdks.set(entry, loading)
   }
   return loading
 }
@@ -96,7 +97,7 @@ const XHIGH = level('xhigh', 'Extra high', 'Thinks longer still. Best for hard, 
 const MAX = level('max', 'Max', 'Thinks as long as it needs. Slowest; for the hardest problems.')
 const EFFORTS: Record<string, ModelInfo['efforts'][number]> = { low: LOW, medium: MEDIUM, high: HIGH, xhigh: XHIGH, max: MAX }
 
-/** The models to offer when Claude Code can't say which it has (see `listModels`) */
+/** The models this release knows: offered beside those Claude Code lists, and alone when it can’t say (see `listModels`) */
 const MODELS: ModelInfo[] = [
   { id: 'claude-opus-5-6', label: 'Opus 5.6', efforts: [LOW, MEDIUM, HIGH, MAX], defaultEffort: 'high' },
   { id: 'claude-opus-5-5', label: 'Opus 5.5', efforts: [LOW, MEDIUM, HIGH, MAX], defaultEffort: 'high' },
@@ -135,10 +136,9 @@ export function claudeModels(listed: ClaudeModel[]): ModelInfo[] {
     if (models.has(id)) continue
     const known = MODELS.find((info) => info.id === id)
     const canTurnOff = model.supportsThinkingOff ?? known?.efforts.some((effort) => effort.id === 'off') ?? false
-    const efforts = [
-      ...(canTurnOff ? [OFF] : []),
-      ...(model.supportsEffort === false ? [] : (model.supportedEffortLevels ?? []).flatMap((effort) => EFFORTS[effort] ?? [])),
-    ]
+    const levels = model.supportsEffort === false ? [] : (model.supportedEffortLevels ?? []).flatMap((effort) => EFFORTS[effort] ?? [])
+    // Off alone is no choice, and would be where its threads start: without levels, Claude Code decides
+    const efforts = canTurnOff && levels.length ? [OFF, ...levels] : levels
     const family = /^claude-([a-z]+)-/.exec(id)?.[1] ?? model.value
     const preferred = [known?.defaultEffort, DEFAULT_EFFORTS[family], 'high', 'medium']
     const defaultEffort = preferred.find((effort) => efforts.some((level) => level.id === effort)) ?? efforts[0]?.id ?? ''
@@ -147,8 +147,15 @@ export function claudeModels(listed: ClaudeModel[]): ModelInfo[] {
   return [...models.values()]
 }
 
-/** How long Claude Code's list of models is kept before asking again, as for Codex's */
-const MODELS_TTL_MS = 5 * 60_000
+/**
+ * The models listed, then those this release knows that aren't. Claude Code lists only the model each
+ * alias stands for now, but still runs the others: threads on the one before keep their efforts, and
+ * a model newer than this Claude Code can be picked
+ */
+export function withKnownModels(listed: ModelInfo[]): ModelInfo[] {
+  return [...listed, ...MODELS.filter((known) => !listed.some((model) => model.id === known.id))]
+}
+
 const MODELS_TIMEOUT_MS = 30_000
 
 /**
@@ -165,7 +172,7 @@ async function askModels(sdk: ClaudeSdk, env: Record<string, string | undefined>
   try {
     const models = claudeModels(await Promise.race([query.supportedModels(), timeout]))
     if (!models.length) throw new Error('Claude Code listed no models')
-    return models
+    return withKnownModels(models)
   } finally {
     clearTimeout(timer)
     input.end()
@@ -302,8 +309,7 @@ export class ClaudeHarness implements HarnessAdapter {
   private readonly harnessDir: string | undefined
   private readonly limitsDir: string | undefined
   private readonly versions: HarnessVersions | undefined
-  /** Claude Code's models, from the copy of the SDK that answered, while they're fresh (see `listModels`) */
-  private models: { entry: string; at: number; list: Promise<ModelInfo[]> } | null = null
+  private readonly models = new ModelList(async ({ copy }, env) => askModels(await loadSdk(copy), { ...process.env, ...env }))
 
   /**
    * `harnessDir`: where to look for the SDK when it isn't installed beside meshd. `limitsDir`: where
@@ -396,30 +402,21 @@ export class ClaudeHarness implements HarnessAdapter {
     await this.versions?.settled()
     const copy = this.newest()
     if (!copy) throw new Error('The Claude Agent SDK isn’t installed here')
-    return loadSdk(copy)
+    return loadSdk(copy.entry)
   }
 
   /**
-   * The models Claude Code offers, asked of the newest copy of the SDK and kept for a few minutes,
-   * so a model it adds shows up once the SDK updates, without a release of meshd. Asked again at
-   * once when a newer SDK arrives (not waited for, as a session does: the node's info shouldn't wait
-   * on an install). Until then, or when it can't say, the models this release knew
+   * The models Claude Code offers, asked of the newest copy of the SDK, so a model it adds shows up
+   * once the SDK updates, without a release of meshd. An install under way isn't waited for, as a
+   * session does: the node's info shouldn't wait on it. The list depends on the account, so it's
+   * kept for the credentials it was asked with (see ModelList). Until it can say, the models this
+   * release knew
    */
   private async listModels(env: Record<string, string>): Promise<ModelInfo[]> {
     const copy = this.newest()
     if (!copy) return MODELS
-    const cached = this.models
-    if (cached && cached.entry === copy.entry && Date.now() - cached.at < MODELS_TTL_MS) return cached.list
-    // Kept while it's asked too, so probes at the same time share one Claude Code
-    const asking = { entry: copy.entry, at: Date.now(), list: loadSdk(copy).then((sdk) => askModels(sdk, { ...process.env, ...env })) }
-    this.models = asking
-    try {
-      return await asking.list
-    } catch (error) {
-      console.warn(`Couldn’t list Claude’s models: ${(error as Error).message}`)
-      if (this.models === asking) this.models = null
-      return MODELS
-    }
+    const account = JSON.stringify([env.CLAUDE_CODE_OAUTH_TOKEN, env.ANTHROPIC_API_KEY])
+    return await this.models.get({ account, copy: copy.entry }, env) ?? MODELS
   }
 
   private newest(): SdkCopy | undefined {
