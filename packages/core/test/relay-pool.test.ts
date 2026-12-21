@@ -116,7 +116,9 @@ test.each(['capped', 'refused', 'check refused', 'write refused'] as const)('rep
   const server = new WebSocketServer({ port: 0 })
   await new Promise((resolve) => server.once('listening', resolve))
   const pool = new RelayPool([url(server.address() as { port: number })])
-  const events = [record, { ...record, subject: admin.pubkey }].map((entry) => sealRecord(entry, admin, account.pubkey, [randomKey()]))
+  // Made at the same second: repair goes newest first, so a clock ticking over between them would swap them
+  const createdAt = Math.floor(Date.now() / 1000)
+  const events = [record, { ...record, subject: admin.pubkey }].map((entry) => sealRecord(entry, admin, account.pubkey, [randomKey()], createdAt))
   let writes = 0
   const checks: string[][] = []
   server.on('connection', (socket) => socket.on('message', (raw) => {
