@@ -3,7 +3,6 @@
   - Auto-growing input. Enter sends, Shift+Enter adds a line (on touch, Enter adds a line).
    16px text on touch so iOS doesn't zoom in when it's focused
   - Attachments: paperclip, drag-and-drop onto the composer, or paste
-  - Dictation (mic) writes into the input as it hears
   - Options for the next message (ComposerOptions)
   - Send becomes Stop while the agent is working
   - When the conversation is about to be compacted, a small chip sitting on its top edge, at the right
@@ -101,7 +100,7 @@
       ref="input"
       v-model="state.draft"
       rows="1"
-      :placeholder="listening ? 'Listening…' : 'Message the agent…'"
+      placeholder="Message the agent…"
       aria-label="Message"
       class="block max-h-60 min-h-[calc(1lh+1.125rem)] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground pointer-coarse:text-base"
       @keydown.enter="onEnter"
@@ -122,18 +121,6 @@
       <input ref="fileInput" type="file" multiple class="hidden" @change="onFilesPicked">
 
       <ComposerOptions :thread="thread" class="flex-1" />
-
-      <button
-        type="button"
-        :class="cn(iconButtonClass, 'relative', listening && 'bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive')"
-        :aria-label="listening ? 'Stop dictation' : 'Dictate'"
-        :aria-pressed="listening"
-        :title="listening ? 'Stop dictation' : 'Dictate'"
-        @click="toggleDictation"
-      >
-        <span v-if="listening" class="absolute inset-1.5 animate-status-pulse rounded-full bg-destructive/30" />
-        <component :is="listening ? RiMicFill : RiMicLine" size="18" class="relative" />
-      </button>
 
       <!-- Send / Stop: typing while the agent works shows Send, which steers the running turn -->
       <button
@@ -186,14 +173,13 @@ import {
   RiCloseLine,
   RiContractUpDownLine,
   RiFileTextLine,
-  RiMicFill,
-  RiMicLine,
   RiPlayFill,
   RiStopFill,
 } from '@remixicon/vue'
 
 import { compactionOutlook, durationUntil, untilLabel } from '@/lib/context'
 import { videoType } from '@/lib/file-links'
+import { inTurn } from '@/lib/thread-status'
 import { formatTokens } from '@/lib/usage'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
@@ -219,7 +205,8 @@ const noAgent = computed(() => {
   const info = server.value?.state === 'connected' ? server.value.info : null
   return Boolean(info && !info.harnesses.some((harness) => harness.installed && harness.authed))
 })
-const running = computed(() => props.thread.status === 'running')
+/** There's a turn to stop, or to steer: not just something the agent left running in the background */
+const running = computed(() => inTurn(props.thread))
 
 const canSend = computed(() =>
   (!serverOffline.value || waits.value) && !noAgent.value && (state.value.draft.trim().length > 0 || state.value.attachments.length > 0),
@@ -303,14 +290,10 @@ const focusInput = () => {
   if (!coarsePointer.matches) input.value?.focus()
 }
 onMounted(focusInput)
-watch(() => props.thread.id, () => {
-  stopDictation()
-  nextTick(focusInput)
-})
+watch(() => props.thread.id, () => nextTick(focusInput))
 
 const send = () => {
   if (!canSend.value) return
-  stopDictation()
 
   const { draft, attachments } = state.value
   const parts: MessagePart[] = []
@@ -416,27 +399,6 @@ const formatSize = (bytes: number) => {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
-
-// Dictation writes into this thread's draft as it hears
-const listening = app.dictation.listening
-
-const stopDictation = () => {
-  if (listening.value) app.dictation.stop()
-}
-
-const toggleDictation = () => {
-  if (listening.value) return stopDictation()
-  const threadId = props.thread.id
-  const draft = app.composer.for(threadId)
-  // Separate from existing text
-  if (draft.draft && !/\s$/.test(draft.draft)) draft.draft += ' '
-  app.dictation.start((text) => {
-    draft.draft += text
-  })
-  input.value?.focus()
-}
-
-onBeforeUnmount(stopDictation)
 
 const iconButtonClass = 'grid size-9 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
 </script>

@@ -4,7 +4,7 @@ import type { Server } from '@/services/servers'
 /*
  * How a thread's status is shown:
  *   Orange + three pulses: Requires attention
- *   Spinner: Running (or its turn is over, but it left a monitor or subagent running that will wake it)
+ *   Spinner: Running (or its turn is over, but it left a command, monitor or subagent running that will wake it)
  *   Green + outline and three pulses: Completed, not viewed yet
  *   Green: Completed
  *   Hollow gray ring: Not started
@@ -36,6 +36,9 @@ export const threadDisplayStatus = (thread: Thread, server?: Server, below?: Bel
   return thread.status
 }
 
+/** A turn is under way, which can be stopped and steered: running, and not just what it left in the background */
+export const inTurn = (thread: Thread): boolean => thread.status === 'running' && thread.meta?.activity !== 'idle'
+
 /** Finished while the user was elsewhere */
 export const hasUnseenResult = (thread: Thread, server?: Server, below?: Below) =>
   threadDisplayStatus(thread, server, below) === 'done' && isUnseen(thread)
@@ -45,7 +48,7 @@ export const threadStatusLabel = (thread: Thread, server?: Server, below?: Below
   if (server?.state !== 'offline' && thread.status !== 'attention') {
     if (below === 'attention') return 'A thread it started needs attention'
     // Its turn is over: what keeps it running is what it left in the background, or a thread it started
-    if (thread.status === 'running' && thread.meta?.activity === 'idle') return 'Running in the background'
+    if (thread.status === 'running' && !inTurn(thread)) return 'Running in the background'
     if (below === 'running' && thread.status !== 'running') return 'A thread it started is running'
   }
   return threadStatuses[threadDisplayStatus(thread, server, below)].label

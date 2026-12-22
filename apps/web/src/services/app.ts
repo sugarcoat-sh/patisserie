@@ -6,7 +6,6 @@ import { Threads } from "./threads";
 import { Messages } from "./messages";
 import { Servers } from "./servers";
 import { Composer } from "./composer";
-import { Dictation } from "./dictation";
 import { Navigation, type NavigationDeps } from "./navigation";
 import { Identity } from "./identity";
 import { Mesh } from "./mesh";
@@ -39,7 +38,6 @@ export type AppDeps = {
   files: Files;
   messages: Messages;
   composer: Composer;
-  dictation: Dictation;
   navigation: Navigation<PageName>;
   dev: Dev;
   perf: Perf;
@@ -65,7 +63,6 @@ export class App {
   public files: Files;
   public messages: Messages;
   public composer: Composer;
-  public dictation: Dictation;
   public navigation: Navigation<PageName>;
   public dev: Dev;
   /** Developer mode's performance HUD: frame rate and how smoothly each animation ran */
@@ -90,7 +87,6 @@ export class App {
     this.files = deps.files;
     this.messages = deps.messages;
     this.composer = deps.composer;
-    this.dictation = deps.dictation;
     this.navigation = deps.navigation;
     this.dev = deps.dev;
     this.perf = deps.perf;
@@ -141,8 +137,6 @@ export class App {
 
     const composer = await Composer.from({ storage: composerStorage, servers, threads });
 
-    const dictation = await Dictation.from();
-
     const navigation = await Navigation.from({ ...scene, isDesktop: settings.isDesktop });
 
     const dev = new Dev({ settings, threads, servers, messages });
@@ -153,7 +147,7 @@ export class App {
 
     const nostr = new Nostr({ relays, identity, mesh, connections });
 
-    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, dictation, navigation, dev, perf, desktop, nostr });
+    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, navigation, dev, perf, desktop, nostr });
   }
 }
 

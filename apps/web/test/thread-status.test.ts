@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { BackgroundTask, ThreadMeta } from '@patisserie/core'
 
 import { threadStatus } from '@/lib/thread-projection'
-import { threadDisplayStatus, threadStatusLabel, threadStatusPulses } from '@/lib/thread-status'
+import { inTurn, threadDisplayStatus, threadStatusLabel, threadStatusPulses } from '@/lib/thread-status'
 import type { Server } from '@/services/servers'
 import type { Thread } from '@/services/threads'
 
@@ -20,9 +20,8 @@ describe('a thread’s status', () => {
     expect(threadStatus({ activity: 'idle', lastTurn: 'failed', background: [task('local_workflow')] })).toBe('running')
   })
 
-  test('is done when only a background command is left: it may be a dev server, which never ends', () => {
-    expect(threadStatus({ activity: 'idle', lastTurn: 'completed', background: [task('local_bash')] })).toBe('done')
-    expect(threadStatus({ activity: 'idle', lastTurn: 'completed', background: [task('local_bash'), task('monitor')] })).toBe('running')
+  test('is still running while a background command it left runs', () => {
+    expect(threadStatus({ activity: 'idle', lastTurn: 'completed', background: [task('local_bash')] })).toBe('running')
   })
 
   test('is done or failed as before with nothing in the background, or from a node that doesn’t say', () => {
@@ -45,6 +44,12 @@ describe('how a thread’s status shows', () => {
     expect(threadStatusLabel(monitoring)).toBe('Running in the background')
     expect(threadStatusPulses(monitoring)).toBe(false)
     expect(threadStatusLabel(thread({ activity: 'thinking' }))).toBe('Running')
+  })
+
+  test('one with only something in the background has no turn to stop', () => {
+    expect(inTurn(thread({ background: [task('local_bash')] }))).toBe(false)
+    expect(inTurn(thread({ activity: 'running_tool', background: [task('local_bash')] }))).toBe(true)
+    expect(inTurn(thread({}))).toBe(false)
   })
 
   test('shows a finished thread running while a thread it started runs, and waiting when one waits', () => {

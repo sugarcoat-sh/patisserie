@@ -10,7 +10,7 @@ import type { Server, Servers } from "./servers";
 /**
  * The agent's own state for a thread:
  * attention: Requires the user (approval, question)
- * running: Agent is working, or its turn is over but it left something running that will wake it (a monitor, a background subagent)
+ * running: Agent is working, or its turn is over but it left something running that will wake it (a background command, a monitor, a subagent)
  * done: Completed
  * idle: Not started
  * error: The agent's run failed
