@@ -230,3 +230,28 @@ describe('a new thread’s first message', () => {
     expect(after.progress('new')?.stage).toBe('setup')
   })
 })
+
+describe('an approval the agent waits on', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { onLine: true })
+    vi.stubGlobal('window', new EventTarget())
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('can still be answered after a reload, until it’s resolved', async () => {
+    const command = { id: 'c1', kind: 'command', status: 'in_progress', command: 'rm -rf dist' }
+    const asked = [
+      { type: 'turn.started', turnId: 'x', by: 'me' }, { type: 'item.started', turnId: 'x', item: command },
+      { type: 'approval.requested', turnId: 'x', approvalId: 'a1', itemId: 'c1', request: { kind: 'command', command: 'rm -rf dist' } },
+    ]
+    const reloaded = async (events: object[]) => {
+      const storage = new MemoryStorage()
+      await storage.set('t1', events.map((event, index) => ({ ...event, seq: index + 1, threadId: 't1', ts: index })))
+      const { messages } = setup(storage)
+      await messages.start()
+      return messages.activePath('t1').flatMap((message) => message.parts)[0]
+    }
+    expect(await reloaded(asked)).toMatchObject({ state: 'awaiting-approval', approvalId: 'a1' })
+    expect(await reloaded([...asked, { type: 'approval.resolved', approvalId: 'a1', decision: 'allow', by: 'me' }])).toMatchObject({ state: 'running' })
+  })
+})

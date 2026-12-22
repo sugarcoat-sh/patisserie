@@ -294,7 +294,11 @@ export class Messages {
   public async start(): Promise<void> {
     for (const thread of this.threads.threads.value) {
       const events: Envelope[] | null = await this.storage.get(thread.id);
-      if (events?.length) this.stream(thread.id).events = events;
+      if (!events?.length) continue;
+      const stream = this.stream(thread.id);
+      stream.events = events;
+      // What the agent was waiting on is among them, and won't be sent again: only what came after is
+      for (const event of events) noteApproval(stream.approvals, event);
     }
     this.queued.value = (await this.storage.get(OUTBOX_KEY)) ?? {};
     // A thread's first message, sent before a reload and not yet back from its node: still shown
@@ -816,10 +820,7 @@ export class Messages {
           delete this.pending.value[threadId];
         }
         if (message.type === 'item.completed') stream.live.delete(message.item.id);
-        if (message.type === 'approval.requested') stream.approvals.set(message.itemId, message.approvalId);
-        if (message.type === 'approval.resolved') {
-          for (const [itemId, approvalId] of stream.approvals) if (approvalId === message.approvalId) stream.approvals.delete(itemId);
-        }
+        noteApproval(stream.approvals, message);
         this.threads.applyEvent(threadId, message);
     }
     this.revision.value++;
@@ -888,6 +889,14 @@ export class Messages {
       this.streams.set(threadId, stream);
     }
     return stream;
+  }
+}
+
+/** What an event makes of the approvals the agent waits on, by the item each is for */
+function noteApproval(approvals: PendingApprovals, event: Envelope): void {
+  if (event.type === 'approval.requested') approvals.set(event.itemId, event.approvalId);
+  if (event.type === 'approval.resolved') {
+    for (const [itemId, approvalId] of approvals) if (approvalId === event.approvalId) approvals.delete(itemId);
   }
 }
 
