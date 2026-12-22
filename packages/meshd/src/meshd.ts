@@ -39,6 +39,7 @@ import { Recovery } from './recovery'
 import { SshBridge } from './ssh'
 import { Checkpoints } from './threads/checkpoints'
 import { ChildLog, ChildThreads } from './threads/children'
+import { shrinkDatabase } from './threads/database'
 import { EventLog } from './threads/event-log'
 import { reportToParent, ThreadFeed } from './threads/feed'
 import { mediaContext, pagesContext } from './threads/pages'
@@ -282,6 +283,9 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   // What every turn here used, its own threads' and its children's, kept so every device sees the same
   const usage = new UsageLog(join(config.stateDir, 'meshd.db'))
 
+  // A thread container holds one thread, and goes with it
+  const clearData = config.parent || config.bridge ? undefined : () => shrinkDatabase(join(config.stateDir, 'meshd.db')) + (options.runtime?.trimLogs?.() ?? 0)
+
   // A thread container's server does this for it
   const notifications: Notifications | undefined = config.parent || config.bridge ? undefined : new Notifications({
     file: join(config.stateDir, 'push.json'),
@@ -408,6 +412,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(config.bridge ? [] : ['usage' as const, 'scratch' as const, 'resend' as const]),
     ...(cleaner ? ['nostr-cleanup' as const] : []),
     ...(notifications ? ['push' as const] : []),
+    ...(clearData ? ['clear-data' as const] : []),
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,
@@ -427,7 +432,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const handlers = createHandlers({
     hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits: new PlanLimits({ harnesses, env: () => credentials.env }), usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
     harnessUpdates: updatesHarnesses ? harnessUpdates : undefined,
-    children, callChild, cleaner, notifications,
+    children, callChild, cleaner, notifications, clearData,
     recovery: spawner && new Recovery({ spawner, children, connected: (node) => peers.get(node) !== undefined }),
   })
   const route = createChannelRouter({

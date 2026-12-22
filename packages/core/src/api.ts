@@ -431,6 +431,12 @@ export type Api = {
   /** Send the calling device a notification now. Fails with why its push service wouldn't take it */
   'push.test': () => void
   /**
+   * Admins only, on a server with the `clear-data` capability: give back the disk space that deleted
+   * threads left taken, and cut its threads' logs to their last part. No thread loses anything. Says
+   * how many bytes it freed
+   */
+  'data.clear': () => { freed: number }
+  /**
    * Admins only, on a server with the `nostr-cleanup` capability: find the records it signed that
    * nothing uses any more (a gone thread container's node, links and keys), and unless `dryRun`,
    * keep a copy and ask every relay to delete them (NIP-09)

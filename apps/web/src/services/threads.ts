@@ -91,6 +91,8 @@ const ARCHIVE_RETRY_FIRST_MS = 2_000;
 const ARCHIVE_RETRY_MAX_MS = 60_000;
 /** Where deletions are kept */
 const DELETED_KEY = 'deleted-threads';
+/** A thread not used for this long is old (`isOld`) */
+const OLD_MS = 30 * 24 * 60 * 60_000;
 /** JSON-RPC's unknown method: a server from before deleting threads */
 const METHOD_NOT_FOUND = -32601;
 
@@ -209,6 +211,13 @@ export class Threads {
     const capabilities = this.servers.get(thread.serverId)?.info?.capabilities;
     if (capabilities && !capabilities.includes('children')) return { node: thread.nodeId, via: thread.serverId };
     return { node: thread.serverId };
+  }
+
+  /** Whether it can go from this device until it's next opened: archived, not used for a month, or not on any server's list */
+  public isOld(threadId: string): boolean {
+    if (threadId === this.activeThreadId.value) return false;
+    const thread = this.get(threadId);
+    return !thread || thread.archivedAt !== null || thread.updatedAt < Date.now() - OLD_MS;
   }
 
   public select(threadId: string): void {

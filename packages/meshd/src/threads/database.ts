@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import type { DatabaseSync } from 'node:sqlite'
 
@@ -29,6 +30,26 @@ export function durably<T>(db: DatabaseSync, write: () => T): T {
     return write()
   } finally {
     db.exec(`PRAGMA synchronous = ${synchronous}`)
+  }
+}
+
+/**
+ * Give back the space that what was deleted took: SQLite keeps it for what's written next, so the file
+ * never shrinks by itself. Nothing else runs until it's done, which takes a while for a big file, so
+ * it's done only when asked, and when there's something to give back. Returns how many bytes that was
+ */
+export function shrinkDatabase(path: string): number {
+  const size = () => [path, `${path}-wal`].reduce((sum, file) => sum + (statSync(file, { throwIfNoEntry: false })?.size ?? 0), 0)
+  const db = openDatabase(path)
+  try {
+    const before = size()
+    const { freelist_count: unused } = db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }
+    if (unused > 0) db.exec('VACUUM')
+    // What was written since is in a file beside it, which keeps its size as well
+    db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
+    return Math.max(before - size(), 0)
+  } finally {
+    db.close()
   }
 }
 

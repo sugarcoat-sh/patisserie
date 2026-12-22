@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, closeSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, truncateSync, writeFileSync, closeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 
@@ -22,6 +22,8 @@ type Registered = { node: Pubkey; threadId: string; folder?: string; env: Record
 const RESTART_DELAY_MS = 5_000
 /** …nor after failing this many times in a row */
 const MAX_QUICK_RESTARTS = 5
+/** What `trimLogs` leaves of a child's log */
+const LOG_KEPT_BYTES = 256 * 1024
 /** Up this long counts as having started fine */
 const HEALTHY_AFTER_MS = 60_000
 
@@ -104,6 +106,25 @@ export class HostRuntime implements ContainerRuntime {
   public async resumeAll(): Promise<void> {
     this.suspended = false
     for (const child of this.registered()) if (!child.suspended && !this.processes.has(child.node)) this.launch(child)
+  }
+
+  /** A child's log grows for as long as its thread is there: keep the end of it, which says how it's been lately */
+  public trimLogs(): number {
+    let freed = 0
+    for (const { node } of this.registered()) {
+      const path = join(this.childDir(node), 'meshd.log')
+      const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0
+      if (size <= LOG_KEPT_BYTES) continue
+      const end = Buffer.alloc(LOG_KEPT_BYTES)
+      const log = openSync(path, 'r')
+      readSync(log, end, 0, end.length, size - end.length)
+      closeSync(log)
+      // The same file, emptied: a running child has it open, and goes on writing at its end
+      truncateSync(path)
+      appendFileSync(path, end)
+      freed += size - end.length
+    }
+    return freed
   }
 
   private launch(spec: Registered, failures = 0): void {

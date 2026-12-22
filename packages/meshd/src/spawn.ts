@@ -60,6 +60,8 @@ export interface ContainerRuntime {
   prepareImage?(image: string): Promise<void>
   /** Remove the thread images earlier releases left behind, but for the last, and any still in use. Gives back their names */
   forgetOldImages?(): Promise<string[]>
+  /** Cut its children's logs, where it keeps them itself, to their last part. Gives back how many bytes that freed */
+  trimLogs?(): number
   /**
    * The folder on this node that every child has at `childPath` (a volume shared with them all), if
    * there is one this node can reach: what's written there reaches its threads, such as a harness's

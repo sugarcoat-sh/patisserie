@@ -1166,6 +1166,16 @@ export class Messages {
     }, SAVE_DELAY_MS));
   }
 
+  /**
+   * Forget what this device keeps of old conversations (`Threads.isOld`), but for those in memory or with
+   * a message still to be sent. Their servers have them, and are asked again once one is opened. Says how many went
+   */
+  public async clearOld(): Promise<number> {
+    const old = [...await this.cache.threads()].filter((id) => this.threads.isOld(id) && !this.streams.has(id) && !this.outbox.of(id).length);
+    await Promise.all(old.map((id) => this.cache.delete(id)));
+    return old.length;
+  }
+
   /** Forget a deleted thread: its stream, its cached events, and anything waiting to be sent to it */
   private drop(threadId: string): void {
     const stream = this.streams.get(threadId);

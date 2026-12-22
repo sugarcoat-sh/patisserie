@@ -305,6 +305,13 @@ export class Files {
     return (await this.storage.get(`${thread.id}:${turnId}`)) ?? null;
   }
 
+  /** Forget what the turns of old threads changed (`Threads.isOld`). It's asked for again when one is opened */
+  public async clearOld(): Promise<void> {
+    const old = (await this.storage.keys('')).filter((key) => this.threads.isOld(key.slice(0, key.indexOf(':'))));
+    for (const key of old) this.changes.delete(key);
+    await Promise.all(old.map((key) => this.storage.delete(key)));
+  }
+
   /** The files a turn changed, with lines added and removed (asked once per turn) */
   public turnChanges(thread: Thread, turnId: string): Promise<TurnChanges> {
     const key = `${thread.id}:${turnId}`;

@@ -56,6 +56,8 @@ export type HandlersDeps = {
   cleaner?: NostrCleaner
   /** Takes up a child's thread in a new container when its own is gone, on the next message sent to it */
   recovery?: Recovery
+  /** Gives back disk space nothing uses any more, on a server. Says how many bytes */
+  clearData?: () => number
   /** Notifies the user's devices of the threads here, on a server */
   notifications?: Notifications
 }
@@ -78,7 +80,7 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, harnessUpdates, children, callChild, recovery, cleaner, notifications }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, harnessUpdates, children, callChild, recovery, cleaner, notifications, clearData }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
@@ -220,6 +222,10 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       'push.subscribe': ({ target }, caller) => notifying().subscribe(caller.pubkey, target),
       'push.presence': (presence, caller) => notifying().presence(caller.pubkey, presence),
       'push.test': (_, caller) => notifying().test(caller.pubkey),
+      'data.clear': () => {
+        if (!clearData) throw RpcError.invalid('This node doesn’t clear its own data: its server does')
+        return { freed: clearData() }
+      },
       'nostr.cleanup': ({ dryRun = true } = {}) => {
         if (!cleaner) throw RpcError.invalid('This node doesn’t clean up relay records: its server does')
         return cleaner.run({ dryRun })

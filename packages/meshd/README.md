@@ -201,6 +201,14 @@ the user answers or the next turn starts. Apps say when the user is at them and 
 front (`push.presence`, repeated every 20 seconds): nobody is notified of that thread, and of others
 only the devices in use are, if they take any.
 
+## Clearing old data
+
+Deleting a thread leaves its space in `meshd.db` for what's written next, so the file never shrinks by
+itself. The app's Settings → Account → *Clear old data* has a server give it back (`data.clear`, the
+`clear-data` capability): the database is written again without it (`shrinkDatabase`), which holds the
+server up meanwhile, and the logs of threads on the host runtime are cut to their last 256 KB. No
+thread loses anything.
+
 ## Nostr traffic
 
 Run `meshd nostr-stats` on a node to see its sent and received event counts, event JSON sizes in

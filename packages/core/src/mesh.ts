@@ -26,9 +26,10 @@ export type HarnessId = 'claude' | 'codex' | 'pi' | 'antigravity'
  * the way, is started once. Servers from before it start another container. For messages to a thread
  * that's there, see ThreadMeta's `messageIds`
  */
+/** `clear-data`: it gives back the disk space that deleted threads left taken (`data.clear`) */
 /** `push`: it notifies the user's devices of its threads, those that ask it to (`push.subscribe`) */
 /** `secrets`: it takes vault secrets (`creds.push` with `secrets`) and agents' requests for them (`secret.provide`) */
-export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'usage' | 'scratch' | 'harness-updates' | 'nostr-cleanup' | 'resend' | 'push' | `harness:${HarnessId}`
+export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'usage' | 'scratch' | 'harness-updates' | 'nostr-cleanup' | 'resend' | 'push' | 'clear-data' | `harness:${HarnessId}`
 
 export type Role = 'admin' | 'spawner'
 

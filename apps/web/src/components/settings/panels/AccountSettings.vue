@@ -1,4 +1,4 @@
-<!-- Settings → Account: account ID, account key on this device, relays, sign out of this device -->
+<!-- Settings → Account: account ID, account key on this device, relays, clearing old data, sign out of this device -->
 <template>
   <div class="flex flex-col gap-8">
     <SettingsSection title="Account" :icon="RiUserLine">
@@ -30,6 +30,17 @@
       </div>
       <div class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center">
         <span class="flex min-w-0 flex-1 flex-col">
+          <span class="text-sm font-medium">Clear old data</span>
+          <span class="text-sm text-muted-foreground">Frees the space deleted threads left on your servers, which may pause for a moment, and clears this device’s copies of conversations that are archived or a month old. Those load from their server again when you open them. Nothing in your thread list is deleted.</span>
+          <span v-if="cleared" role="status" class="pt-1 text-sm">{{ cleared }}</span>
+        </span>
+        <Button variant="outline" size="sm" class="shrink-0" :disabled="clearing" @click="clearOld">
+          <RiBrushLine />
+          {{ clearing ? 'Clearing…' : 'Clear' }}
+        </Button>
+      </div>
+      <div class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center">
+        <span class="flex min-w-0 flex-1 flex-col">
           <span class="text-sm font-medium">Sign out of this device</span>
           <span class="text-sm text-muted-foreground">You’ll need another device or your account key to sign back in. Conversations stay on your servers; drafts and unsent messages on this device are deleted.</span>
         </span>
@@ -50,8 +61,9 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { RiLogoutBoxRLine, RiUserLine } from '@remixicon/vue'
+import { RiBrushLine, RiLogoutBoxRLine, RiUserLine } from '@remixicon/vue'
 
+import { clearOldData } from '@/lib/clear-old-data'
 import { useAppService } from '@/services/app'
 
 import SettingsSection from '@/components/settings/SettingsSection.vue'
@@ -68,6 +80,21 @@ const relaysText = ref(settings.relays.value.join(', '))
 const saveRelays = () => {
   const urls = relaysText.value.split(/[\s,]+/).filter(Boolean)
   if (urls.length > 0) settings.relays.value = urls
+}
+
+const clearing = ref(false)
+/** What the last clearing did */
+const cleared = ref('')
+const clearOld = async () => {
+  clearing.value = true
+  cleared.value = ''
+  try {
+    cleared.value = await clearOldData(app)
+  } catch (error) {
+    cleared.value = `Couldn’t clear this device: ${error instanceof Error ? error.message : error}`
+  } finally {
+    clearing.value = false
+  }
 }
 
 /** Waiting for a second tap to confirm signing out */
