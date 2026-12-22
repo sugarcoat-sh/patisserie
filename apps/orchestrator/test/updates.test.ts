@@ -29,7 +29,7 @@ test('releases compare by number; a build that isn’t one is older than any', (
 })
 
 /** A release feed, as the site serves it: a manifest and the package it names */
-function feed(version: string, { node = process.versions.node, tamper = false } = {}) {
+function feed(version: string, { node = process.versions.node, minimum, tamper = false }: { node?: string; minimum?: number; tamper?: boolean } = {}) {
   const root = temp()
   mkdirSync(join(root, 'package'))
   writeFileSync(join(root, 'package', 'orchestrator.mjs'), 'process.exit(0)\n')
@@ -40,7 +40,7 @@ function feed(version: string, { node = process.versions.node, tamper = false } 
   const manifest: Manifest = {
     version,
     package: { url: `meshd-${version}.tgz`, sha256: createHash('sha256').update(tamper ? Buffer.from('other') : bytes).digest('hex') },
-    node: { version: node },
+    node: { version: node, ...(minimum === undefined ? {} : { minimum }) },
     harnesses: { claude: ['@anthropic-ai/claude-agent-sdk@0.3.332'] },
   }
   const fetch = (async (url: URL | string) => {
@@ -149,6 +149,12 @@ describe('an orchestrator updating itself', () => {
     const { fetch } = feed('0.1.16', { node: '24.1.0' })
     const { updates } = updater({ fetch, nodeVersion: '22.23.5' })
     expect(await updates.check()).toMatchObject({ latest: '0.1.16', available: false, needsImage: expect.stringMatching(/Node\.js 24/) })
+  })
+
+  test('a release made with a newer Node.js installs here when it says it runs on this one', async () => {
+    const { fetch } = feed('0.1.16', { node: '26.1.0', minimum: 22 })
+    expect(await updater({ fetch, nodeVersion: '22.23.5' }).updates.check()).toMatchObject({ latest: '0.1.16', available: true })
+    expect(await updater({ fetch, nodeVersion: '20.9.0' }).updates.check()).toMatchObject({ available: false, needsImage: expect.stringMatching(/Node\.js 22/) })
   })
 
   test('nothing newer, nothing to do; turned off, it only checks', async () => {

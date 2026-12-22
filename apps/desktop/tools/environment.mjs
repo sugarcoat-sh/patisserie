@@ -22,9 +22,10 @@
  *   version                  the environment's version: PATISSERIE_ENVIRONMENT_VERSION, else meshd's
  *                            version and the commit. A different one in the feed is an update
  *   package                  { url, sha256, size }: the archive, relative to the manifest
- *   node                     { version, platforms: { "<os>-<arch>": { url, sha256 } } }: Node.js
- *                            from nodejs.org (PATISSERIE_NODE_VERSION, else the one building this),
- *                            checked against its SHASUMS256.txt here, so the app checks the download
+ *   node                     { version, minimum, platforms: { "<os>-<arch>": { url, sha256 } } }: Node.js
+ *                            from nodejs.org (PATISSERIE_NODE_VERSION, else see runtimeNode below),
+ *                            checked against its SHASUMS256.txt here, so the app checks the download.
+ *                            `minimum`: the oldest major version the package runs on
  *   harnesses                { claude: ["<npm package>@<version>", …], codex: […], pi: […], antigravity: [] }:
  *                            what installing each one means, pinned to the versions tested here.
  *                            The Antigravity CLI isn't on npm: its server installs it with Google's
@@ -54,9 +55,12 @@ const PLATFORMS = { 'darwin-arm64': 'darwin-arm64', 'darwin-x64': 'darwin-x64', 
 
 const SDK = '@anthropic-ai/claude-agent-sdk'
 
+/** The oldest major version of Node.js the bundles are built for */
+const MINIMUM_NODE = 22
+
 const version = process.env.PATISSERIE_ENVIRONMENT_VERSION?.trim() || defaultVersion()
 if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(version)) throw new Error(`The environment's version tags the thread image, so letters, digits, . _ and - only: not ${version}`)
-const nodeVersion = (process.env.PATISSERIE_NODE_VERSION?.trim() || process.versions.node).replace(/^v/, '')
+const nodeVersion = (process.env.PATISSERIE_NODE_VERSION?.trim() || await runtimeNode()).replace(/^v/, '')
 
 step('Building meshd and the orchestrator')
 run(join(root, 'packages', 'meshd'), 'node', ['tools/build.mjs'])
@@ -76,7 +80,7 @@ await build({
   bundle: true,
   platform: 'node',
   format: 'esm',
-  target: 'node22',
+  target: `node${MINIMUM_NODE}`,
   logLevel: 'warning',
   banner: { js: "import { createRequire as __createRequire } from 'node:module';\nconst require = __createRequire(import.meta.url);" },
 })
@@ -108,7 +112,7 @@ for (const [ours, theirs] of Object.entries(PLATFORMS)) {
 const manifest = {
   version,
   package: { url: archive, sha256: sha256Of(join(out, archive)), size: statSync(join(out, archive)).size },
-  node: { version: nodeVersion, platforms },
+  node: { version: nodeVersion, minimum: MINIMUM_NODE, platforms },
   harnesses: {
     claude: [`${SDK}@${installedVersion(SDK)}`],
     codex: [`@openai/codex@${installedVersion('@openai/codex') ?? npmLatest('@openai/codex')}`],
@@ -146,6 +150,22 @@ function npmLatest(name) {
 
 function sha256Of(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+/**
+ * The Node.js servers run on: the major version the orchestrator's image has, whatever is building this.
+ * An orchestrator from before `minimum` takes no release for another major version than its image's, so
+ * a newer one here would stop servers in containers from updating themselves. This Node.js when it's
+ * one of those, else the latest of them
+ */
+async function runtimeNode() {
+  const major = /^FROM node:(\d+)/m.exec(readFileSync(join(root, 'apps', 'orchestrator', 'Dockerfile'), 'utf8'))?.[1]
+  if (!major) throw new Error('The orchestrator’s Dockerfile doesn’t say which Node.js it’s on')
+  if (process.versions.node.split('.')[0] === major) return process.versions.node
+  const sums = await fetchText(`https://nodejs.org/dist/latest-v${major}.x/SHASUMS256.txt`)
+  const version = /node-v(\d+\.\d+\.\d+)-/.exec(sums)?.[1]
+  if (!version) throw new Error(`nodejs.org doesn’t say what the latest Node.js ${major} is`)
+  return version
 }
 
 async function fetchText(url) {

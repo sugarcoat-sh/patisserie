@@ -58,7 +58,7 @@ MESHD_ACCOUNT=npub1… MESHD_RELAYS=ws://localhost:7777 npm run meshd
 
 ## Checks
 
-`npm run check` at the root typechecks every package and runs the tests (core, meshd and web have them). `npm run smoke -w @patisserie/orchestrator` tests the Docker stack end to end, and `npm run smoke:local -w @patisserie/orchestrator -- host|docker|apple` an orchestrator on this machine with each runtime.
+`npm run check` at the root typechecks every package and runs the tests (core, meshd, orchestrator and web have them). CI does so on Node 26, and runs the tests on Node 22 as well, which is what servers run on; the site and every release wait for it. `npm run smoke -w @patisserie/orchestrator` tests the Docker stack end to end, and `npm run smoke:local -w @patisserie/orchestrator -- host|docker|apple` an orchestrator on this machine with each runtime.
 
 ## Earlier protocol notes
 

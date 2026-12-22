@@ -18,14 +18,14 @@ jobs:
     if: ${{ !inputs.release }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/install
       - name: Bundles
         run: |
           export PATISSERIE_ENVIRONMENT_VERSION="edge-${GITHUB_SHA::7}"
           npm run build -w @patisserie/meshd
           npm run build -w @patisserie/orchestrator
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bundles
           path: |
@@ -47,8 +47,8 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: bundles
       - name: Image names
@@ -63,8 +63,8 @@ jobs:
           else
             echo "VERSION=edge-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
           fi
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -72,7 +72,7 @@ jobs:
       # Keep the cache with the published layers so the next release tag can reuse it.
       - name: The thread image
         id: node
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: packages/meshd
           file: apps/node/Dockerfile
@@ -86,7 +86,7 @@ jobs:
             org.opencontainers.image.description=The image a Patisserie thread runs in
       - name: The orchestrator
         id: server
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: apps/orchestrator
           platforms: linux/${{ matrix.arch }}
@@ -102,7 +102,7 @@ jobs:
           mkdir digests
           echo "${{ steps.node.outputs.digest }}" > digests/node-${{ matrix.arch }}
           echo "${{ steps.server.outputs.digest }}" > digests/orchestrator-${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: digests-${{ matrix.arch }}
           path: digests
@@ -113,13 +113,13 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: digests-*
           merge-multiple: true

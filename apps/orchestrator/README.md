@@ -76,7 +76,7 @@ The image updates itself. Its entry point is a launcher (`src/updates/launcher.t
 
 Ten minutes after starting, a server on Docker removes the thread images earlier releases left behind, apart from the last one and any a container still uses. Only images named by release, like its own, are looked at.
 
-A release that fails within a minute of starting is marked bad (`updates/bad.json`) and the image's own release runs instead. A release built for another major version of Node.js says it needs a new image, and isn't installed. A newer image than the installed release wins: pulling stays a way to update.
+A release that fails within a minute of starting is marked bad (`updates/bad.json`) and the image's own release runs instead. A release that needs a newer Node.js than the image has (the manifest's `node.minimum`) says it needs a new image, and isn't installed. Servers from before `minimum` go by the major version the release comes with, so that stays the one this image is on, whatever CI builds it with (`apps/desktop/tools/environment.mjs`). A newer image than the installed release wins: pulling stays a way to update.
 
 Settings → Servers in the app shows each server's version, with *Check for updates*, *Update to …*, and *Update automatically* (on by default; kept in `updates/settings.json`). `MESHD_UPDATE_FEED=off` turns updating off altogether. Images from before 0.1.16 have no launcher: pull once.
 

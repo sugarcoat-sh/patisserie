@@ -25,6 +25,9 @@ env:
   PATISSERIE_UPDATE_FEED: https://patisserie.sugarcoat.sh/desktop
 
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
   build:
     strategy:
       fail-fast: false
@@ -36,7 +39,7 @@ jobs:
           - os: ubuntu-22.04
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The tag matches the app's version
         if: startsWith(github.ref, 'refs/tags/desktop-v')
         run: test "$(jq -r .version apps/desktop/package.json)" = "${GITHUB_REF_NAME#desktop-v}"
@@ -96,17 +99,17 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           spctl --assess --type execute --verbose=2 "$app"
           xcrun stapler validate "$app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ runner.os }}
           path: apps/desktop/release/
 
   release:
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: build
+    needs: [build, checks]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release
           merge-multiple: true

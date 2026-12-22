@@ -20,7 +20,8 @@ import { badVersions, currentVersion, isInstalled, isNewer, readJson, releaseNum
 export type Manifest = {
   version: string
   package: { url: string; sha256: string; size?: number }
-  node?: { version: string }
+  /** `minimum`: the oldest major version it runs on. Absent from releases before it was said */
+  node?: { version: string; minimum?: number }
   harnesses?: { claude?: string[] }
 }
 
@@ -31,7 +32,7 @@ export type SelfUpdaterDeps = {
   feed: string
   /** Where releases are kept (see layout.ts) */
   dir: string
-  /** The Node.js running this: a release built for another major version needs a new image */
+  /** The Node.js running this: a release that needs a newer one needs a new image */
   nodeVersion?: string
   fetch?: typeof fetch
   /** Unpack a .tgz into a folder */
@@ -191,12 +192,14 @@ export class SelfUpdater implements Updater {
     return new URL(this.deps.feed.endsWith('/') ? this.deps.feed : `${this.deps.feed}/`)
   }
 
-  /** A release built for another major version of Node.js can't run on this image's */
+  /** A release that needs a newer Node.js can't run on this image's. One that doesn't say what it needs was built for one major version */
   private imageNeeded(manifest: Manifest): string | undefined {
-    const major = (version?: string) => version?.replace(/^v/, '').split('.')[0]
-    const wanted = major(manifest.node?.version)
+    const major = (version: string) => Number(version.replace(/^v/, '').split('.')[0])
+    if (!manifest.node) return undefined
+    const { version, minimum } = manifest.node
+    const wanted = minimum ?? major(version)
     const have = major(this.deps.nodeVersion ?? process.versions.node)
-    if (!wanted || wanted === have) return undefined
+    if (minimum === undefined ? wanted === have : wanted <= have) return undefined
     return `${manifest.version} runs on Node.js ${wanted}, and this image has Node.js ${have}: pull the new image`
   }
 
