@@ -44,6 +44,12 @@ export type PeerInfo = {
   /** The paths of the vault's home files it holds (`files` capability); absent from nodes from before them */
   files?: string[]
   /**
+   * Which version of the vault it holds, as `creds.push` said, so an admin whose vault is newer knows to
+   * push it even when only a value changed; 0 when it doesn't know. Absent from nodes from before it, and
+   * from thread containers, which get theirs from their server
+   */
+  vaultRevision?: number
+  /**
    * The threads it starts run in containers of their own (Docker, Apple's), so they get the vault's
    * home files. False or absent: they run on the machine itself, as the user, and never do
    */
@@ -349,9 +355,10 @@ export type Api = {
 
   /**
    * Admins, or a child's own parent: replace the credentials (environment variables) this node hands
-   * to harnesses and children. A node passes them on to the children it spawned
+   * to harnesses and children. A node passes them on to the children it spawned. `revision`: which
+   * version of the vault they are (a later one is higher), absent from apps from before it
    */
-  'creds.push': (params: { env: Record<string, string>; secrets?: Secret[]; files?: HomeFile[] }) => void
+  'creds.push': (params: { env: Record<string, string>; secrets?: Secret[]; files?: HomeFile[]; revision?: number }) => void
   /**
    * A child of ours, starting up: the credentials, secrets and home files it should have, which it gets from us
    * rather than in its container's environment (where its agent would see them)

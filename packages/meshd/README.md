@@ -130,6 +130,10 @@ takes an `offset` and says where it read from, so the app reads a video in piece
 answers from the start without saying, and the app plays only what fits in one piece. Agents are told
 that a markdown image of a file in a reply shows it, a video's playing. See `src/uploads.ts`.
 
+An admin pushes the vault with `creds.push`, saying which version of it that is (`revision`), and
+`peer.info` says which one a server holds (`vaultRevision`), so a device pushes again only to a server
+whose vault is older than its own. The same contents again restart no agent. See `src/credentials.ts`.
+
 The vault's home files (config at `~/…` paths, for any harness) come the same way, and are written over
 the home folder before each harness starts, removing ones taken out of the vault since. Only a node in a
 container of its own does this (`MESHD_ISOLATED=1`, set by a server whose runtime is Docker or Apple's):

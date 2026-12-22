@@ -122,9 +122,9 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
     'thread.message': (params, caller) => delegation.message(params, caller.pubkey, caller.admin),
     'thread.childDone': (params, caller) => delegation.childDone(params, caller.pubkey),
     'thread.boot': (_, caller) => spawn().bootThread(caller.pubkey),
-    'creds.push': async ({ env, secrets, files }, caller) => {
+    'creds.push': async ({ env, secrets, files, revision }, caller) => {
       if (!caller.admin && caller.pubkey !== parent) throw RpcError.forbidden()
-      await credentials.replace(env, secrets, files)
+      await credentials.replace(env, secrets, files, revision)
       await spawner?.shareCredentials(env, secrets, files)
     },
     // Only a child of ours: the spawner checks

@@ -39,6 +39,8 @@ export class Vault {
   /** Files put in thread containers' home folders, such as harness config (see HomeFile in @patisserie/core) */
   public files: Ref<HomeFile[]> = ref([]);
 
+  /** Which version of the vault this is: when it was sealed, as only a later one replaces it. 0 until one is read or saved */
+  private revision: Ref<number> = ref(0);
   private key: ShallowRef<Uint8Array | null> = shallowRef(null);
   /** The newest vault record and key wraps for us, per author; which count depends on who is an admin */
   private events: ShallowRef<Map<string, Event>> = shallowRef(new Map());
@@ -55,6 +57,7 @@ export class Vault {
       this.stop?.();
       this.events.value = new Map();
       this.key.value = null;
+      this.revision.value = 0;
       this.env.value = {};
       this.secrets.value = [];
       this.files.value = [];
@@ -64,8 +67,8 @@ export class Vault {
     // Read again whenever what's on the relays, or who counts as an admin, changes
     watch([this.events, this.mesh.view], () => this.read());
 
-    // A server missing any of the vault's credentials gets them as soon as it's connected. Not a bridge: it runs nothing
-    watch(() => this.servers.workspaces.value.map((server) => `${server.id}:${server.state}:${server.info?.credentials.join()}:${server.info?.secrets?.join()}:${server.info?.files?.join()}`).join(), () => {
+    // A server with an older vault than ours gets it as soon as it's connected. Not a bridge: it runs nothing
+    watch(() => [this.revision.value, ...this.servers.workspaces.value.map((server) => `${server.id}:${server.state}:${server.info?.vaultRevision}:${server.info?.credentials.join()}:${server.info?.secrets?.join()}:${server.info?.files?.join()}`)].join(), () => {
       for (const server of this.servers.workspaces.value) if (this.lacksCredentials(server)) void this.push(server.id);
     });
   }
@@ -74,7 +77,9 @@ export class Vault {
   public async save(env: Record<string, string>, secrets: Secret[] = this.secrets.value, files: HomeFile[] = this.files.value): Promise<void> {
     const keys = this.requireKeys();
     if (!this.key.value) await this.newKey(keys);
-    await this.publish(sealWithKey(VAULT_TAG, { env, secrets, files } satisfies VaultContents, keys.device, keys.account, this.key.value!, this.stamp(keys.device.pubkey, VAULT_TAG)));
+    const sealed = sealWithKey(VAULT_TAG, { env, secrets, files } satisfies VaultContents, keys.device, keys.account, this.key.value!, this.stamp(VAULT_TAG));
+    await this.publish(sealed);
+    this.revision.value = sealed.created_at;
     this.env.value = env;
     this.secrets.value = secrets;
     this.files.value = files;
@@ -131,7 +136,7 @@ export class Vault {
   /** Let another admin device read the vault */
   public async shareWith(device: Pubkey): Promise<void> {
     const keys = this.requireKeys();
-    if (this.key.value) await this.publish(wrapKeys(vaultKeysTag(device), [this.key.value], keys.device, device, keys.account, this.stamp(keys.device.pubkey, vaultKeysTag(device))));
+    if (this.key.value) await this.publish(wrapKeys(vaultKeysTag(device), [this.key.value], keys.device, device, keys.account, this.stamp(vaultKeysTag(device))));
   }
 
   /** After a device is revoked: a new key for the remaining ones, and the vault sealed again with it */
@@ -139,22 +144,30 @@ export class Vault {
     const keys = this.requireKeys();
     if (!this.key.value) return;
     await this.newKey(keys);
-    await this.publish(sealWithKey(VAULT_TAG, { env: this.env.value, secrets: this.secrets.value, files: this.files.value } satisfies VaultContents, keys.device, keys.account, this.key.value, this.stamp(keys.device.pubkey, VAULT_TAG)));
+    await this.publish(sealWithKey(VAULT_TAG, { env: this.env.value, secrets: this.secrets.value, files: this.files.value } satisfies VaultContents, keys.device, keys.account, this.key.value, this.stamp(VAULT_TAG)));
   }
 
   public async push(serverId: Pubkey): Promise<void> {
     try {
-      await (await this.connections.rpc(serverId)).call('creds.push', { env: this.env.value, secrets: this.secrets.value, files: this.files.value });
+      await (await this.connections.rpc(serverId)).call('creds.push', { env: this.env.value, secrets: this.secrets.value, files: this.files.value, revision: this.revision.value });
       await this.servers.refresh(serverId);
     } catch {
       // Offline; it gets them when it next connects
     }
   }
 
-  /** A server from before secrets or files (none in its info) can't take them, so isn't counted as lacking them */
+  /**
+   * Whether a server's vault is older than ours, by the version it says it has. Only older: a newer one
+   * came from another device, and two devices would otherwise push theirs back and forth.
+   *
+   * A server from before versions is asked for by name, so one with an old value under the same name
+   * isn't noticed. One from before secrets or files (none in its info) can't take them, so isn't
+   * counted as lacking them
+   */
   private lacksCredentials(server: Server): boolean {
     const info = server.info;
     if (server.state !== 'connected' || !info) return false;
+    if (info.vaultRevision !== undefined) return info.vaultRevision < this.revision.value;
     return Object.keys(this.env.value).some((name) => !info.credentials.includes(name))
       || (info.secrets !== undefined && this.secrets.value.some((secret) => !info.secrets!.includes(secret.name)))
       || (info.files !== undefined && this.files.value.some((file) => !info.files!.includes(file.path)));
@@ -165,7 +178,7 @@ export class Vault {
     this.key.value = randomKey();
     const recipients = new Set([keys.device.pubkey, keys.account, ...this.mesh.devices.value.map((device) => device.id)]);
     await Promise.all([...recipients].map((recipient) =>
-      this.publish(wrapKeys(vaultKeysTag(recipient), [this.key.value!], keys.device, recipient, keys.account, this.stamp(keys.device.pubkey, vaultKeysTag(recipient))))));
+      this.publish(wrapKeys(vaultKeysTag(recipient), [this.key.value!], keys.device, recipient, keys.account, this.stamp(vaultKeysTag(recipient))))));
   }
 
   /** Publish, and remember it as the newest in its slot */
@@ -174,9 +187,22 @@ export class Vault {
     await this.relays.publish(event);
   }
 
-  /** A timestamp newer than whatever the slot holds (see sealWithKey) */
-  private stamp(author: Pubkey, d: string): number {
-    return Math.max(now(), (this.events.value.get(`${author}:${d}`)?.created_at ?? 0) + 1);
+  /**
+   * A timestamp newer than whatever any admin put in the slot (see sealWithKey): the newest is the one
+   * that counts, so with another device's clock ahead of ours, ours would be passed over
+   */
+  private stamp(d: string): number {
+    const held = this.fromAdmins().find((event) => event.tags.some(([name, value]) => name === 'd' && value === d));
+    return Math.max(now(), (held?.created_at ?? 0) + 1);
+  }
+
+  /** The events held that count, newest first. Two from the same second go by their ids, so every device picks the same one */
+  private fromAdmins(): Event[] {
+    const me = this.identity.keys.value?.device.pubkey;
+    const view = this.mesh.view.value;
+    return [...this.events.value.values()]
+      .filter((event) => event.pubkey === me || view?.isAdmin(event.pubkey))
+      .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1));
   }
 
   private start(keys: DeviceKeys): void {
@@ -195,10 +221,8 @@ export class Vault {
   /** Only admins' words count: the newest key an admin wrapped for us, and the newest vault an admin wrote */
   private read(): void {
     const keys = this.identity.keys.value;
-    const view = this.mesh.view.value;
-    if (!keys || !view) return;
-    const byAdmin = (event: Event) => event.pubkey === keys.device.pubkey || view.isAdmin(event.pubkey);
-    const newestFirst = [...this.events.value.values()].filter(byAdmin).sort((a, b) => b.created_at - a.created_at);
+    if (!keys || !this.mesh.view.value) return;
+    const newestFirst = this.fromAdmins();
     const isVault = (event: Event) => event.tags.some(([name, value]) => name === 'd' && value === VAULT_TAG);
 
     const wrapped = newestFirst.filter((event) => !isVault(event)).flatMap((event) => unwrapKeys(event, keys.device)?.keys ?? []);
@@ -207,6 +231,7 @@ export class Vault {
     for (const event of newestFirst.filter(isVault)) {
       const opened = openWithKeys<VaultContents>(event, wrapped);
       if (opened) {
+        this.revision.value = event.created_at;
         this.env.value = opened.payload.env;
         this.secrets.value = opened.payload.secrets ?? [];
         this.files.value = opened.payload.files ?? [];

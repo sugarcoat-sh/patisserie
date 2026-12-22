@@ -396,6 +396,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     secrets: credentials.secrets.map((secret) => secret.name),
     files: credentials.files.map((file) => file.path),
     isolated: runtime?.isolated === true,
+    ...(config.parent ? {} : { vaultRevision: credentials.revision }),
     harnesses: await Promise.all(harnesses.map(async (harness) => ({ ...await harness.probe(credentials.env), canLogin: Boolean(harness.login) }))),
   })
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
