@@ -113,11 +113,16 @@ export function sealWithKey(d: string, payload: unknown, signer: Keypair, accoun
 
 export type Opened<T> = { payload: T; d: string; signer: Pubkey; at: number }
 
+/** The one of `keys` that an event says sealed it */
+export function sealingKey(event: Event, keys: Uint8Array[]): Uint8Array | undefined {
+  const id = tagValue(event, 'k')
+  return id === undefined ? undefined : keys.find((candidate) => keyId(candidate) === id)
+}
+
 /** Verify and decrypt an event sealed with one of `keys`. Who may have written it is the caller's question */
 export function openWithKeys<T>(event: Event, keys: Uint8Array[]): Opened<T> | null {
   try {
-    const id = tagValue(event, 'k')
-    const key = keys.find((candidate) => keyId(candidate) === id)
+    const key = sealingKey(event, keys)
     if (!key || !verifyEvent(event)) return null
     return { payload: JSON.parse(nip44.decrypt(event.content, key)), d: tagValue(event, 'd') ?? '', signer: event.pubkey, at: event.created_at }
   } catch {

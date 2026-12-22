@@ -3,7 +3,7 @@ import { matchFilter } from 'nostr-tools/filter'
 
 import { worthRepairing } from './cleanup'
 import { randomKey, type Keypair, type Pubkey } from './keys'
-import { foldMesh, meshKeysTag, MeshView, openRecord, recordTag, sealRecord, unwrapKeys, wrapKeys, type MeshRecord } from './mesh'
+import { foldMesh, keyId, meshKeysTag, MeshView, openRecord, recordTag, sealingKey, sealRecord, unwrapKeys, wrapKeys, type MeshRecord, type Signed } from './mesh'
 import { KIND, now, type Event, type Filter, type Relays } from './nostr'
 
 export type MeshSyncDeps = {
@@ -44,6 +44,14 @@ export class MeshSync {
   private readonly filter: Filter
   /** The newest event per author and d-tag, as replaceable events work */
   private readonly events = new Map<string, Event>()
+  /**
+   * Records opened already, and key wraps, by event id. Verifying and decrypting is nearly all a fold
+   * costs, and it folds every minute and whenever anything arrives, on phones too. An event's contents
+   * never change, so only new ones are opened. `key`: which key a record opened with, as a fold may only
+   * read what the keys it's given open
+   */
+  private readonly opened = new Map<string, { key: string; signed: Signed }>()
+  private readonly unwrapped = new Map<string, NonNullable<ReturnType<typeof unwrapKeys>>>()
   private refoldTimer: ReturnType<typeof setTimeout> | null = null
   private readonly followers = new Set<(events: Event[]) => void>()
   private unsubscribe?: () => void
@@ -145,7 +153,11 @@ export class MeshSync {
   /** Stop holding records we asked relays to delete, so we never pass them on again */
   public forget(ids: Iterable<string>): void {
     const gone = new Set(ids)
-    for (const [key, event] of this.events) if (gone.has(event.id)) this.events.delete(key)
+    for (const [key, event] of this.events) {
+      if (!gone.has(event.id)) continue
+      this.events.delete(key)
+      this.forgetOpened(event)
+    }
   }
 
   /** Sign, encrypt and publish a record, as this peer or another key it holds (the account key, say) */
@@ -189,6 +201,7 @@ export class MeshSync {
     const key = `${event.pubkey}:${tag}`
     const held = this.events.get(key)
     if (held && held.created_at >= event.created_at) return
+    if (held) this.forgetOpened(held)
     this.events.set(key, event)
     for (const send of this.followers) send([event])
 
@@ -208,8 +221,27 @@ export class MeshSync {
   }
 
   private fold(meshKeys: Uint8Array[]): MeshView {
-    const records = [...this.events.values()].flatMap((event) => openRecord(event, meshKeys) ?? [])
+    const ring = new Set(meshKeys.map(keyId))
+    const records = [...this.events.values()].flatMap((event) => {
+      const held = this.opened.get(event.id)
+      if (held) return ring.has(held.key) ? held.signed : []
+      const signed = openRecord(event, meshKeys)
+      if (!signed) return []
+      this.opened.set(event.id, { key: keyId(sealingKey(event, meshKeys)!), signed })
+      return signed
+    })
     return foldMesh(this.deps.account, records)
+  }
+
+  private unwrap(event: Event) {
+    const held = this.unwrapped.get(event.id) ?? unwrapKeys(event, this.deps.me)
+    if (held) this.unwrapped.set(event.id, held)
+    return held
+  }
+
+  private forgetOpened(event: Event): void {
+    this.opened.delete(event.id)
+    this.unwrapped.delete(event.id)
   }
 
   /**
@@ -225,7 +257,7 @@ export class MeshSync {
     const found = new Map<string, Uint8Array>()
     const keep = (keys: Uint8Array[]) => keys.forEach((key) => found.set(key.join(), found.get(key.join()) ?? key))
     for (const wrap of wraps) {
-      const unwrapped = unwrapKeys(wrap, this.deps.me)
+      const unwrapped = this.unwrap(wrap)
       if (!unwrapped) continue
       const view = this.fold([...unwrapped.keys, ...this.meshKeys])
       const { wrappedBy } = unwrapped

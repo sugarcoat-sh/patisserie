@@ -312,3 +312,59 @@ test('expired explicit links stop granting access even on a relay that keeps the
   expect(foldMesh(account.pubkey, [...chain(), link], T + 9).expiringLinks).toEqual([link])
   expect(foldMesh(account.pubkey, [...chain(), link], T + 10).targetsOf(spawner.pubkey)).toEqual([])
 })
+
+describe('MeshSync, folding again', () => {
+  // Children, as those only fold: other members now and then open what they hold, to pass it on
+  const quiet: Relays = { publish: async () => {}, subscribe: () => () => {}, query: async () => [] }
+  const holding = (sync: MeshSync, events: Event[]) => sync.fromParent(events)
+
+  test('opens each record once, however often it folds', async () => {
+    vi.useFakeTimers()
+    try {
+      const key = randomKey()
+      const events = [
+        sealRecord(node(spawner), account, account.pubkey, [key]),
+        sealRecord(node(other, { name: 'before' }), account, account.pubkey, [key], T),
+      ]
+      const decrypted = vi.spyOn(JSON, 'parse')
+      const sync = new MeshSync({ relays: quiet, me: admin, account: account.pubkey, meshKeys: [key], child: true, parentFeed: true })
+      sync.start()
+      holding(sync, events)
+      vi.advanceTimersByTime(100)
+      expect(sync.view.nodes.size).toBe(2)
+      const opened = decrypted.mock.calls.length
+      vi.advanceTimersByTime(10 * 60_000)
+      expect(decrypted.mock.calls.length).toBe(opened)
+      // A newer record in a slot is read, and only that one
+      holding(sync, [sealRecord(node(other, { name: 'after' }), account, account.pubkey, [key], T + 1)])
+      vi.advanceTimersByTime(100)
+      expect(sync.view.nodes.get(other.pubkey)?.name).toBe('after')
+      expect(decrypted.mock.calls.length).toBe(opened + 1)
+      decrypted.mockRestore()
+      sync.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a record opened with a key nobody entitled handed out stays out of the view', async () => {
+    vi.useFakeTimers()
+    try {
+      const [key, forged] = [randomKey(), randomKey()]
+      const sync = new MeshSync({ relays: quiet, me: admin, account: account.pubkey, meshKeys: [key], child: true, parentFeed: true })
+      sync.start()
+      holding(sync, [
+        sealRecord(node(spawner), account, account.pubkey, [key]),
+        // `other` is no one here: its key is tried, to see who it would make them, and then set aside
+        wrapKeys(meshKeysTag(admin.pubkey), [forged], other, admin.pubkey, account.pubkey),
+        sealRecord(node(child), account, account.pubkey, [forged]),
+      ])
+      vi.advanceTimersByTime(5 * 60_000)
+      expect([...sync.view.nodes.keys()]).toEqual([spawner.pubkey])
+      expect(sync.meshKeys).toEqual([key])
+      sync.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
