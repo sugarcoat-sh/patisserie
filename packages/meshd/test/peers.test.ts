@@ -2,7 +2,7 @@ import { afterAll, expect, test, vi } from 'vitest'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
-import { generateKeypair, KIND, Peers, RelayPool, type Keypair } from '@patisserie/core'
+import { generateKeypair, KIND, Peers, RelayPool, unseal, type Keypair, type Relays } from '@patisserie/core'
 import { startRelay } from '@patisserie/core/dev-relay'
 
 import { sleep } from '../src/platform'
@@ -15,10 +15,10 @@ import { sleep } from '../src/platform'
 const relay = await startRelay(0)
 afterAll(() => relay.stop())
 
-const peers = (me: Keypair, accept: () => boolean, instance?: string) => new Peers({
+const peers = (me: Keypair, accept: () => boolean, instance?: string, relays: Relays = new RelayPool([`ws://localhost:${relay.port}`])) => new Peers({
   me,
   instance,
-  relays: new RelayPool([`ws://localhost:${relay.port}`]),
+  relays,
   createConnection: (config) => new RTCPeerConnection(config) as unknown as globalThis.RTCPeerConnection,
   iceServers: () => [],
   accept,
@@ -99,7 +99,7 @@ test('two windows of the app on one device are both connected; one that dials ag
 
   // The first window, its connection lost without the node knowing
   const again = await open('one')
-  await vi.waitFor(() => expect(one.closed()).toBe(true))
+  await vi.waitFor(() => expect(one.closed()).toBe(true), { timeout: 10_000 })
   expect(two.closed()).toBe(false)
   // The latest goes: the node still has the device
   again.window.stop()
@@ -107,15 +107,76 @@ test('two windows of the app on one device are both connected; one that dials ag
 
   // Removed from the mesh: every window is
   const three = await open('three')
+  // Up at the window's end, which can be a moment before the node's
+  await vi.waitFor(() => expect(node.get(deviceKey.pubkey)?.instance).toBe('three'), { timeout: 10_000 })
   node.prune(() => false)
-  await vi.waitFor(() => expect([two.closed(), three.closed()]).toEqual([true, true]))
+  await vi.waitFor(() => expect([two.closed(), three.closed()]).toEqual([true, true]), { timeout: 10_000 })
   await vi.waitFor(() => expect(node.connected()).toEqual([]))
 
   // Neither says it's a window: the same peer, started again
   const before = await open()
   const after = await open()
-  await vi.waitFor(() => expect(before.closed()).toBe(true))
+  await vi.waitFor(() => expect(before.closed()).toBe(true), { timeout: 10_000 })
   expect(after.closed()).toBe(false)
   for (const { window } of [one, two, three, before, after]) window.stop()
   node.stop()
 }, 30_000)
+
+test('connecting to a peer whose offer is being answered comes to that one connection, rather than a second that replaces it in use', async () => {
+  // Which key is lower decides whose offer wins when both dial at once
+  await Promise.all([true, false].map(async (dialerLower) => {
+    const [low, high] = [generateKeypair(), generateKeypair()].sort((a, b) => (a.pubkey < b.pubkey ? -1 : 1)) as [Keypair, Keypair]
+    const [dialerKey, nodeKey] = dialerLower ? [low, high] : [high, low]
+    // An offer of the node's own would get there only once the dialer is connected
+    const relays = new RelayPool([`ws://localhost:${relay.port}`])
+    const publish = relays.publish.bind(relays)
+    relays.publish = async (event) => {
+      if ((unseal(event, dialerKey)?.message as { type?: string }).type === 'offer') await sleep(1_500)
+      return publish(event)
+    }
+    let back: ReturnType<Peers['connect']> | undefined
+    const node = peers(nodeKey, () => {
+      // As its answer is on the way
+      queueMicrotask(() => (back ??= node.connect(dialerKey.pubkey)))
+      return true
+    }, undefined, relays)
+    const dialer = peers(dialerKey, () => true)
+    node.start()
+    dialer.start()
+    await vi.waitFor(() => {
+      expect(relay.subscribed(KIND.sealed, nodeKey.pubkey)).toBe(true)
+      expect(relay.subscribed(KIND.sealed, dialerKey.pubkey)).toBe(true)
+    })
+
+    const connected = await dialer.connect(nodeKey.pubkey)
+    let closed = false
+    void connected.closed.then(() => (closed = true))
+    expect(await back).toBe(node.get(dialerKey.pubkey))
+    await sleep(2_500)
+    expect(closed).toBe(false)
+    expect(dialer.get(nodeKey.pubkey)).toBe(connected)
+    node.stop()
+    dialer.stop()
+  }))
+}, 45_000)
+
+test('a peer removed from the mesh while it was connecting is turned away once it has', async () => {
+  const [nodeKey, deviceKey] = [generateKeypair(), generateKeypair()]
+  let member = true
+  const node = peers(nodeKey, () => {
+    // Removed right after its offer was taken, when there's no connection to close yet
+    queueMicrotask(() => {
+      member = false
+      node.prune(() => false)
+    })
+    return member
+  })
+  const device = peers(deviceKey, () => false)
+  node.start()
+  device.start()
+  await vi.waitFor(() => expect(relay.subscribed(KIND.sealed, nodeKey.pubkey)).toBe(true))
+  await device.connect(nodeKey.pubkey).then((peer) => peer.closed, () => {})
+  expect(node.connected()).toEqual([])
+  node.stop()
+  device.stop()
+}, 15_000)

@@ -489,7 +489,13 @@ test('private children delegate across servers without relay membership, keys or
     await admin.shareKey(subject)
     await waitFor(() => server.adopted)
     const rpc = new RpcClient<Api>(await peers.open(subject, 'control'))
-    return { subject, rpc, cwd: config.workspace, server }
+    const listed = new Map<string, ThreadMeta>()
+    const list = await peers.open(subject, THREADS_CHANNEL)
+    list.onmessage = (data) => {
+      const message = JSON.parse(String(data)) as ThreadsMessage
+      for (const meta of message.type === 'threads' ? message.threads : [message.meta]) listed.set(meta.id, meta)
+    }
+    return { subject, rpc, listed, cwd: config.workspace, server }
   }
   const a = await makeServer('east')
   const b = await makeServer('west')
@@ -502,6 +508,8 @@ test('private children delegate across servers without relay membership, keys or
       threadId, cwd: server.cwd, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'private' }],
     })
     await waitFor(() => nodes.get(child.node)?.adopted)
+    // Its thread comes a moment later, and its agent's commands are only for one that's there
+    await waitFor(() => server.listed.get(threadId)?.lastTurn === 'completed')
     return { ...child, socket: sockets.get(child.node)! }
   }
   const source = await spawn(a)

@@ -397,6 +397,8 @@ type Dial = {
   yieldTo: (incoming: Promise<Peer>) => void
 }
 
+/** How long a connection the peer is making to us is waited for, before we dial it ourselves after all: it may have gone since */
+const INCOMING_MS = 5_000
 /** Offers older than this are replays, or too stale to answer */
 const SIGNAL_MAX_AGE_SECONDS = 60
 /** Connections kept with one device, one per window of the app: a window that was reloaded leaves its last one behind for a moment */
@@ -435,6 +437,8 @@ export class Peers {
   /** Each peer's connections, the latest last: more than one only with a device that has the app open in several windows */
   private readonly connections = new Map<Pubkey, Peer[]>()
   private readonly dials = new Map<Pubkey, Dial>()
+  /** Connections peers are making to us, until they're up, or have failed or taken too long */
+  private readonly answering = new Map<Pubkey, Promise<Peer>>()
   private readonly answeredSessions = new Set<string>()
   /** Offers from peers we couldn't accept yet, kept until `reconsider` or until they go stale */
   private readonly held = new Map<string, { from: Pubkey; signal: Offer; sentAt: number }>()
@@ -506,7 +510,18 @@ export class Peers {
         this.waiting.add(ready)
       })
     }
-    return this.dials.get(pubkey)?.result ?? this.dial(pubkey)
+    const dial = this.dials.get(pubkey)
+    if (dial) return dial.result
+    // It's connecting to us right now. An offer of our own would get there once it has, and look like
+    // we'd started again: the connection it had just begun to use would be closed for ours
+    const incoming = this.answering.get(pubkey)
+    if (incoming) {
+      return incoming.catch((error: unknown) => {
+        if (this.stopped) throw error
+        return this.connect(pubkey)
+      })
+    }
+    return this.dial(pubkey)
   }
 
   /** Tell peers this one has just started, so those that were connected dial again now, rather than when they next try */
@@ -598,6 +613,8 @@ export class Peers {
     try {
       await this.signal(from, { type: 'answer', session, sdp: await peer.answerOffer(sdp) })
       await peer.connected()
+      // Removed from the mesh meanwhile, when there was no connection for `prune` to close yet
+      if (!this.deps.accept(from)) throw new Error('No longer a member of the mesh')
     } catch (error) {
       peer.close()
       throw error
@@ -638,6 +655,19 @@ export class Peers {
     const incoming = this.answer(from, signal)
     incoming.catch((error: Error) => this.deps.log?.(`Couldn’t connect to ${from}: ${error.message}`))
     dial?.yieldTo(incoming)
+    this.expect(from, incoming)
+  }
+
+  /** Have `connect` wait for a connection the peer is making, while it may still come */
+  private expect(from: Pubkey, incoming: Promise<Peer>): void {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('Took too long')), INCOMING_MS)))
+    const expected = Promise.race([incoming, late]).finally(() => {
+      clearTimeout(timer)
+      if (this.answering.get(from) === expected) this.answering.delete(from)
+    })
+    expected.catch(() => {})
+    this.answering.set(from, expected)
   }
 
   private register(peer: Peer): Peer {
