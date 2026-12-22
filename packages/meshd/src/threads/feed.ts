@@ -1,4 +1,4 @@
-import { CHILD_THREADS_CHANNEL, type Channel, type ChildMessage, type MeshSync, type Peers, type Pubkey, type ThreadMeta, type ThreadsMessage, type ToChild } from '@patisserie/core'
+import { briefly, CHILD_THREADS_CHANNEL, type Channel, type ChildMessage, type MeshSync, type Peers, type Pubkey, type ThreadMeta, type ThreadsMessage, type ToChild } from '@patisserie/core'
 
 import { sleep } from '../platform'
 import type { ChildThreads } from './children'
@@ -39,6 +39,10 @@ function coalescing(send: (message: ThreadsMessage) => void) {
   }
 }
 
+/** What's said of threads, as an app needs it (a parent hears of its children's in full) */
+const brief = (message: ThreadsMessage): ThreadsMessage =>
+  (message.type === 'thread' ? { ...message, meta: briefly(message.meta) } : { ...message, threads: message.threads.map(briefly) })
+
 export class ThreadFeed {
   private readonly me: Pubkey
   private readonly threads: Threads
@@ -65,8 +69,8 @@ export class ThreadFeed {
   /** A subscriber's `threads` channel: everything now, then changes until it closes */
   public serve(channel: Channel): void {
     const deleted = this.threads.deleted()
-    void channel.send(JSON.stringify({ type: 'threads', node: this.me, threads: this.threads.list(), ...(deleted.length ? { deleted } : {}) } satisfies ThreadsMessage)).catch(() => {})
-    for (const message of this.children?.list() ?? []) void channel.send(JSON.stringify(message)).catch(() => {})
+    void channel.send(JSON.stringify({ type: 'threads', node: this.me, threads: this.threads.list().map(briefly), ...(deleted.length ? { deleted } : {}) } satisfies ThreadsMessage)).catch(() => {})
+    for (const message of this.children?.list() ?? []) void channel.send(JSON.stringify(brief(message))).catch(() => {})
     this.subscribers.add(channel)
     void channel.closed.then(() => this.subscribers.delete(channel))
   }
@@ -89,7 +93,8 @@ export class ThreadFeed {
   }
 
   private broadcast(message: ThreadsMessage): void {
-    const data = JSON.stringify(message)
+    if (!this.subscribers.size) return
+    const data = JSON.stringify(brief(message))
     for (const channel of this.subscribers) void channel.send(data).catch(() => {})
   }
 }

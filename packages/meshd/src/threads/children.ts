@@ -2,11 +2,12 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite'
 
 import {
   summarize,
-  type Channel, type ChildMessage, type DeletedThread, type Envelope, type Item, type NewThread, type Pubkey, type StreamMessage, type Subscribe,
+  type Channel, type ChildMessage, type DeletedThread, type Envelope, type Item, type NewThread, type Pubkey,
   type ThreadMeta, type ThreadsMessage, type ToChild,
 } from '@patisserie/core'
 
 import { durably, openDatabase, together } from './database'
+import { Subscribers } from './subscribers'
 import { applyDelta, titleFrom } from './threads'
 
 /*
@@ -34,7 +35,7 @@ type Held = {
   archivedBy?: Pubkey
   /** Items still streaming, while the child says so */
   inProgress: Map<string, Item>
-  subscribers: Set<Channel>
+  subscribers: Subscribers
 }
 
 /** Children as held here */
@@ -112,8 +113,12 @@ export class ChildLog {
   }
 
   public since(threadId: string, seq: number): Envelope[] {
-    return this.rows<{ body: string }>('SELECT body FROM child_events WHERE thread_id = ? AND seq > ? ORDER BY seq', threadId, seq)
-      .map(({ body }) => JSON.parse(body) as Envelope)
+    return this.written(threadId, seq).map((body) => JSON.parse(body) as Envelope)
+  }
+
+  /** The same, each as the JSON it's kept as */
+  public written(threadId: string, seq: number): string[] {
+    return this.rows<{ body: string }>('SELECT body FROM child_events WHERE thread_id = ? AND seq > ? ORDER BY seq', threadId, seq).map(({ body }) => body)
   }
 
   /** A turn's events, from its start; none when its start isn't kept */
@@ -189,7 +194,7 @@ export class ChildThreads {
     this.deps = deps
     for (const deleted of deps.store.deleted()) this.deletedThreads.set(deleted.id, deleted)
     for (const { node, ...child } of deps.store.nodes()) this.children.set(node, child)
-    for (const held of deps.store.threads()) this.threads.set(held.meta.id, { ...held, inProgress: new Map(), subscribers: new Set() })
+    for (const held of deps.store.threads()) this.threads.set(held.meta.id, { ...held, inProgress: new Map(), subscribers: new Subscribers() })
   }
 
   /** Every child's threads, and the ones deleted, one message per child: what a client following the list starts with */
@@ -294,15 +299,11 @@ export class ChildThreads {
   public subscribe(threadId: string, channel: Channel): void {
     const held = this.threads.get(threadId)
     if (!held) return channel.close()
-    channel.onmessage = (data) => {
+    held.subscribers.serve(channel, (sinceSeq) => {
       // Deleted before it asked for anything
-      if (this.threads.get(threadId) !== held) return channel.close()
-      const { sinceSeq } = JSON.parse(String(data)) as Subscribe
-      for (const event of this.deps.store.since(threadId, sinceSeq)) void channel.send(JSON.stringify(event)).catch(() => {})
-      void channel.send(JSON.stringify({ type: 'snapshot', items: [...held.inProgress.values()], activity: held.meta.activity } satisfies StreamMessage)).catch(() => {})
-      held.subscribers.add(channel)
-    }
-    void channel.closed.then(() => held.subscribers.delete(channel))
+      if (this.threads.get(threadId) !== held) return undefined
+      return { events: this.deps.store.written(threadId, sinceSeq), now: { type: 'snapshot', items: [...held.inProgress.values()], activity: held.meta.activity } }
+    })
   }
 
   /**
@@ -371,7 +372,7 @@ export class ChildThreads {
   public delete(threadId: string): void {
     const held = this.threads.get(threadId)
     if (!held) return
-    for (const channel of held.subscribers) channel.close()
+    held.subscribers.close()
     this.threads.delete(threadId)
     const deleted: Deleted = { id: threadId, node: held.node, deletedAt: Date.now() }
     this.deletedThreads.set(threadId, deleted)
@@ -390,7 +391,7 @@ export class ChildThreads {
 
   public stop(): void {
     for (const channel of this.attached.values()) channel.close()
-    for (const held of this.threads.values()) for (const channel of held.subscribers) channel.close()
+    for (const held of this.threads.values()) held.subscribers.close()
   }
 
   private receive(child: Pubkey, message: ChildMessage): void {
@@ -410,14 +411,14 @@ export class ChildThreads {
         const held = this.owned(child, message.threadId)
         if (!held) return
         if (message.event.type === 'item.delta') applyDelta(held.inProgress.get(message.event.itemId), message.event)
-        this.broadcast(held, message.event)
+        held.subscribers.send(message.event)
         break
       }
       case 'snapshot': {
         const held = this.owned(child, message.threadId)
         if (!held) return
         held.inProgress = new Map(message.items.map((item) => [item.id, item]))
-        this.broadcast(held, { type: 'snapshot', items: message.items, activity: message.activity })
+        held.subscribers.send({ type: 'snapshot', items: message.items, activity: message.activity })
         break
       }
       case 'synced':
@@ -438,7 +439,7 @@ export class ChildThreads {
     if (this.deletedThreads.has(meta.id)) return
     if (held && held.node !== child) return
     if (held && meta.headSeq < held.meta.headSeq) return
-    const next: Held = held ?? { node: child, meta, head: 0, inProgress: new Map(), subscribers: new Set() }
+    const next: Held = held ?? { node: child, meta, head: 0, inProgress: new Map(), subscribers: new Subscribers() }
     next.meta = meta
     // The child has it as it was left here: nothing to hold any more. Unless an archive is still on its
     // way to it, which may yet undo that: then that settles it (see `deliver`)
@@ -463,7 +464,7 @@ export class ChildThreads {
     if (event.type === 'item.completed') held.inProgress.delete(event.item.id)
     // The summary follows the events, between the child's own reports of it (which also carry what it's doing now)
     if (event.seq > held.meta.headSeq) this.take(child, summarize(held.meta, event))
-    this.broadcast(held, event)
+    held.subscribers.send(event)
     this.deps.onRecorded?.(this.threads.get(event.threadId)?.meta ?? held.meta, event)
   }
 
@@ -513,10 +514,5 @@ export class ChildThreads {
   private changed(held: Held): void {
     const message: ThreadsMessage = { type: 'thread', node: held.node, meta: this.view(held), ...this.folderOf(held.node) }
     for (const watcher of this.watchers) watcher(message)
-  }
-
-  private broadcast(held: Held, message: StreamMessage): void {
-    const data = JSON.stringify(message)
-    for (const channel of held.subscribers) void channel.send(data).catch(() => {})
   }
 }

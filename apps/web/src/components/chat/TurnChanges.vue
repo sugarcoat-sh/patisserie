@@ -2,6 +2,8 @@
  Under a finished turn: the files it changed, with lines added and removed ("3 files changed +42 −7").
  From the node's checkpoints (thread.diff), so it's the same for every harness and includes what
  commands changed. Open it for the files; open a file for its diff, or its name to view it.
+ The node is only asked about a turn that's about to be seen: working it out takes it a moment, and
+ may wake the thread's container.
  Turned off in Settings → Chat. Shows nothing outside a git repository, or when nothing changed.
 -->
 <template>
@@ -36,7 +38,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, shallowRef } from 'vue'
+import { getCurrentInstance, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import { RiArrowRightSLine, RiGitCommitLine } from '@remixicon/vue'
 import type { FileChange } from '@patisserie/core'
 
@@ -52,6 +54,9 @@ const props = defineProps<{
   turnId: string
 }>()
 
+/** How far off the screen a turn is when it's asked about: about a screen, so it's there by the time it's scrolled to */
+const NEAR = '800px 0px'
+
 const app = useAppService()
 const changes = shallowRef<TurnChanges | null>(null)
 const open = ref(false)
@@ -61,13 +66,30 @@ const opMark: Record<FileChange['op'], string> = { add: 'A', modify: 'M', delete
 const opLabel: Record<FileChange['op'], string> = { add: 'Added', modify: 'Modified', delete: 'Deleted' }
 const opClass: Record<FileChange['op'], string> = { add: 'text-status-done', modify: 'text-status-attention', delete: 'text-destructive' }
 
+const instance = getCurrentInstance()
+let nearing: IntersectionObserver | undefined
+
 onMounted(async () => {
+  changes.value = await app.files.keptTurnChanges(props.thread, props.turnId)
+  // Nothing is drawn until there's something to show, so it's the message this is in that comes into view
+  const message = (instance?.vnode.el as Node | null | undefined)?.parentElement
+  if (changes.value || !message || instance?.isUnmounted) return
+  nearing = new IntersectionObserver(([entry]) => {
+    if (!entry?.isIntersecting) return
+    nearing?.disconnect()
+    void ask()
+  }, { root: message.closest('[data-scroller]'), rootMargin: NEAR })
+  nearing.observe(message)
+})
+onBeforeUnmount(() => nearing?.disconnect())
+
+async function ask() {
   try {
     changes.value = await app.files.turnChanges(props.thread, props.turnId)
   } catch {
     // The node can't be reached, or is from before diffs: nothing to show
   }
-})
+}
 
 const toggle = (path: string) => (expanded.has(path) ? expanded.delete(path) : expanded.add(path))
 

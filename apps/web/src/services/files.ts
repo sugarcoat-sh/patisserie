@@ -300,13 +300,18 @@ export class Files {
     await this.desktop.openPath(host);
   }
 
+  /** The files a turn changed, if this device has asked before */
+  public async keptTurnChanges(thread: Thread, turnId: string): Promise<TurnChanges | null> {
+    return (await this.storage.get(`${thread.id}:${turnId}`)) ?? null;
+  }
+
   /** The files a turn changed, with lines added and removed (asked once per turn) */
   public turnChanges(thread: Thread, turnId: string): Promise<TurnChanges> {
     const key = `${thread.id}:${turnId}`;
     let changes = this.changes.get(key);
     if (!changes) {
       changes = (async () => {
-        const kept: TurnChanges | null = await this.storage.get(key);
+        const kept = await this.keptTurnChanges(thread, turnId);
         if (kept) return kept;
         const { files } = await (await this.rpc(thread.id)).call('thread.diff', { threadId: thread.id, turnId });
         const summary = summarizeChanges(files);

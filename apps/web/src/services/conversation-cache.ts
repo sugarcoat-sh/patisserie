@@ -37,6 +37,15 @@ export class ConversationCache {
     return new Set(keys.map((key) => (key.startsWith(PREFIX) ? key.slice(PREFIX.length, key.lastIndexOf('/')) : key)));
   }
 
+  /** The seq of the last event kept of a thread, 0 when there's none: how far this device is with it, without reading it all */
+  public async head(threadId: string): Promise<number> {
+    const kept = this.kept.get(threadId);
+    if (kept) return kept;
+    const last = (await this.storage.keys(piecesOf(threadId))).sort().at(-1);
+    const events = last ? ((await this.storage.get(last)) as Piece | null)?.events : (await this.storage.get(threadId)) as Envelope[] | null;
+    return events?.at(-1)?.seq ?? 0;
+  }
+
   /** What's kept of a thread, oldest first */
   public async load(threadId: string): Promise<Envelope[]> {
     const [whole, keys] = await Promise.all([this.storage.get(threadId) as Promise<Envelope[] | null>, this.storage.keys(piecesOf(threadId))]);

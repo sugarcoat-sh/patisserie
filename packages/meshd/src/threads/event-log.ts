@@ -88,8 +88,12 @@ export class EventLog {
   }
 
   public since(threadId: string, seq: number): Envelope[] {
-    return this.rows<{ body: string }>('SELECT body FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq', threadId, seq)
-      .map(({ body }) => JSON.parse(body))
+    return this.written(threadId, seq).map((body) => JSON.parse(body))
+  }
+
+  /** The same, each as the JSON it's kept as */
+  public written(threadId: string, seq: number): string[] {
+    return this.rows<{ body: string }>('SELECT body FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq', threadId, seq).map(({ body }) => body)
   }
 
   /** A turn's events, from its start; none when its start isn't kept */

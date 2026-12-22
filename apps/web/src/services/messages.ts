@@ -2,11 +2,12 @@ import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import {
   eventsChannel, fileInput, RpcError, turnUsage,
-  type Channel, type CompactionResult, type Envelope, type FileChange, type Item, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput,
+  type Channel, type CompactionResult, type Envelope, type FileChange, type Item, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type Subscribe, type TurnStatus, type TurnUsage, type Usage, type UserInput,
 } from "@patisserie/core";
 
 import { nextFrame } from "@/lib/next-frame";
 import { Projection, type PendingApprovals } from "@/lib/thread-projection";
+import { canUnpack, unpack } from "@/lib/unpack";
 import type { ComposerOptions } from "./composer";
 import { withTimeout, type Connections } from "./connections";
 import { ConversationCache } from "./conversation-cache";
@@ -181,7 +182,7 @@ type Stream = {
   opening: Promise<void> | null;
   /** Everything that had happened when the channel opened is here */
   synced: boolean;
-  /** Called once it is */
+  /** Called once it is, or once the channel has closed first */
   onsynced: Set<() => void>;
   /** The conversation all that adds up to */
   projection: Projection;
@@ -235,6 +236,18 @@ export type MessagesDeps = {
 }
 
 const RESUBSCRIBE_INTERVAL_MS = 5_000;
+/** What waits for a server that's offline tries for it every this many rounds: each try sends signals through the relays, which limit how many they take */
+const OFFLINE_ROUNDS = 6;
+/** A stream that closes while its server is still connected is opened again after this: long enough to tell it from the server going away */
+const REOPEN_MS = 100;
+/** How long a stream must have been open for that, so one that's closed each time it opens is left to the rounds */
+const REOPEN_AFTER_MS = 1_000;
+/** How many threads are kept up with besides the open one, of those opened last: going back and forth between a few finds them as they are */
+const KEEP_UP = 3;
+/** A thread that said something this recently is brought to this device once its agent is done, opened or not */
+const RECENT_MS = 7 * 24 * 60 * 60_000;
+/** How long bringing one may take before it's left until it's opened, or its server is back */
+const FETCH_TIMEOUT_MS = 30_000;
 /** How long after a thread's events start arriving they're written to this device, with those that came since */
 const SAVE_DELAY_MS = 1_000;
 /** How long reaching a node may take before a message goes to the outbox instead */
@@ -247,8 +260,9 @@ const SETTLE_MS = 5_000;
 const UPLOAD_PIECE = 4 * 1024 * 1024;
 
 /**
- * Every live thread's event stream, and the conversation it adds up to. Subscribing to all of them
- * (not just the open one) keeps statuses live in the thread list.
+ * Threads' event streams, and the conversation each adds up to. Only what's being looked at (and what
+ * a message is on its way to) is followed as it goes; how the others are doing, their servers say (see
+ * Threads). Recent ones are brought here when their agent is done, so they open at once, server or not
  */
 export class Messages {
   public readonly storage: BaseStorage;
@@ -280,6 +294,14 @@ export class Messages {
   private readonly revision = ref(0);
   /** Streams that have changed since the last frame: null when none has */
   private changes: Set<Stream> | null = null;
+  /** The threads opened last, latest first */
+  private readonly opened: Ref<string[]> = ref([]);
+  /** How far each thread was (its `headSeq`) when it was last brought here: it's tried once, until it goes further */
+  private readonly fetched = new Map<string, number>();
+  /** The thread being brought here */
+  private fetching: string | null = null;
+  /** Whether what's missing is asked for compressed: until something can't be unpacked */
+  private packed = canUnpack;
   private readonly saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Threads whose outbox is being sent, in order */
   private readonly pumping = new Map<string, Promise<void>>();
@@ -344,10 +366,21 @@ export class Messages {
       }
     }, { immediate: true });
 
-    watch(() => this.liveThreads().map((thread) => thread.id + thread.nodeId).join(), () => this.subscribeAll(), { immediate: true });
-    setInterval(() => {
-      this.subscribeAll();
+    watch(() => this.threads.activeThread.value?.id, (id) => {
+      if (id) this.opened.value = [id, ...this.opened.value.filter((other) => other !== id)].slice(0, KEEP_UP + 1);
+    }, { immediate: true });
+    // Another thread is opened, a server is back, or a thread is reached elsewhere: at once, not at the next round
+    watch(() => this.wanted().map((thread) => `${thread.id} ${thread.nodeId} ${this.connected(thread)}`).join(), () => this.keepUp(), { immediate: true });
+    watch(() => this.servers.servers.value.filter(({ state }) => state === 'connected').map(({ id }) => id), (now, before) => {
+      if (!now.some((id) => !before.includes(id))) return;
+      this.fetched.clear();
       this.pumpAll();
+    });
+    let rounds = 0;
+    setInterval(() => {
+      this.keepUp();
+      void this.fetchRecent();
+      this.pumpAll(++rounds % OFFLINE_ROUNDS !== 0);
     }, RESUBSCRIBE_INTERVAL_MS);
     // Back online: the outbox goes now, not at the next round
     if (typeof window !== 'undefined') window.addEventListener('online', () => this.pumpAll());
@@ -510,8 +543,13 @@ export class Messages {
     }
   }
 
-  private pumpAll(): void {
-    for (const threadId of Object.keys(this.outbox.entries.value)) void this.pump(threadId);
+  /** `connected`: only what's for servers that are, or may be in a moment */
+  private pumpAll(connected = false): void {
+    for (const threadId of Object.keys(this.outbox.entries.value)) {
+      const thread = this.threads.get(threadId);
+      if (connected && thread && this.servers.get(thread.serverId)?.state === 'offline') continue;
+      void this.pump(threadId);
+    }
   }
 
   /** Send a thread's messages on their way, oldest first, as far as they go now. Never fails: what can't go stays */
@@ -633,12 +671,18 @@ export class Messages {
     const stream = this.stream(thread.id);
     if (stream.synced) return;
     await this.subscribe(thread);
-    if (!stream.channel || stream.synced) return;
-    let done = () => {};
-    await withTimeout(new Promise<void>((resolve) => stream.onsynced.add(done = resolve)), CATCH_UP_TIMEOUT_MS).catch(() => {});
-    stream.onsynced.delete(done);
+    await this.untilSynced(stream, CATCH_UP_TIMEOUT_MS);
     // It had its chance: what's behind this message doesn't wait as well
     if (stream.channel) stream.synced = true;
+  }
+
+  /** Wait for a stream that was just opened to be all here, this long at most. Whether it is */
+  private async untilSynced(stream: Stream, ms: number): Promise<boolean> {
+    if (!stream.channel || stream.synced) return stream.synced;
+    let done = () => {};
+    await withTimeout(new Promise<void>((resolve) => stream.onsynced.add(done = resolve)), ms).catch(() => {});
+    stream.onsynced.delete(done);
+    return stream.synced;
   }
 
   /**
@@ -831,12 +875,81 @@ export class Messages {
     return this.connections.rpc(node, via);
   }
 
-  private liveThreads(): Thread[] {
-    return this.threads.threads.value.filter((thread) => !isDraft(thread) && thread.archivedAt === null);
+  private connected(thread: Thread): boolean {
+    return this.servers.get(thread.serverId)?.state === 'connected';
   }
 
-  private subscribeAll(): void {
-    for (const thread of this.liveThreads()) void this.subscribe(thread);
+  /**
+   * The threads to follow as they go: those opened last, those a message is on its way to, and every
+   * one on a server that doesn't say how its threads are doing, so the thread list still knows
+   */
+  private wanted(): Thread[] {
+    return this.threads.threads.value.filter((thread) => {
+      if (isDraft(thread)) return false;
+      if (this.outbox.of(thread.id).length) return true;
+      // An archived thread's server still has all of it, unless that's left to its container, which is suspended
+      if (thread.archivedAt !== null) return this.opened.value[0] === thread.id && !this.threads.route(thread).via;
+      return this.opened.value.includes(thread.id) || this.threads.quiet.value.has(thread.serverId);
+    });
+  }
+
+  /** Follow the threads that want it, and no others */
+  private keepUp(): void {
+    const wanted = this.wanted();
+    const ids = new Set(wanted.map(({ id }) => id));
+    for (const [threadId, { channel }] of this.streams) if (channel && !ids.has(threadId) && threadId !== this.fetching) void this.letGo(threadId);
+    // One that isn't connected is being dialed as it is (see Servers), as often as is reasonable
+    for (const thread of wanted) if (this.connected(thread)) void this.subscribe(thread);
+  }
+
+  /** Stop following a thread, and take it out of memory: what it said is kept on this device, and read again once it's wanted */
+  private async letGo(threadId: string): Promise<void> {
+    const stream = this.streams.get(threadId);
+    if (!stream) return;
+    stream.channel?.close();
+    this.closed(stream);
+    clearTimeout(this.saveTimers.get(threadId));
+    this.saveTimers.delete(threadId);
+    await this.cache.save(threadId, stream.events);
+    // Wanted again meanwhile
+    if (stream.channel || stream.opening || this.streams.get(threadId) !== stream) return;
+    this.streams.delete(threadId);
+    this.changed(stream);
+  }
+
+  /**
+   * Bring what recent threads have said since they were last here to this device, one at a time, the
+   * latest first. Only once the agent is done, so a long turn comes once, compressed, and not as it goes
+   */
+  private async fetchRecent(): Promise<void> {
+    if (this.fetching) return;
+    try {
+      for (let thread = await this.nextToFetch(); thread; thread = await this.nextToFetch()) {
+        this.fetching = thread.id;
+        await this.subscribe(thread);
+        await this.untilSynced(this.stream(thread.id), FETCH_TIMEOUT_MS);
+        if (!this.wanted().includes(thread)) await this.letGo(thread.id);
+      }
+    } finally {
+      this.fetching = null;
+    }
+  }
+
+  /** The thread to bring here next, once the open one is all here */
+  private async nextToFetch(): Promise<Thread | undefined> {
+    const open = this.threads.activeThread.value;
+    if (open && !isDraft(open) && this.connected(open) && !this.streams.get(open.id)?.synced) return undefined;
+    const followed = new Set(this.wanted());
+    const candidates = this.threads.threads.value
+      .filter((thread) => !isDraft(thread) && thread.archivedAt === null && !followed.has(thread) && this.connected(thread)
+        && thread.meta!.activity === 'idle' && thread.updatedAt > Date.now() - RECENT_MS && this.fetched.get(thread.id) !== thread.meta!.headSeq)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const thread of candidates) {
+      const { headSeq } = thread.meta!;
+      this.fetched.set(thread.id, headSeq);
+      if (await this.cache.head(thread.id) < headSeq) return thread;
+    }
+    return undefined;
   }
 
   /**
@@ -855,8 +968,7 @@ export class Messages {
       if (stream.route === route) return;
       // Subscribed where the thread was reached before (its container, through a server that has since updated)
       stream.channel.close();
-      stream.channel = null;
-      stream.synced = false;
+      this.closed(stream);
     }
     try {
       // Only what came after what's here already is asked for
@@ -864,17 +976,50 @@ export class Messages {
       const channel = await this.connections.channel(node, eventsChannel(thread.id), via);
       stream.channel = channel;
       stream.route = route;
-      channel.onmessage = (data) => this.receive(thread.id, stream, JSON.parse(String(data)));
+      const openedAt = Date.now();
+      this.listen(thread.id, stream, channel);
       void channel.closed.then(() => {
         if (stream.channel !== channel) return;
-        stream.channel = null;
-        stream.synced = false;
+        this.closed(stream);
         this.changed(stream);
+        // Its server moved to a direct connection, say: carry on from here
+        if (Date.now() - openedAt > REOPEN_AFTER_MS) setTimeout(() => this.keepUp(), REOPEN_MS);
       });
-      await channel.send(JSON.stringify({ sinceSeq: stream.events.at(-1)?.seq ?? 0 }));
+      await channel.send(JSON.stringify({ sinceSeq: stream.events.at(-1)?.seq ?? 0, ...(this.packed ? { batches: true } : {}) } satisfies Subscribe));
     } catch {
       // The node isn't reachable yet (a container may still be starting); the next round retries
     }
+  }
+
+  private closed(stream: Stream): void {
+    stream.channel = null;
+    stream.synced = false;
+    for (const done of stream.onsynced) done();
+  }
+
+  /** Take what comes down a thread's channel, in order: unpacking a batch takes a moment, and what's behind it waits */
+  private listen(threadId: string, stream: Stream, channel: Channel): void {
+    let unpacking: Promise<void> | null = null;
+    const take = (text: string) => {
+      const message = JSON.parse(text) as StreamMessage | StreamMessage[];
+      for (const each of Array.isArray(message) ? message : [message]) this.receive(threadId, stream, each);
+    };
+    channel.onmessage = (data) => {
+      if (typeof data === 'string' && !unpacking) return take(data);
+      const turn = (unpacking ?? Promise.resolve()).then(async () => {
+        const text = typeof data === 'string' ? data : await unpack(data);
+        // Closed, and perhaps open again: then all of this comes again
+        if (stream.channel === channel) take(text);
+      }).catch((error: unknown) => {
+        if (stream.channel !== channel) return;
+        console.warn('Couldn’t unpack part of a conversation, so it’s asked for as it is:', error);
+        this.packed = false;
+        channel.close();
+      }).then(() => {
+        if (unpacking === turn) unpacking = null;
+      });
+      unpacking = turn;
+    };
   }
 
   private receive(threadId: string, stream: Stream, message: StreamMessage): void {

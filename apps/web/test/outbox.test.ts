@@ -6,6 +6,7 @@ import { RpcError } from '@patisserie/core'
 import { Composer } from '../src/services/composer'
 import { Messages } from '../src/services/messages'
 import type { Thread } from '../src/services/threads'
+import { oneServer } from './fake-servers'
 import { MemoryDatabase } from './memory-storage'
 
 const options = { model: 'm', harness: 'codex', effort: 'medium', approval: 'auto' } as never
@@ -60,15 +61,16 @@ function setup(storage = new MemoryDatabase(), { inContainer = false, ids = true
   const threads = {
     threads: ref([thread]), activeThread: ref(thread), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), created: vi.fn(),
     applyActivity: (_id: string, activity: string) => void Object.assign(thread.meta!, { activity }),
-    route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
+    route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}), quiet: ref(new Set()),
   }
-  const messages = new Messages({ storage, threads: threads as never, servers: {} as never, connections: connections as never })
+  const servers = oneServer('s1')
+  const messages = new Messages({ storage, threads: threads as never, servers: servers as never, connections: connections as never })
   let seq = 0
   /** Down the thread's stream: an event, or a snapshot of what's under way */
   const stream = (message: object) => channels.at(-1)?.onmessage?.(JSON.stringify('activity' in message ? { type: 'snapshot', items: [], ...message } : { seq: ++seq, threadId: 't1', ts: seq, turnId: 'x', ...message }))
   const caughtUp = (activity = thread.meta!.activity as string) => stream({ activity })
   return {
-    thread, requests, messages, sent, server, storage, reached, threads, stream, caughtUp,
+    thread, requests, messages, sent, server, servers, storage, reached, threads, stream, caughtUp,
     /** The node puts a message in the thread */
     echo: (index = requests.length - 1) => stream({ type: 'item.completed', item: { id: ids ? requests[index]!.turnId : crypto.randomUUID(), kind: 'user_message', status: 'completed', content: requests[index]!.input } }),
   }
@@ -371,7 +373,7 @@ describe('a new thread’s first message', () => {
     }
     const threads = {
       threads: ref([thread]), activeThread: ref(thread), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(),
-      route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
+      route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}), quiet: ref(new Set()),
       // The container is starting: the thread is on its way to existing
       created: vi.fn(() => (thread.meta = { headSeq: 0, activity: 'starting' } as never)),
     }
@@ -381,7 +383,7 @@ describe('a new thread’s first message', () => {
       channel: vi.fn(async () => { throw new Error('No route') }),
       drop: vi.fn(),
     }
-    const servers = { get: () => ({ id: 's1', capabilities: ['spawn'] }) }
+    const servers = oneServer('s1', { capabilities: ['spawn'] })
     const deps = { storage, threads: threads as never, servers: servers as never, connections: connections as never }
 
     const before = new Messages(deps)
@@ -404,7 +406,7 @@ describe('a new thread’s first message', () => {
     }
     const threads = {
       threads: ref([thread]), activeThread: ref(thread), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn(),
-      route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
+      route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}), quiet: ref(new Set()),
     }
     const calls: string[] = []
     const connections = {
@@ -412,7 +414,7 @@ describe('a new thread’s first message', () => {
       channel: vi.fn(async () => { throw new Error('No route') }),
       drop: vi.fn(),
     }
-    const servers = { get: () => ({ id: 's1', capabilities: ['spawn'], info: { capabilities: ['spawn', 'resend'] } }) }
+    const servers = oneServer('s1', { capabilities: ['spawn'], info: { capabilities: ['spawn', 'resend'] } as never })
     const storage = new MemoryDatabase()
     const messages = new Messages({ storage, threads: threads as never, servers: servers as never, connections: connections as never })
     await messages.start()

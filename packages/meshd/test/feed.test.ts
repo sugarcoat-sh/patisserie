@@ -42,3 +42,24 @@ test('a child’s threads are passed on with the server folder the child works i
   expect(later.sent[1]).toEqual({ type: 'threads', node: 'child', threads: [meta], folder: '/code/app' })
   feed.stop()
 })
+
+test('an app gets only as much of a long reply as the list shows, and what’s kept has it all', async () => {
+  const store = new ChildLog(join(await mkdtemp(join(tmpdir(), 'feed-')), 'meshd.db'))
+  const children = new ChildThreads({ store })
+  const feed = new ThreadFeed('me', { ...threads, list: () => [{ ...meta, id: 'own', preview: 'x'.repeat(10_000) }] } as unknown as Threads, children)
+  const app = channel()
+  feed.serve(app.channel)
+  const child = channel()
+  children.attach(child.channel, 'child')
+  child.channel.onmessage(JSON.stringify({ type: 'threads', node: 'child', threads: [{ ...meta, preview: 'y'.repeat(10_000) }] }))
+  await vi.waitFor(() => expect(app.sent).toHaveLength(2), { timeout: 5_000 })
+  const later = channel()
+  feed.serve(later.channel)
+
+  const previews = [...app.sent, ...later.sent].flatMap((message) => (message.type === 'thread' ? [message.meta] : message.threads)).map(({ preview }) => preview.length)
+  expect(previews).toHaveLength(4)
+  expect(Math.max(...previews)).toBeLessThan(500)
+  // A thread that started it reports back with all of it
+  expect(children.meta('t')!.preview).toHaveLength(10_000)
+  feed.stop()
+})

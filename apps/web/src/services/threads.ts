@@ -1,6 +1,6 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
-import { RpcError, summarize, THREADS_CHANNEL, type Activity, type DeletedThread, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@patisserie/core";
+import { briefly, RpcError, summarize, THREADS_CHANNEL, type Activity, type DeletedThread, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@patisserie/core";
 
 import { keepSaved } from "@/lib/keep-saved";
 import { threadStatus } from "@/lib/thread-projection";
@@ -106,6 +106,8 @@ export class Threads {
 
   /** Servers whose `threads` channel is open (or opening) */
   private readonly following = new Set<string>();
+  /** Servers from before the `threads` channel: how their threads are doing is only heard from each thread's own stream */
+  public readonly quiet: Ref<Set<string>> = ref(new Set());
   /** Threads whose archive (or unarchive) is on its way to their node */
   private readonly archiveSending = new Set<string>();
   /** Threads whose deletion is on its way to their server */
@@ -491,6 +493,7 @@ export class Threads {
     try {
       const channel = await this.connections.channel(server.id, THREADS_CHANNEL);
       channel.onmessage = (data) => {
+        if (!heard) this.quiet.value.delete(server.id);
         heard = true;
         const message = JSON.parse(String(data)) as ThreadsMessage;
         if (message.type === 'threads' && message.deleted?.length) this.forgetDeleted(server.id, message.node, message.deleted);
@@ -498,7 +501,10 @@ export class Threads {
       };
       await channel.closed;
       // Closed without a word: a server from before the channel existed, so ask instead
-      if (!heard) await this.list(server);
+      if (!heard) {
+        await this.list(server);
+        this.quiet.value.add(server.id);
+      }
     } catch {
       // Unreachable for now; the cached threads stay
       failed = true;
@@ -549,7 +555,9 @@ export class Threads {
   }
 
   /** Take what a node reports. If the user is looking at the thread, new activity counts as seen */
-  private apply(thread: Thread, meta: ThreadMeta): Thread {
+  private apply(thread: Thread, reported: ThreadMeta): Thread {
+    // Cut here too: a server from before that sends the whole of the last reply, and so does what the thread's stream adds up to
+    const meta = briefly(reported);
     // Older than what we have (news that was overtaken on its way): it changes nothing
     if (thread.meta && meta.headSeq < thread.meta.headSeq) return thread;
     // Archived or unarchived here: that stands until the node has taken it

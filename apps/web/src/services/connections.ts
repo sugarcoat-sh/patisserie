@@ -159,12 +159,12 @@ export class Connections {
    * Is the connection to a node still alive? Asks it something small; if it doesn't answer in time,
    * the connection is dropped (and its peer closed), so the next `rpc` dials afresh
    */
-  public async verify(node: Pubkey): Promise<boolean> {
+  public async verify(node: Pubkey, ms = VERIFY_TIMEOUT_MS): Promise<boolean> {
     const client = this.clients.get(node);
     if (!client) return false;
     try {
-      const rpc = await withTimeout(client, VERIFY_TIMEOUT_MS);
-      await withTimeout(rpc.call('peer.info'), VERIFY_TIMEOUT_MS);
+      const rpc = await withTimeout(client, ms);
+      await withTimeout(rpc.call('peer.info'), ms);
       return true;
     } catch {
       this.drop(node);

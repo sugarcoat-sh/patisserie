@@ -25,6 +25,11 @@ hands back the same objects for messages with nothing new; replies are put on th
 (`src/lib/patch-blocks.ts`). A conversation is read from the device when it's opened, and written in
 pieces of a hundred events (`src/services/conversation-cache.ts`), so saving never copies a long one whole.
 
+Only the last few threads you opened, and those a message is on its way to, are followed as they go.
+What's said in any other from the last week is fetched once its agent is done, one thread at a time, so it
+opens at once and without its server. What the app missed comes compressed. The changes a turn made are
+only asked for when it's about to be seen, as that can wake the thread's container.
+
 A message is in the outbox (`src/services/outbox.ts`) from when it's sent until its thread shows it, so a
 lost connection, a reload or a server that's away loses none. Each has an id it's always sent with, and a
 server that keeps ids takes it once, so it's sent again whenever its answer was lost. To an older server

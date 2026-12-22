@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import {
   PAGE_STATE_MAX, RpcError, SECRET_NAME, pageCall, pageOf, summarize,
   type BackgroundTask, type Channel, type ChildMessage, type Compaction, type ContextUsage, type Decision, type DeletedThread, type Envelope, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
-  type Question, type QuestionAnswers, type RestoredThread, type SendResult, type StreamMessage, type Subscribe, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnModel, type TurnStatus, type UserInput,
+  type Question, type QuestionAnswers, type RestoredThread, type SendResult, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnModel, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
 import type { Credentials } from '../credentials'
@@ -18,6 +18,7 @@ import type { EventLog, WaitingTurn } from './event-log'
 import { PAGE_MAX_BYTES, pageTitle, type ShownPage } from './pages'
 import { recap } from './recap'
 import { ASK_WAIT_MS, cleanAnswers, describeAnswers, parseAskArgs, withoutSecrets } from './questions'
+import { Subscribers } from './subscribers'
 
 export type ThreadsDeps = {
   log: EventLog
@@ -55,6 +56,9 @@ export type ThreadsDeps = {
    */
   idleCompactMinTokens?: number
 }
+
+/** How long streamed text is gathered before it goes out: a couple of frames, too short to see */
+const DELTA_MS = 30
 
 /** How long `meshd request-secret` waits for the user before saying it's still waiting: inside a harness's usual command timeout (Claude Code's is 2 minutes) */
 export const SECRET_WAIT_MS = 100_000
@@ -119,7 +123,9 @@ type Thread = {
   received?: Set<string>
   /** Items still streaming, for subscribers who join partway through one */
   inProgress: Map<string, Item>
-  subscribers: Set<Channel>
+  subscribers: Subscribers
+  /** What has streamed in and not gone out yet: a reply comes a word or less at a time, and each on its own costs more to send than it says */
+  delta?: Pick<Extract<LiveEvent, { type: 'item.delta' }>, 'itemId' | 'field' | 'chunk'> & { timer: ReturnType<typeof setTimeout> }
   /** Deleted: nothing more is recorded of it, whatever its harness still says on its way out */
   deleted?: boolean
   /** The pages its agent showed, read from the log when first needed (`pagesOf`) */
@@ -370,9 +376,10 @@ export class Threads {
     thread.deleted = true
     thread.queued = []
     clearTimeout(thread.idleTimer)
+    clearTimeout(thread.delta?.timer)
     this.threads.delete(threadId)
     this.closeSession(thread)
-    for (const channel of thread.subscribers) channel.close()
+    thread.subscribers.close()
     const deleted = { id: threadId, deletedAt: Date.now() }
     this.deps.log.deleteThread(threadId, deleted.deletedAt)
     this.deletedThreads.set(threadId, deleted)
@@ -742,14 +749,12 @@ export class Threads {
     const thread = this.threads.get(threadId)
     if (!thread) return channel.close()
 
-    channel.onmessage = (data) => {
-      const { sinceSeq } = JSON.parse(String(data)) as Subscribe
-      // Replay and join in one synchronous step, so no event can slip between them
-      for (const event of this.deps.log.since(threadId, sinceSeq)) void channel.send(JSON.stringify(event))
-      void channel.send(JSON.stringify({ type: 'snapshot', items: [...thread.inProgress.values()], activity: thread.meta.activity } satisfies StreamMessage))
-      thread.subscribers.add(channel)
-    }
-    void channel.closed.then(() => thread.subscribers.delete(channel))
+    thread.subscribers.serve(channel, (sinceSeq) => {
+      if (thread.deleted) return undefined
+      // What's waiting to go out is in the snapshot already
+      this.sendDelta(thread)
+      return { events: this.deps.log.written(threadId, sinceSeq), now: { type: 'snapshot', items: [...thread.inProgress.values()], activity: thread.meta.activity } }
+    })
   }
 
   /**
@@ -761,6 +766,7 @@ export class Threads {
     // Replay and join in one synchronous step, so no event can slip between them
     for (const thread of this.threads.values()) {
       const threadId = thread.meta.id
+      this.sendDelta(thread)
       for (const event of this.deps.log.since(threadId, heads[threadId] ?? 0)) send({ type: 'event', event })
       send({ type: 'snapshot', threadId, items: [...thread.inProgress.values()], activity: thread.meta.activity })
     }
@@ -772,6 +778,7 @@ export class Threads {
     for (const thread of this.threads.values()) {
       thread.titleRequest?.abort()
       clearTimeout(thread.idleTimer)
+      clearTimeout(thread.delta?.timer)
       this.closeSession(thread)
     }
   }
@@ -823,7 +830,8 @@ export class Threads {
       } })
       if (handoff) thread.context = null
     }
-    this.append(thread, { type: 'turn.started', turnId, input, basedOn: thread.meta.headSeq, by, ...(compact ? { origin: 'compact' as const } : {}) })
+    // The message itself follows, with its images: they'd be kept, and sent to every device, twice
+    this.append(thread, { type: 'turn.started', turnId, input: input.map((part) => (part.type === 'image' ? { ...part, data: '' } : part)), basedOn: thread.meta.headSeq, by, ...(compact ? { origin: 'compact' as const } : {}) })
     const earlier = thread.unheard
     if (!compact) {
       this.append(thread, userMessage(turnId, turnId, input))
@@ -1190,6 +1198,8 @@ export class Threads {
     if (thread.deleted) return
     // Read the pages before a turn begins, if they haven't been: what the user left them in before it is for this turn's agent
     if (event.type === 'turn.started') this.pagesOf(thread)
+    // What was still to be said of an item that's done is in it whole
+    this.sendDelta(thread, event.type === 'item.completed' ? event.item.id : undefined)
     const { envelope, meta } = this.deps.log.record(thread.meta, event)
     thread.meta = meta
     if (thread.pages) this.notePage(thread.pages, event)
@@ -1200,28 +1210,45 @@ export class Threads {
     if (event.type === 'item.completed' && event.item.kind === 'user_message') thread.received?.add(event.item.id)
     if (event.type === 'item.started') thread.inProgress.set(event.item.id, structuredClone(event.item))
     if (event.type === 'item.completed') thread.inProgress.delete(event.item.id)
-    this.broadcast(thread, envelope)
+    thread.subscribers.send(envelope)
     for (const follower of this.followers) follower({ type: 'event', event: envelope })
     this.deps.onRecorded?.(thread.meta, envelope)
   }
 
   private live(thread: Thread, event: LiveEvent): void {
     if (thread.deleted) return
-    if (event.type === 'thread.activity') {
-      thread.meta = { ...thread.meta, activity: event.activity }
-      this.changed(thread)
-    } else applyDelta(thread.inProgress.get(event.itemId), event)
-    this.broadcast(thread, event)
+    if (event.type === 'item.delta') {
+      applyDelta(thread.inProgress.get(event.itemId), event)
+      const { delta } = thread
+      if (delta && delta.itemId === event.itemId && delta.field === event.field) delta.chunk += event.chunk
+      else {
+        this.sendDelta(thread)
+        thread.delta = { itemId: event.itemId, field: event.field, chunk: event.chunk, timer: setTimeout(() => this.sendDelta(thread), DELTA_MS) }
+      }
+      return
+    }
+    this.sendDelta(thread)
+    thread.meta = { ...thread.meta, activity: event.activity }
+    this.changed(thread)
+    this.stream(thread, event)
+  }
+
+  /** Send on what has streamed in since the last time, before anything else is said of the thread. `done`: an item that no longer needs it */
+  private sendDelta(thread: Thread, done?: string): void {
+    const { delta } = thread
+    if (!delta) return
+    thread.delta = undefined
+    clearTimeout(delta.timer)
+    if (delta.itemId !== done) this.stream(thread, { type: 'item.delta', itemId: delta.itemId, field: delta.field, chunk: delta.chunk })
+  }
+
+  private stream(thread: Thread, event: LiveEvent): void {
+    thread.subscribers.send(event)
     for (const follower of this.followers) follower({ type: 'live', threadId: thread.meta.id, event })
   }
 
   private changed(thread: Thread): void {
     for (const watcher of this.watchers) watcher(thread.meta)
-  }
-
-  private broadcast(thread: Thread, message: StreamMessage): void {
-    const data = JSON.stringify(message)
-    for (const channel of thread.subscribers) void channel.send(data)
   }
 
   private async checkpoint(thread: Thread, name: string): Promise<string | undefined> {
@@ -1253,7 +1280,7 @@ export class Threads {
   }
 
   private hold(meta: ThreadMeta): Thread {
-    const thread: Thread = { meta, session: null, sessionEnv: null, turn: null, queued: [], unheard: [], approvals: new Set(), inProgress: new Map(), subscribers: new Set() }
+    const thread: Thread = { meta, session: null, sessionEnv: null, turn: null, queued: [], unheard: [], approvals: new Set(), inProgress: new Map(), subscribers: new Subscribers() }
     this.threads.set(meta.id, thread)
     return thread
   }

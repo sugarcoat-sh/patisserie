@@ -34,6 +34,8 @@ const RECONNECT_MOST_MS = 5 * 60_000;
 const INFO_TIMEOUT_MS = 10_000;
 /** A connection that was lost is dialed again after this: whatever ended it is likely over in a moment, or not for a while */
 const REDIAL_MS = 300;
+/** A server that has just started answers this soon if we're connected to it already. Otherwise the connection is to the run before, and never will */
+const STARTED_VERIFY_MS = 1_000;
 
 export class Servers {
   public readonly mesh: Mesh;
@@ -96,8 +98,8 @@ export class Servers {
   private async cameUp(serverId: Pubkey): Promise<void> {
     if (!this.get(serverId)) return;
     this.backoff.delete(serverId);
-    // Said a while ago, perhaps, and it's connected already
-    if (this.get(serverId)?.state === 'connected' && await this.connections.verify(serverId)) return;
+    // Connected before it could say so, perhaps
+    if (this.get(serverId)?.state === 'connected' && await this.connections.verify(serverId, STARTED_VERIFY_MS)) return;
     await this.connect(serverId);
   }
 

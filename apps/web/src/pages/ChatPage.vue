@@ -40,7 +40,7 @@
           pan-y: the browser only scrolls this vertically, so horizontal swipes reach the router (drawer gesture).
           select-text: the gesture area turns selection off for everything inside it; the conversation needs it back
         -->
-        <div :key="thread?.id ?? 'none'" ref="scroller" class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto select-text" @scroll="onScroll">
+        <div :key="thread?.id ?? 'none'" ref="scroller" data-scroller class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto select-text" @scroll="onScroll">
           <!-- One box around whatever shows, so its growing (history arriving, streamed text, images loading) can be watched -->
           <div ref="content" class="flex min-h-full flex-col">
             <!-- No thread selected -->

@@ -396,12 +396,30 @@ export type LiveEvent =
   | { type: 'item.delta'; itemId: string; field: 'text' | 'output'; chunk: string }
   | { type: 'thread.activity'; activity: Activity }
 
+/** How much of a thread's `preview` goes to an app: it shows a line or three */
+const PREVIEW_LENGTH = 400
+
+/**
+ * A thread's summary as an app has it: the preview cut to what it shows, where the thread's own is the
+ * agent's whole reply. (A container says what its threads' are, so a missing one mustn't matter)
+ */
+export const briefly = (meta: ThreadMeta): ThreadMeta =>
+  meta.preview?.length > PREVIEW_LENGTH ? { ...meta, preview: `${meta.preview.slice(0, PREVIEW_LENGTH)}…` } : meta
+
 /*
  * The `events:<threadId>` channel. The subscriber opens it and sends `{ sinceSeq }`; the node replays
  * durable events after that seq, sends a snapshot of items still in progress, then streams live.
  * Closing the channel unsubscribes.
  */
-export type Subscribe = { sinceSeq: number }
+export type Subscribe = {
+  sinceSeq: number
+  /**
+   * The subscriber takes events in batches: a binary message is a JSON array of them, in order, compressed
+   * (zlib's format, `deflate` to a browser's DecompressionStream). What it's missing comes that way when
+   * there's much of it, and everything else as ever. A node from before batches sends each on its own
+   */
+  batches?: true
+}
 export type StreamMessage = Envelope | LiveEvent | { type: 'snapshot'; items: Item[]; activity: Activity }
 
 export const eventsChannel = (threadId: string) => `events:${threadId}`

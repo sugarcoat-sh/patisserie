@@ -6,6 +6,7 @@ import { RpcError } from '@patisserie/core'
 import { projectMessages } from '../src/lib/thread-projection'
 import { Messages } from '../src/services/messages'
 import type { Thread } from '../src/services/threads'
+import { oneServer } from './fake-servers'
 import { MemoryDatabase } from './memory-storage'
 
 /*
@@ -37,9 +38,9 @@ function setup({ uploads = true } = {}) {
   }
   const threads = {
     threads: ref([thread]), activeThread: ref(thread), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn(),
-    route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
+    route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}), quiet: ref(new Set()),
   }
-  const messages = new Messages({ storage: new MemoryDatabase(), threads: threads as never, servers: {} as never, connections: connections as never })
+  const messages = new Messages({ storage: new MemoryDatabase(), threads: threads as never, servers: oneServer('s1') as never, connections: connections as never })
   return { messages, calls }
 }
 
