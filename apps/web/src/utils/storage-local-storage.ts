@@ -27,8 +27,10 @@ export class StorageLocalStorage extends BaseStorage {
     localStorage.removeItem(fullKey);
   }
 
+  /** Its own keys only: the app's other stores share localStorage */
   public async clear(): Promise<void> {
-    localStorage.clear();
+    const own = Object.keys(localStorage).filter((key) => key.startsWith(`${this.prefix}:`));
+    for (const key of own) localStorage.removeItem(key);
   }
 
   public async has(key: string): Promise<boolean> {

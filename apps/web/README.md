@@ -15,6 +15,10 @@ npm test
 
 App state lives in class services, reached through `useAppService()`, rather than composables.
 
+Threads, conversations, drafts, unsent messages and what turns changed are kept on the device (localStorage
+and IndexedDB), so the app opens with them. Signing out reloads the app, which clears them all when it
+starts signed out; settings stay.
+
 Pages agents show run in a sandboxed frame (`src/lib/page-frame.ts`), filled with `srcdoc`, or a `blob:`
 URL in the desktop app, whose releases up to 0.1.3 refuse `about:srcdoc` as a place to go.
 

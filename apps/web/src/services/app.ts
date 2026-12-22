@@ -98,6 +98,12 @@ export class App {
     this.nostr = deps.nostr;
   }
 
+  /** Sign this device out, and start the app over: that clears what it kept of the account (see `from`), and what's in memory */
+  public async signOut(): Promise<void> {
+    await this.identity.signOut();
+    window.location.reload();
+  }
+
   /** `scene` and `pages` come from main.ts, so services never import page components */
   static async from(scene: Omit<NavigationDeps<PageName>, 'isDesktop'>): Promise<App> {
     const settingsStorage = new StorageLocalStorage('settings');
@@ -110,23 +116,29 @@ export class App {
     const identityStorage = new StorageLocalStorage('identity');
     const identity = await Identity.from({ storage: identityStorage, relays, settings, openRelays: (urls) => new RelayPool(urls) });
 
+    // What this device keeps of the account's threads: the list, conversations, drafts, messages not
+    // sent yet and what turns changed. Signed out, it's cleared before anything reads it, so whoever
+    // signs in next doesn't see it (cleared here, not as it signs out, when more may still be on its way in)
+    const threadsStorage = new StorageLocalStorage('threads');
+    const composerStorage = new StorageLocalStorage('composer');
+    const eventsStorage = new StorageIndexedDB('events');
+    const changesStorage = new StorageIndexedDB('changes');
+    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage].map((storage) => storage.clear()));
+
     const mesh = new Mesh({ relays, identity });
     const connections = new Connections({ relays, identity, mesh });
     const servers = new Servers({ mesh, connections });
     const vault = new Vault({ relays, identity, mesh, servers, connections });
     const pairing = new Pairing({ relays, identity, mesh, vault, settings });
 
-    const threadsStorage = new StorageLocalStorage('threads');
     const threads = await Threads.from({ storage: threadsStorage, servers, connections });
 
     const folders = new Folders({ servers, connections, threads, settings });
     const limits = new Limits({ servers, connections });
 
-    const eventsStorage = new StorageIndexedDB('events');
     const messages = await Messages.from({ storage: eventsStorage, threads, servers, connections });
     const usage = new UsageStats({ servers, connections, messages });
 
-    const composerStorage = new StorageLocalStorage('composer');
     const composer = await Composer.from({ storage: composerStorage, servers, threads });
 
     const dictation = await Dictation.from();
@@ -137,7 +149,7 @@ export class App {
     const perf = new Perf({ settings, scene: scene.scene });
 
     const desktop = new Desktop({ identity, mesh, settings });
-    const files = new Files({ storage: new StorageIndexedDB('changes'), threads, servers, connections, desktop, localCopy: (threadId, path) => messages.localCopy(threadId, path) });
+    const files = new Files({ storage: changesStorage, threads, servers, connections, desktop, localCopy: (threadId, path) => messages.localCopy(threadId, path) });
 
     const nostr = new Nostr({ relays, identity, mesh, connections });
 

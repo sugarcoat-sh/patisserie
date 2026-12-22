@@ -31,7 +31,7 @@
       <div class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center">
         <span class="flex min-w-0 flex-1 flex-col">
           <span class="text-sm font-medium">Sign out of this device</span>
-          <span class="text-sm text-muted-foreground">You’ll need another device or your account key to sign back in.</span>
+          <span class="text-sm text-muted-foreground">You’ll need another device or your account key to sign back in. Conversations stay on your servers; drafts and unsent messages on this device are deleted.</span>
         </span>
         <div class="flex shrink-0 gap-2">
           <template v-if="confirmingSignOut">
@@ -75,6 +75,6 @@ const confirmingSignOut = ref(false)
 const signOut = async () => {
   // Leave the app on the chat, so signing back in starts there
   await app.navigation.home()
-  await identity.signOut()
+  await app.signOut()
 }
 </script>
