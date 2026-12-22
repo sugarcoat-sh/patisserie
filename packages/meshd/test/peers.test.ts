@@ -2,7 +2,7 @@ import { afterAll, expect, test, vi } from 'vitest'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
-import { generateKeypair, Peers, RelayPool, type Keypair } from '@patisserie/core'
+import { generateKeypair, KIND, Peers, RelayPool, type Keypair } from '@patisserie/core'
 import { startRelay } from '@patisserie/core/dev-relay'
 
 import { sleep } from '../src/platform'
@@ -46,6 +46,33 @@ test('an offer heard too early is answered once the sender is known', async () =
   node.stop()
   dialer.stop()
 }, 10_000)
+
+test('a node that comes up while it’s being dialed is reached then: the offer goes again when it says so, and in a while if it doesn’t', async () => {
+  for (const announces of [true, false]) {
+    const [nodeKey, dialerKey] = [generateKeypair(), generateKeypair()]
+    const dialer = peers(dialerKey, () => false)
+    const up = vi.fn()
+    dialer.onup = up
+    dialer.start()
+    await vi.waitFor(() => expect(relay.subscribed(KIND.sealed, dialerKey.pubkey)).toBe(true))
+    const connected = dialer.connect(nodeKey.pubkey)
+    // The offer has come and gone
+    await sleep(700)
+
+    const started = Date.now()
+    const node = peers(nodeKey, () => true)
+    node.start()
+    await vi.waitFor(() => expect(relay.subscribed(KIND.sealed, nodeKey.pubkey)).toBe(true))
+    if (announces) await node.announce([dialerKey.pubkey])
+    expect((await connected).pubkey).toBe(nodeKey.pubkey)
+    if (announces) {
+      expect(Date.now() - started).toBeLessThan(2_500)
+      expect(up).toHaveBeenCalledExactlyOnceWith(nodeKey.pubkey)
+    }
+    node.stop()
+    dialer.stop()
+  }
+}, 30_000)
 
 test('two windows of the app on one device are both connected; one that dials again, or a node, replaces its last connection', async () => {
   const [nodeKey, deviceKey] = [generateKeypair(), generateKeypair()]

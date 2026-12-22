@@ -44,6 +44,7 @@ const INTERNAL_ERROR = -32603
 export class RpcClient<A extends Methods> {
   private readonly channel: Channel
   private readonly pending = new Map<number, { resolve: (result: unknown) => void; reject: (error: Error) => void }>()
+  private retired = false
   private nextId = 1
 
   public constructor(channel: Channel) {
@@ -79,12 +80,19 @@ export class RpcClient<A extends Methods> {
     this.channel.close()
   }
 
+  /** Close once the calls under way have been answered: something else takes the next ones */
+  public retire(): void {
+    this.retired = true
+    if (!this.pending.size) this.close()
+  }
+
   private settle(response: Response): void {
     const call = this.pending.get(response.id)
     if (!call) return
     this.pending.delete(response.id)
     if ('error' in response) call.reject(new RpcError(response.error.code, response.error.message))
     else call.resolve(response.result)
+    if (this.retired && !this.pending.size) this.close()
   }
 }
 

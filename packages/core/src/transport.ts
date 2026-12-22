@@ -241,7 +241,11 @@ class DataChannel implements Channel {
 /** An offer needs a data channel to negotiate the transport for all the others. This one carries nothing */
 const BOOTSTRAP_CHANNEL = 'bootstrap'
 const ICE_GATHER_TIMEOUT_MS = 2_000
+/** Once an address the outside can reach is known, how long others have to turn up before the description goes without them */
+const ICE_QUIET_MS = 150
 const CONNECT_TIMEOUT_MS = 30_000
+/** An offer without an answer goes again after these: relays don't keep it for a peer that was starting up as it went */
+const REPEAT_OFFER_MS = [4_000, 12_000, 22_000]
 
 /** One WebRTC connection to one peer */
 export class Peer {
@@ -340,23 +344,53 @@ export class Peer {
   /**
    * The local description once ICE candidates are in it. Sending one complete description, rather than
    * trickling candidates, keeps signaling to one message each way; with STUN only, gathering is quick.
+   * It's as good as complete once STUN has said how the outside sees us: what's left by then is often
+   * a network STUN can't be reached from (a VPN's, say), which would take all the time there is
    */
   private async gatheredDescription(): Promise<string> {
-    if (this.rtc.iceGatheringState !== 'complete') {
-      await Promise.race([
-        nextEvent(this.rtc, 'icegatheringstatechange').then(() => this.gatheredDescription()),
-        new Promise((resolve) => setTimeout(resolve, ICE_GATHER_TIMEOUT_MS)),
-      ])
+    const { rtc } = this
+    const reachable = (candidate: string) => candidate.includes(' typ srflx')
+    if (rtc.iceGatheringState !== 'complete') {
+      await new Promise<void>((resolve) => {
+        let quiet: ReturnType<typeof setTimeout> | undefined
+        const done = () => {
+          clearTimeout(quiet)
+          clearTimeout(limit)
+          rtc.removeEventListener('icegatheringstatechange', gathering)
+          rtc.removeEventListener('icecandidate', found)
+          resolve()
+        }
+        const settle = () => {
+          clearTimeout(quiet)
+          quiet = setTimeout(done, ICE_QUIET_MS)
+        }
+        const gathering = () => {
+          if (rtc.iceGatheringState === 'complete') done()
+        }
+        const found = ({ candidate }: RTCPeerConnectionIceEvent) => {
+          if (candidate && (quiet !== undefined || reachable(candidate.candidate))) settle()
+        }
+        const limit = setTimeout(done, ICE_GATHER_TIMEOUT_MS)
+        rtc.addEventListener('icegatheringstatechange', gathering)
+        rtc.addEventListener('icecandidate', found)
+        if (reachable(rtc.localDescription?.sdp ?? '')) settle()
+      })
     }
-    return this.rtc.localDescription!.sdp
+    return rtc.localDescription!.sdp
   }
 }
 
-/** `instance`, on an offer: see PeersDeps. A node from before it ignores it, and keeps only the latest connection */
-type Signal = { type: 'offer' | 'answer'; session: string; sdp: string; instance?: string }
+/**
+ * `instance`, on an offer: see PeersDeps. A node from before it ignores it, and keeps only the latest connection.
+ * `up`: the sender has just started (see `announce`); peers from before it ignore the whole signal
+ */
+type Signal = { type: 'offer' | 'answer'; session: string; sdp: string; instance?: string } | { type: 'up' }
+type Offer = Extract<Signal, { session: string }>
 
 type Dial = {
   session: string
+  /** Send the offer again: the peer has only just come up, and missed it */
+  repeat: () => void
   answer: (sdp: string) => void
   result: Promise<Peer>
   /** Both sides dialed at once and theirs won: finish with their connection instead */
@@ -394,6 +428,8 @@ export type PeersDeps = {
 export class Peers {
   /** Called once for each new connection, whichever side started it */
   public onpeer: ((peer: Peer) => void) | null = null
+  /** Called when a peer says it has just started: a connection to it from before is dead, whatever it looks like from here */
+  public onup: ((pubkey: Pubkey) => void) | null = null
 
   private readonly deps: PeersDeps
   /** Each peer's connections, the latest last: more than one only with a device that has the app open in several windows */
@@ -401,7 +437,7 @@ export class Peers {
   private readonly dials = new Map<Pubkey, Dial>()
   private readonly answeredSessions = new Set<string>()
   /** Offers from peers we couldn't accept yet, kept until `reconsider` or until they go stale */
-  private readonly held = new Map<string, { from: Pubkey; signal: Signal; sentAt: number }>()
+  private readonly held = new Map<string, { from: Pubkey; signal: Offer; sentAt: number }>()
   private readonly waiting = new Set<(peer: Peer) => void>()
   private stopped = false
   private stopListening: (() => void) | null = null
@@ -473,6 +509,11 @@ export class Peers {
     return this.dials.get(pubkey)?.result ?? this.dial(pubkey)
   }
 
+  /** Tell peers this one has just started, so those that were connected dial again now, rather than when they next try */
+  public async announce(to: Pubkey[]): Promise<void> {
+    await Promise.allSettled(to.map((pubkey) => this.signal(pubkey, { type: 'up' })))
+  }
+
   /** Open a channel to `target`, directly or through `via`, a peer that forwards for it (its parent) */
   public async open(target: Pubkey, label: string, via?: Pubkey): Promise<Channel> {
     if (!via) return (await this.connect(target)).open(label)
@@ -487,15 +528,17 @@ export class Peers {
     let yieldTo!: (incoming: Promise<Peer>) => void
     const answered = new Promise<string>((resolve) => (answer = resolve))
     const yielded = new Promise<Peer>((resolve) => (yieldTo = (incoming) => {
+      dial.repeat = () => {}
       peer.close()
       resolve(incoming)
     }))
 
-    const ours = exchange ? this.offerLocal(peer, session, exchange) : this.offer(peer, session, answered)
+    const dial: Dial = { session, answer, yieldTo, repeat: () => {}, result: undefined! }
+    const ours = exchange ? this.offerLocal(peer, session, exchange) : this.offer(peer, dial, answered)
     ours.catch(() => peer.close())
-    const result = Promise.race([ours, yielded]).finally(() => this.dials.delete(pubkey))
-    this.dials.set(pubkey, { session, answer, result, yieldTo })
-    return result
+    dial.result = Promise.race([ours, yielded]).finally(() => this.dials.delete(pubkey))
+    this.dials.set(pubkey, dial)
+    return dial.result
   }
 
   /** The runtime carries only the signed, sealed descriptions. The WebRTC connection then
@@ -503,7 +546,7 @@ export class Peers {
   private async offerLocal(peer: Peer, session: string, exchange: (offer: Event) => Promise<Event>): Promise<Peer> {
     const offer = seal({ type: 'offer', session, sdp: await peer.createOffer() }, this.deps.me, peer.pubkey)
     const answer = unseal(await exchange(offer), this.deps.me)
-    const signal = answer?.message as Signal
+    const signal = answer?.message as Offer
     if (answer?.from !== peer.pubkey || signal?.type !== 'answer' || signal.session !== session) throw new Error('Invalid child answer')
     await peer.acceptAnswer(signal.sdp)
     await peer.connected()
@@ -515,7 +558,7 @@ export class Peers {
   public async answerLocal(event: Event): Promise<Event> {
     const parent = this.deps.privateParent
     const offer = unseal(event, this.deps.me)
-    const signal = offer?.message as Signal
+    const signal = offer?.message as Offer
     if (!parent || offer?.from !== parent || Math.abs(now() - offer.sentAt) > SIGNAL_MAX_AGE_SECONDS
       || signal?.type !== 'offer' || this.answeredSessions.has(signal.session)) throw new Error('Invalid parent offer')
     this.answeredSessions.add(signal.session)
@@ -530,16 +573,27 @@ export class Peers {
     }
   }
 
-  private async offer(peer: Peer, session: string, answer: Promise<string>): Promise<Peer> {
-    await this.signal(peer.pubkey, { type: 'offer', session, sdp: await peer.createOffer(), ...(this.deps.instance ? { instance: this.deps.instance } : {}) })
+  private async offer(peer: Peer, dial: Dial, answer: Promise<string>): Promise<Peer> {
+    const offer: Offer = { type: 'offer', session: dial.session, sdp: await peer.createOffer(), ...(this.deps.instance ? { instance: this.deps.instance } : {}) }
+    await this.signal(peer.pubkey, offer)
+    // The same session, so a peer that has it already doesn't answer twice
+    dial.repeat = () => void this.signal(peer.pubkey, offer).catch(() => {})
+    const repeats = REPEAT_OFFER_MS.map((ms) => setTimeout(() => dial.repeat(), ms))
     // A peer that won't have us never answers, so don't wait forever
-    const noAnswer = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('No answer')), CONNECT_TIMEOUT_MS))
-    await peer.acceptAnswer(await Promise.race([answer, noAnswer]))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const noAnswer = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('No answer')), CONNECT_TIMEOUT_MS)))
+    try {
+      await peer.acceptAnswer(await Promise.race([answer, noAnswer]))
+    } finally {
+      dial.repeat = () => {}
+      for (const repeat of repeats) clearTimeout(repeat)
+      clearTimeout(timer)
+    }
     await peer.connected()
     return this.register(peer)
   }
 
-  private async answer(from: Pubkey, { session, sdp, instance }: Signal): Promise<Peer> {
+  private async answer(from: Pubkey, { session, sdp, instance }: Offer): Promise<Peer> {
     const peer = this.createPeer(from, false, instance)
     try {
       await this.signal(from, { type: 'answer', session, sdp: await peer.answerOffer(sdp) })
@@ -558,6 +612,10 @@ export class Peers {
     const signal = unsealed.message as Signal
     const dial = this.dials.get(from)
 
+    if (signal.type === 'up') {
+      dial?.repeat()
+      return this.onup?.(from)
+    }
     if (signal.type === 'answer') {
       if (dial?.session === signal.session) dial.answer(signal.sdp)
       return
@@ -572,7 +630,7 @@ export class Peers {
     this.answerOffer(from, signal)
   }
 
-  private answerOffer(from: Pubkey, signal: Signal): void {
+  private answerOffer(from: Pubkey, signal: Offer): void {
     this.answeredSessions.add(signal.session)
     const dial = this.dials.get(from)
     // Both sides dialed at once: the offer from the lower key wins

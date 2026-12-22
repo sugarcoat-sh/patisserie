@@ -101,3 +101,39 @@ test('the dialing peer waits for its initial stream before reporting readiness',
   await connected
   expect(ready).toHaveBeenCalledOnce()
 })
+
+test('an offer goes once an address the outside can reach is known, not when every network has answered', async () => {
+  vi.useFakeTimers()
+  try {
+    const offerAfter = async (candidates: [at: number, kind: string][], completeAt?: number) => {
+      const rtc = Object.assign(new EventTarget(), {
+        iceGatheringState: 'gathering', localDescription: { sdp: '' },
+        createDataChannel: () => new EventTarget(), createOffer: async () => ({}), setLocalDescription: async () => {},
+      })
+      for (const [at, kind] of candidates) {
+        setTimeout(() => {
+          const candidate = `candidate:1 1 udp 1 192.0.2.1 9 typ ${kind}`
+          rtc.localDescription.sdp += `a=${candidate}\n`
+          rtc.dispatchEvent(Object.assign(new Event('icecandidate'), { candidate: { candidate } }))
+        }, at)
+      }
+      if (completeAt !== undefined) setTimeout(() => {
+        rtc.iceGatheringState = 'complete'
+        rtc.dispatchEvent(new Event('icegatheringstatechange'))
+      }, completeAt)
+      const started = Date.now()
+      const offer = new Peer(generateKeypair().pubkey, rtc as unknown as RTCPeerConnection).createOffer()
+      let took = -1
+      void offer.then(() => (took = Date.now() - started))
+      await vi.advanceTimersByTimeAsync(5_000)
+      return { took, candidates: (await offer).split('\n').length - 1 }
+    }
+    // One network's STUN never answers: what came with the first that did, and just after, is enough
+    expect(await offerAfter([[5, 'host'], [80, 'srflx'], [180, 'srflx']])).toEqual({ took: 330, candidates: 3 })
+    // Nothing the outside can reach: others have all the time there is
+    expect(await offerAfter([[5, 'host'], [900, 'host']])).toEqual({ took: 2_000, candidates: 2 })
+    expect(await offerAfter([[5, 'host']], 40)).toEqual({ took: 40, candidates: 1 })
+  } finally {
+    vi.useRealTimers()
+  }
+})

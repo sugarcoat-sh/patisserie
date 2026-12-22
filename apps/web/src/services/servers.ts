@@ -32,6 +32,8 @@ const RECONNECT_INTERVAL_MS = 15_000;
 /** A server that keeps failing is tried less often, up to this: every attempt sends signals through the relays, which limit how many they take */
 const RECONNECT_MOST_MS = 5 * 60_000;
 const INFO_TIMEOUT_MS = 10_000;
+/** A connection that was lost is dialed again after this: whatever ended it is likely over in a moment, or not for a while */
+const REDIAL_MS = 300;
 
 export class Servers {
   public readonly mesh: Mesh;
@@ -84,6 +86,19 @@ export class Servers {
       });
       window.addEventListener('online', () => void this.recheck());
     }
+    // It has just started, so whatever we were waiting for from it won't come
+    this.connections.onup = (node) => void this.cameUp(node);
+    this.connections.onlost = (node) => void setTimeout(() => {
+      if (this.get(node)?.state === 'offline') void this.connect(node);
+    }, REDIAL_MS);
+  }
+
+  private async cameUp(serverId: Pubkey): Promise<void> {
+    if (!this.get(serverId)) return;
+    this.backoff.delete(serverId);
+    // Said a while ago, perhaps, and it's connected already
+    if (this.get(serverId)?.state === 'connected' && await this.connections.verify(serverId)) return;
+    await this.connect(serverId);
   }
 
   /** Check every connection, reconnecting the ones that turn out dead (and the ones already down) */

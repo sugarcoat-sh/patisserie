@@ -452,6 +452,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
 
   let permissions = Promise.resolve()
   let adopted = false
+  let announced = false
   const changed = (view: MeshSync['view']) => {
     peers.prune((pubkey) => view.isMember(pubkey))
     peers.reconsider()
@@ -463,6 +464,13 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       adopted = !adopted
       console.log(adopted ? 'Adopted: this node is part of the mesh.' : 'No longer part of the mesh.')
       onadopted?.(adopted)
+    }
+    // Devices connected to the last run still wait on it: told, they dial again now rather than when they next try
+    if (adopted && !announced && !config.parent) {
+      announced = true
+      setTimeout(() => {
+        if (!stopped) void peers.announce([...mesh.view.admins.keys()].slice(-ANNOUNCE_TO))
+      }, ANNOUNCE_DELAY_MS)
     }
   }
 
@@ -598,6 +606,9 @@ const PULL_CREDENTIALS_MS = 20_000
 
 /** A woken child is booting: after a first failed connection, wait this long and try once more */
 const WAKE_RETRY_DELAY_MS = 2_000
+/** Once a starting node has read the mesh, this long after it tells the account's devices it's up, and how many of them (the latest) at most */
+const ANNOUNCE_DELAY_MS = 500
+const ANNOUNCE_TO = 10
 
 /** What an agent is told about starting threads of its own */
 function spawnContext(cli: string, nodes: string[]): string {

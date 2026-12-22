@@ -14,7 +14,15 @@ export type ConnectionsDeps = {
 
 const DEFAULT_STUN = ['stun:stun.l.google.com:19302'];
 /** How long a live connection may take to answer a check */
-const VERIFY_TIMEOUT_MS = 5_000;
+const VERIFY_TIMEOUT_MS = 3_000;
+/**
+ * How long a direct connection is tried before one through another server is as well. Short, as going
+ * through another costs little: it moves to a direct one as soon as there is one
+ */
+const DIRECT_HEAD_START_MS = 2_000;
+/** A server reached through another is tried directly again after this, doubling to the most: the device may have changed networks */
+const DIRECT_RETRY_FIRST_MS = 60_000;
+const DIRECT_RETRY_MOST_MS = 30 * 60_000;
 
 /** `promise`, or a rejection once `ms` have passed */
 export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -40,6 +48,15 @@ export class Connections {
   private peers: Peers | null = null;
   private routes: Routes | null = null;
   private clients = new Map<Pubkey, Promise<RpcClient<Api>>>();
+  /** Channels (other than for calls) open through another server, by the node they reach */
+  private readonly detours = new Map<Pubkey, Set<Channel>>();
+  /** When each node reached through another server is next tried directly */
+  private readonly directRetries = new Map<Pubkey, ReturnType<typeof setTimeout>>();
+
+  /** Called when a server says it has just started: it's there now, and a connection from before is dead */
+  public onup: ((node: Pubkey) => void) | null = null;
+  /** Called when a connection that was up is lost, though nobody here dropped it */
+  public onlost: ((node: Pubkey) => void) | null = null;
 
   public constructor(deps: ConnectionsDeps) {
     this.relays = deps.relays;
@@ -53,7 +70,15 @@ export class Connections {
       this.clients.clear();
       this.states.value = {};
       this.relayedVia.value = {};
+      this.detours.clear();
+      for (const timer of this.directRetries.values()) clearTimeout(timer);
+      this.directRetries.clear();
     }, { immediate: true });
+
+    // On another network, what couldn't be reached directly may be
+    if (typeof window !== 'undefined') window.addEventListener('online', () => {
+      for (const node of this.directRetries.keys()) this.retryDirect(node, 0);
+    });
   }
 
   /** The RPC client for a node, connecting on first use. `via`: see `channel` */
@@ -64,20 +89,70 @@ export class Connections {
     this.states.value[node] = 'connecting';
     const client = this.channel(node, 'control', via).then((channel) => new RpcClient<Api>(channel));
     this.clients.set(node, client);
-
-    const lost = () => {
-      if (this.clients.get(node) === client) this.clients.delete(node);
-      this.states.value[node] = 'offline';
-      delete this.relayedVia.value[node];
-    };
     client.then((rpc) => {
+      // Dropped while it was being opened
+      if (this.clients.get(node) !== client) return;
       this.states.value[node] = 'connected';
-      const relays = this.routes?.relaysFor(via ?? this.mesh.view.value?.nodes.get(node)?.parent ?? node);
-      if (relays) this.relayedVia.value[node] = relays;
-      else delete this.relayedVia.value[node];
-      void rpc.closed.then(lost);
-    }, lost);
+      const reached = via ?? this.mesh.view.value?.nodes.get(node)?.parent ?? node;
+      const relays = this.routes?.relaysFor(reached);
+      if (relays) {
+        this.relayedVia.value[node] = relays;
+        this.retryDirect(reached);
+      } else delete this.relayedVia.value[node];
+      void rpc.closed.then(() => this.lost(node, client, true));
+    }, () => this.lost(node, client, false));
     return client;
+  }
+
+  /** The channel calls went over is gone, unless another has taken its place */
+  private lost(node: Pubkey, client: Promise<RpcClient<Api>>, wasUp: boolean): void {
+    if (this.clients.get(node) !== client) return;
+    this.clients.delete(node);
+    this.states.value[node] = 'offline';
+    delete this.relayedVia.value[node];
+    // The other end closes that channel only by going away. The connection under it can take a while to notice, and would swallow the next try
+    this.peers?.get(node)?.close();
+    if (wasUp) this.onlost?.(node);
+  }
+
+  /** Try a server that's reached through another one directly again, in a while: later each time it doesn't work */
+  private retryDirect(node: Pubkey, delay = DIRECT_RETRY_FIRST_MS): void {
+    clearTimeout(this.directRetries.get(node));
+    this.directRetries.set(node, setTimeout(() => {
+      this.directRetries.delete(node);
+      const { peers } = this;
+      if (!peers || !this.relayedVia.value[node]) return;
+      // Connected, `moveToDirect` does the rest
+      peers.connect(node).catch(() => {
+        if (this.peers === peers && this.relayedVia.value[node]) this.retryDirect(node, Math.min(Math.max(delay, DIRECT_RETRY_FIRST_MS / 2) * 2, DIRECT_RETRY_MOST_MS));
+      });
+    }, delay));
+  }
+
+  /**
+   * There's a direct connection to a server that was reached through another: what's open to it moves
+   * over. Calls under way finish where they are; streams are closed, and whoever had them opens them
+   * again, from where they left off
+   */
+  private async moveToDirect(node: Pubkey): Promise<void> {
+    clearTimeout(this.directRetries.get(node));
+    this.directRetries.delete(node);
+    const before = this.clients.get(node);
+    if (!before || !this.relayedVia.value[node]) return;
+    const direct = this.channel(node, 'control').then((channel) => new RpcClient<Api>(channel));
+    try {
+      const [rpc, old] = await Promise.all([direct, before]);
+      // Lost, or dropped, in the meantime
+      if (this.clients.get(node) !== before) return rpc.close();
+      this.clients.set(node, direct);
+      delete this.relayedVia.value[node];
+      void rpc.closed.then(() => this.lost(node, direct, true));
+      old.retire();
+      for (const channel of this.detours.get(node) ?? []) channel.close();
+    } catch {
+      // It didn't last: the way there was still works
+      this.retryDirect(node);
+    }
   }
 
   /**
@@ -112,9 +187,16 @@ export class Connections {
    * parent is already known; the mesh may not have the child's record yet, just after it's spawned.
    * Either way, through another server if this device can't connect directly
    */
-  public channel(node: Pubkey, label: string, via = this.mesh.view.value?.nodes.get(node)?.parent): Promise<Channel> {
-    if (!this.routes) return Promise.reject(new Error('Not signed in'));
-    return this.routes.open(node, label, via);
+  public async channel(node: Pubkey, label: string, via = this.mesh.view.value?.nodes.get(node)?.parent): Promise<Channel> {
+    const { routes } = this;
+    if (!routes) throw new Error('Not signed in');
+    const channel = await routes.open(node, label, via);
+    if (label !== 'control' && !via && routes.relaysFor(node)) {
+      const open = this.detours.get(node) ?? new Set();
+      this.detours.set(node, open.add(channel));
+      void channel.closed.then(() => open.delete(channel));
+    }
+    return channel;
   }
 
   private createRoutes(keys: DeviceKeys, peers: Peers): Routes {
@@ -123,6 +205,7 @@ export class Connections {
       peers,
       relays: () => relayNodes(this.mesh.view.value),
       neighbors: () => this.mesh.view.value?.neighbors ?? new Map(),
+      headStartMs: DIRECT_HEAD_START_MS,
     });
   }
 
@@ -136,6 +219,10 @@ export class Connections {
       // A client only dials out
       accept: () => false,
     });
+    peers.onpeer = (peer) => void this.moveToDirect(peer.pubkey);
+    peers.onup = (node) => {
+      if (this.mesh.view.value?.nodes.has(node)) this.onup?.(node);
+    };
     peers.start();
     return peers;
   }

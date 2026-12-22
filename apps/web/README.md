@@ -31,6 +31,11 @@ server that keeps ids takes it once, so it's sent again whenever its answer was 
 it isn't: the app looks for it in the thread once it's back, and otherwise asks the user. A message the
 thread turned down (something happened first) waits for the user too, and holds up what's behind it.
 
+A server that restarts says so to the account's devices, so the app is back on it in a moment (one from
+before that is found within half a minute). A server that can't be reached directly is reached through
+another, and the app moves to a direct connection when it gets one: it keeps trying, and tries again when
+the device changes networks.
+
 Each browser tab has a connection of its own to each server. Servers from before that keep only a
 device's latest, so with one of those, two tabs take it from each other in turn.
 

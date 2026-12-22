@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { RpcClient } from '../src/rpc'
 import type { Api } from '../src/api'
@@ -33,4 +33,20 @@ test('a call whose channel closes before its request goes out fails, and nothing
   } finally {
     process.off('unhandledRejection', onUnhandled)
   }
+})
+
+test('one that’s retired closes once the calls under way have their answers', async () => {
+  const channel = { ...closingChannel(), send: async () => {} } as Channel
+  const closed = vi.fn()
+  void channel.closed.then(closed)
+  const rpc = new RpcClient<Api>(channel)
+  const calls = [rpc.call('peer.info'), rpc.call('peer.info')]
+  await Promise.resolve()
+  rpc.retire()
+  channel.onmessage!(JSON.stringify({ jsonrpc: '2.0', id: 1, result: 'one' }))
+  expect(await calls[0]).toBe('one')
+  expect(closed).not.toHaveBeenCalled()
+  channel.onmessage!(JSON.stringify({ jsonrpc: '2.0', id: 2, result: 'two' }))
+  expect(await calls[1]).toBe('two')
+  await vi.waitFor(() => expect(closed).toHaveBeenCalled())
 })
