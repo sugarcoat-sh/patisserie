@@ -69,7 +69,7 @@ The Environment workflow runs the checks and builds the bundles in parallel. It 
 
 The image updates itself. Its entry point is a launcher (`src/updates/launcher.ts`) that runs the orchestrator, and the orchestrator checks the release feed (`MESHD_UPDATE_FEED`, else `https://patisserie.sugarcoat.sh/environment/`: the environment the desktop app installs) a minute after starting and every six hours (`src/updates/updater.ts`). A newer release is:
 
-1. downloaded, and checked against the manifest's SHA-256
+1. downloaded, and checked against the SHA-256 in the manifest, which has to be signed with Patisserie's key (`manifest.signed.json`, `src/updates/signature.ts`). A feed of your own isn't checked for a signature
 2. unpacked into `/var/lib/meshd/updates/versions/<version>`, beside the state (so it outlives the container), and its npm packages installed there for this platform
 3. given its thread image: the published image names it `patisserie-node:{version}`, filled in with the release running, so threads started after an update run the new release too. It's pulled before the switch, so a thread image that isn't published yet holds the update back rather than new threads
 4. run: once no thread on the orchestrator itself is working, it exits for the launcher to start the new release. What such a thread's agent left running in the background holds it up too, for six hours at most, unless you asked for the update. Threads in containers carry on; the app reconnects

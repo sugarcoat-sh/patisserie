@@ -6,11 +6,12 @@ import type { UpdateStatus } from '@patisserie/core'
 import type { Busy, Updater } from '@patisserie/meshd'
 
 import { badVersions, currentVersion, isInstalled, isNewer, readJson, releaseNumber, versionDir } from './layout'
+import { isSigned } from './signature'
 
 /*
  * An orchestrator updating itself from the release feed (the environment the desktop app installs:
  * manifest.json and meshd-<version>.tgz), so it keeps up without a new image being pulled. A new
- * release is downloaded and checked against the manifest, unpacked beside the orchestrator's state,
+ * release is downloaded and checked against the manifest, whose signature is checked first, unpacked beside the orchestrator's state,
  * and its npm packages installed for this platform; then the thread image of that release is made
  * ready, and the orchestrator restarts onto it (the launcher runs it) once no thread here is working.
  * Automatically, unless turned off; or when asked.
@@ -25,11 +26,17 @@ export type Manifest = {
   harnesses?: { claude?: string[] }
 }
 
+/** The manifest as it was signed, with its signature: one file, as two could be of different releases while a new one is published */
+export type SignedManifest = { manifest: string; signature: string }
+const SIGNED_MANIFEST = 'manifest.signed.json'
+
 export type SelfUpdaterDeps = {
   /** The release running now */
   current: string
   /** The folder the manifest is in (https://…/environment/) */
   feed: string
+  /** The key its manifests are signed with (see signature.ts). Without one they're taken as they are: a feed of the user's own */
+  key?: string
   /** Where releases are kept (see layout.ts) */
   dir: string
   /** The Node.js running this: a release that needs a newer one needs a new image */
@@ -180,10 +187,18 @@ export class SelfUpdater implements Updater {
 
   private async manifest(): Promise<Manifest> {
     const fetch = this.deps.fetch ?? globalThis.fetch
-    const url = new URL('manifest.json', this.feedUrl())
+    const { key } = this.deps
+    const url = new URL(key ? SIGNED_MANIFEST : 'manifest.json', this.feedUrl())
     const response = await fetch(url, { cache: 'no-store' })
     if (!response.ok) throw new Error(`The release feed (${url}) answered ${response.status}`)
-    const manifest = await response.json() as Manifest
+    let manifest = await response.json() as Manifest
+    if (key) {
+      const signed = manifest as unknown as SignedManifest
+      if (typeof signed?.manifest !== 'string' || !isSigned(Buffer.from(signed.manifest), signed.signature, key)) {
+        throw new Error(`The release at ${url} isn’t signed with Patisserie’s key, so it isn’t installed`)
+      }
+      manifest = JSON.parse(signed.manifest) as Manifest
+    }
     if (!manifest?.version || !manifest.package?.url || !manifest.package.sha256) throw new Error(`The release feed’s manifest (${url}) isn’t one`)
     return manifest
   }

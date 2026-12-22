@@ -5,6 +5,7 @@ import { configFromEnv, quietExperimentalWarnings, startMeshd, surviveRejections
 import { childImage, meshdCommand, runtimeFromEnv } from './runtimes'
 import { cli } from './runtimes/cli'
 import { RESTART_EXIT_CODE, updatesDir } from './updates/layout'
+import { RELEASE_KEY } from './updates/signature'
 import { SelfUpdater } from './updates/updater'
 
 /*
@@ -76,7 +77,7 @@ process.on('disconnect', () => void stop())
 function selfUpdater(runtime: ContainerRuntime | undefined, restart: () => void): SelfUpdater {
   return new SelfUpdater({
     current: VERSION,
-    feed: process.env.MESHD_UPDATE_FEED ?? 'https://patisserie.sugarcoat.sh/environment/',
+    ...(process.env.MESHD_UPDATE_FEED ? { feed: process.env.MESHD_UPDATE_FEED } : { feed: 'https://patisserie.sugarcoat.sh/environment/', key: RELEASE_KEY }),
     dir: updatesDir(),
     unpack: async (archive, into) => void await cli('tar', ['-xzf', archive, '-C', into]),
     install: async (folder) => void await cli('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: folder }),

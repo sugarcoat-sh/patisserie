@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import type { Busy } from '@patisserie/meshd'
 import { describe, expect, test, vi } from 'vitest'
 
 import { isNewer, RESTART_EXIT_CODE } from '../src/updates/layout'
+import { isSigned, RELEASE_KEY } from '../src/updates/signature'
 import { SelfUpdater, type Manifest, type SelfUpdaterDeps } from '../src/updates/updater'
 
 const temp = () => mkdtempSync(join(tmpdir(), 'updates-'))
@@ -29,7 +30,7 @@ test('releases compare by number; a build that isn’t one is older than any', (
 })
 
 /** A release feed, as the site serves it: a manifest and the package it names */
-function feed(version: string, { node = process.versions.node, minimum, tamper = false }: { node?: string; minimum?: number; tamper?: boolean } = {}) {
+function feed(version: string, { node = process.versions.node, minimum, tamper = false, signed }: { node?: string; minimum?: number; tamper?: boolean; signed?: (manifest: string) => object } = {}) {
   const root = temp()
   mkdirSync(join(root, 'package'))
   writeFileSync(join(root, 'package', 'orchestrator.mjs'), 'process.exit(0)\n')
@@ -46,6 +47,7 @@ function feed(version: string, { node = process.versions.node, minimum, tamper =
   const fetch = (async (url: URL | string) => {
     const path = new URL(url).pathname
     if (path.endsWith('/manifest.json')) return new Response(JSON.stringify(manifest))
+    if (path.endsWith('/manifest.signed.json') && signed) return new Response(JSON.stringify(signed(JSON.stringify(manifest))))
     if (path.endsWith(`/meshd-${version}.tgz`)) return new Response(bytes)
     return new Response('', { status: 404 })
   }) as typeof globalThis.fetch
@@ -70,6 +72,29 @@ function updater(overrides: Partial<SelfUpdaterDeps> & Pick<SelfUpdaterDeps, 'fe
   })
   return { updates, dir, calls }
 }
+
+/** A key as minisign has them, and what signs with it */
+function signer() {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const id = createHash('sha256').update(publicKey.export({ format: 'der', type: 'spki' })).digest().subarray(0, 8)
+  const pack = (algorithm: string, value: Buffer) => Buffer.from(`untrusted comment: x\n${Buffer.concat([Buffer.from(algorithm), id, value]).toString('base64')}\n`).toString('base64')
+  return {
+    key: pack('Ed', publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)),
+    sign: (text: string) => pack('ED', sign(null, createHash('blake2b512').update(text).digest(), privateKey)),
+  }
+}
+
+test('signatures made by the tool that signs releases hold for what was signed, and the key is the desktop app’s', () => {
+  // From \`tauri signer generate\` and \`tauri signer sign\`, with a key made for this
+  const key = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk0QjRFMUFGNTZDQTUyMzUKUldRMVVzcFdyK0cwbERGV1NYYXlHTEE1T0Y5cUtHQXNtN1oxZDFYaDZWck9naGx6N1JtMUdLT24K'
+  const signature = 'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRMVVzcFdyK0cwbE5YcUN5bGNLTk1mNXJaY3lITUt5eEM4V3BDRmZoNWU4UTAveUpLY05oT2pQNzUxa09tT0dTaVNRZUdSSzBWWDZ2blZIamVKRFFxM1ljRDdqWVJvK0FZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTc0ODA3CWZpbGU6bS5qc29uCXZlcnNpb246MC4xLjE2CkZBVXlvZjlvZWtkcCszYVhzUUdic1Zoa29XSVYxa1paVGtMa1RJMGFWYTNXa015ZTZCSmhpYjRGVlVDcExVL2t4ME5VTTN4dnFaZkptb29FZG5xTkFRPT0K'
+  const signed = Buffer.from('{\n  "version": "0.1.16"\n}\n')
+  expect(isSigned(signed, signature, key)).toBe(true)
+  expect(isSigned(Buffer.from('{\n  "version": "0.1.17"\n}\n'), signature, key)).toBe(false)
+  expect(isSigned(signed, signature, RELEASE_KEY)).toBe(false)
+  expect(isSigned(signed, 'nonsense', key)).toBe(false)
+  expect(RELEASE_KEY).toBe(readFileSync(join(import.meta.dirname, '..', '..', 'desktop', 'updater-key.pub'), 'utf8').trim())
+})
 
 describe('an orchestrator updating itself', () => {
   test('installs a newer release, gets its thread image ready, and restarts once no thread is working', async ({ onTestFinished }) => {
@@ -144,6 +169,24 @@ describe('an orchestrator updating itself', () => {
     expect(updates.status().error).toMatch(/checksum/)
     expect(existsSync(join(dir, 'current.json'))).toBe(false)
   })
+
+  test('takes only a release signed with the key it knows, when it knows one', async () => {
+    const [ours, other] = [signer(), signer()]
+    const check = async (signed?: (manifest: string) => object) => {
+      const { updates, dir } = updater({ fetch: feed('0.1.16', { signed }).fetch, key: ours.key })
+      await updates.apply()
+      await wait(() => ['failed', 'waiting', 'restarting'].includes(updates.status().state))
+      updates.stop()
+      return { ...updates.status(), installed: existsSync(join(dir, 'current.json')) }
+    }
+    expect(await check((manifest) => ({ manifest, signature: ours.sign(manifest) }))).toMatchObject({ latest: '0.1.16', installed: true })
+    const refused = { state: 'failed', installed: false, error: expect.stringMatching(/isn’t signed with Patisserie’s key/) }
+    expect(await check((manifest) => ({ manifest, signature: other.sign(manifest) }))).toMatchObject(refused)
+    expect(await check((manifest) => ({ manifest: manifest.replace('0.1.16', '0.1.17'), signature: ours.sign(manifest) }))).toMatchObject(refused)
+    expect(await check((manifest) => JSON.parse(manifest))).toMatchObject(refused)
+    // The unsigned manifest is there, for servers from before: it isn't fallen back on
+    expect(await check()).toMatchObject({ state: 'failed', installed: false, error: expect.stringMatching(/answered 404/) })
+  }, 20_000)
 
   test('a release for another Node.js needs a new image instead', async () => {
     const { fetch } = feed('0.1.16', { node: '24.1.0' })

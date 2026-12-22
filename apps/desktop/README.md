@@ -83,7 +83,7 @@ GitHub Pages: Settings → Pages → Source *GitHub Actions*, custom domain `pat
 
 ### Update signing
 
-Updates are signed with a minisign key pair (`npx tauri signer generate`). The public key is `updater-key.pub`, built into every app; the private key belongs in the `TAURI_SIGNING_PRIVATE_KEY` secret and somewhere safe. Losing it means installed apps can't be updated any more (they'd have to be reinstalled); replacing it the same. Apps only take an update signed for the version it announces, so an old release can't be passed off as new.
+Updates are signed with a minisign key pair (`npx tauri signer generate`). The public key is `updater-key.pub`, built into every app; the private key belongs in the `TAURI_SIGNING_PRIVATE_KEY` secret and somewhere safe. Losing it means installed apps can't be updated any more (they'd have to be reinstalled); replacing it the same. Apps only take an update signed for the version it announces, so an old release can't be passed off as new. The same key signs the environment's manifest (`tools/sign-environment.mjs`, run by the Environment workflow), which servers in Docker check before they update themselves. The desktop app doesn't check that one yet.
 
 ### Building a release by hand
 
