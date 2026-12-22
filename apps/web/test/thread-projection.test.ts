@@ -262,3 +262,20 @@ test('a compaction shows as its own line: mid-turn among the agent’s steps, an
   const done = projectMessages('t', [...events, at(30_000, { type: 'turn.completed', turnId: 'y', status: 'failed', error: 'Not enough messages to compact' })], new Map(), new Map())
   expect(done.at(-1)).toMatchObject({ compaction: true, parts: [{ type: 'notice', state: 'error' }], turn: { status: 'failed', error: 'Not enough messages to compact' } })
 })
+
+test('an item whose id an earlier session of the harness used already is one of its own', () => {
+  const reply = (text: string, status: Item['status'] = 'completed'): Item => ({ id: '1:0', kind: 'assistant_message', status, text })
+  const turn = (turnId: string, ts: number, text: string) => [
+    at(ts, { type: 'turn.started', turnId, input: [], basedOn: 0, by: 'me' }),
+    at(ts, { type: 'item.completed', turnId, item: user(`u-${turnId}`, `ask ${text}`) }),
+    at(ts, { type: 'item.started', turnId, item: reply('', 'in_progress') }),
+  ]
+  const events = [
+    ...turn('x', 1_000, 'one'), at(2_000, { type: 'item.completed', turnId: 'x', item: reply('first') }), at(2_000, { type: 'turn.completed', turnId: 'x', status: 'completed' }),
+    ...turn('y', 3_000, 'two'),
+  ]
+  // The second is still coming: what's streamed is its own, not the first one's
+  const messages = projectMessages('t', events, new Map([['1:0', reply('seco', 'in_progress')]]), new Map())
+  expect(messages.map((message) => message.parts[0])).toMatchObject([{ text: 'ask one' }, { text: 'first' }, { text: 'ask two' }, { text: 'seco' }])
+  expect(new Set(messages.map((message) => message.id)).size).toBe(4)
+})

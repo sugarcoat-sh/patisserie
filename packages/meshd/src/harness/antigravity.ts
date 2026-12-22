@@ -462,6 +462,11 @@ export class AcpItems {
   private text: { id: string; kind: 'assistant_message' | 'reasoning'; messageId: string | null | undefined; text: string } | null = null
   private readonly tools = new Map<string, { item: Item; call: ToolCall; sent: number }>()
   private plan: Item | null = null
+  /**
+   * Starts every id: the counts, and maybe agy's own ids for its calls, start over when agy is started
+   * again, and the thread keeps every item by its id
+   */
+  private readonly run = crypto.randomUUID().slice(0, 8)
   private count = 0
 
   public constructor(emit: (event: HarnessEvent) => void) {
@@ -484,7 +489,7 @@ export class AcpItems {
       case 'plan': {
         const steps = update.entries.map((entry) => ({ text: entry.content, status: entry.status === 'completed' ? 'done' as const : entry.status === 'in_progress' ? 'in_progress' as const : 'pending' as const }))
         const first = !this.plan
-        this.plan = { id: this.plan?.id ?? `plan:${++this.count}`, status: 'in_progress', kind: 'plan', steps }
+        this.plan = { id: this.plan?.id ?? `${this.run}:plan:${++this.count}`, status: 'in_progress', kind: 'plan', steps }
         return this.emit({ type: first ? 'item.started' : 'item.completed', item: this.plan })
       }
       case 'session_info_update':
@@ -520,7 +525,7 @@ export class AcpItems {
     }
     if (!this.text || this.text.kind !== kind || (messageId && this.text.messageId && messageId !== this.text.messageId)) {
       this.closeText()
-      this.text = { id: `${kind === 'assistant_message' ? 'message' : 'thought'}:${++this.count}`, kind, messageId, text: '' }
+      this.text = { id: `${this.run}:${kind === 'assistant_message' ? 'message' : 'thought'}:${++this.count}`, kind, messageId, text: '' }
       this.emit({ type: 'thread.activity', activity: 'thinking' })
       this.emit({ type: 'item.started', item: textItem(this.text, 'in_progress') })
     }
@@ -535,7 +540,7 @@ export class AcpItems {
   }
 
   private call(call: ToolCall): void {
-    const item = toolItem(call)
+    const item: Item = { ...toolItem(call), id: `${this.run}:${call.toolCallId}` }
     this.tools.set(call.toolCallId, { item, call, sent: 0 })
     this.emit({ type: 'thread.activity', activity: 'running_tool' })
     this.emit({ type: 'item.started', item })

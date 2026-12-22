@@ -170,7 +170,7 @@ describe('AntigravitySession', () => {
 
     const items = completed(events)
     expect(items.map((item) => item.kind)).toEqual(['reasoning', 'command', 'assistant_message'])
-    expect(items[1]).toMatchObject({ id: 'call-1', kind: 'command', command: 'ls', status: 'completed', output: 'a.txt\nb.txt', exitCode: 0 })
+    expect(items[1]).toMatchObject({ id: expect.stringMatching(/:call-1$/), kind: 'command', command: 'ls', status: 'completed', output: 'a.txt\nb.txt', exitCode: 0 })
     expect(items[2]).toMatchObject({ kind: 'assistant_message', text: 'Hello there.' })
     // The command's output streams as it grows, only what's new each time
     const output = events.flatMap((event) => (event.type === 'item.delta' && event.field === 'output' ? [event.chunk] : []))
@@ -203,10 +203,10 @@ describe('AntigravitySession', () => {
     const { session, events, waitFor, turnEnded } = start()
     session.send([{ type: 'text', text: 'edit' }])
     const asked = await waitFor((event) => event.type === 'approval.requested')
-    expect(asked).toMatchObject({ itemId: 'call-2', request: { tool: 'file_change', input: { paths: ['/work/notes.md'] } } })
+    expect(asked).toMatchObject({ itemId: expect.stringMatching(/:call-2$/), request: { tool: 'file_change', input: { paths: ['/work/notes.md'] } } })
     session.respond((asked as { approvalId: string }).approvalId, 'allow')
     expect(await turnEnded()).toMatchObject({ status: 'completed' })
-    expect(completed(events).find((item) => item.id === 'call-2')).toMatchObject({ kind: 'file_change', status: 'completed', changes: [{ path: '/work/notes.md', op: 'modify' }] })
+    expect(completed(events).find((item) => item.id.endsWith(':call-2'))).toMatchObject({ kind: 'file_change', status: 'completed', changes: [{ path: '/work/notes.md', op: 'modify' }] })
     // Just this once, not always
     expect(sent().find((call) => call.result?.outcome)?.result).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } })
     session.close()

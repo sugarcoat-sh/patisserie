@@ -17,12 +17,17 @@ export type PendingApprovals = Map<string, string>
 
 /** What goes in the conversation, in order: the agent's items, and its requests for secrets and questions */
 type Entry =
-  | { item: Item; at: number; turnId: string; completedAt?: number }
+  | { item: Item; id: string; at: number; turnId: string; completedAt?: number }
   | { secret: SecretPart; at: number; turnId: string }
   | { question: QuestionPart; at: number; turnId: string }
 
 export function projectMessages(threadId: string, events: Envelope[], live: Map<string, Item>, approvals: PendingApprovals): Message[] {
   const items = new Map<string, Entry>()
+  /**
+   * The entry each item id means now. Ids once started over whenever pi or Antigravity was started again:
+   * one that's done and starts anew in a later turn is another item, not the old one changed
+   */
+  const latest = new Map<string, string>()
   const turns = turnTimings(events)
   /** Turns the agent started itself: no message of the user's begins them, so their first reply says why */
   const woken = new Set<string>()
@@ -80,8 +85,14 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
       items.delete(`question:${early.requestId}`)
       asking.set(event.item.id, early)
     }
-    const at = items.get(event.item.id)?.at ?? event.ts
-    items.set(event.item.id, { item: event.item, at, turnId: event.turnId, completedAt: event.type === 'item.completed' ? event.ts : undefined })
+    let id = latest.get(event.item.id) ?? event.item.id
+    const known = items.get(id)
+    if (event.type === 'item.started' && known && 'item' in known && known.completedAt !== undefined && known.turnId !== event.turnId) {
+      id = `${event.item.id}@${event.turnId}`
+      latest.set(event.item.id, id)
+    }
+    const at = items.get(id)?.at ?? event.ts
+    items.set(id, { item: event.item, id, at, turnId: event.turnId, completedAt: event.type === 'item.completed' ? event.ts : undefined })
   }
 
   const messages: Message[] = []
@@ -104,14 +115,15 @@ export function projectMessages(threadId: string, events: Envelope[], live: Map<
       lastOfTurn.set(entry.turnId, message)
       continue
     }
-    const { item, at, turnId, completedAt } = entry
+    const { item, id, at, turnId, completedAt } = entry
     const ended = turns.get(turnId)?.ended
-    const current = settled(live.get(item.id) ?? item, ended)
+    const streaming = (latest.get(item.id) ?? item.id) === id ? live.get(item.id) : undefined
+    const current = settled(streaming ?? item, ended)
     if (current.kind === 'user_message') {
       messages.push({ id: item.id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'user', parts: current.content.map(inputPart), createdAt: at })
     } else {
       const last = messages.at(-1)
-      const message = last?.role === 'assistant' && last.turnId === turnId ? last : reply(item.id, at, turnId)
+      const message = last?.role === 'assistant' && last.turnId === turnId ? last : reply(id, at, turnId)
       const question = asking.get(item.id)
       if (question) message.parts.push(expired(question, ended))
       // An approval can't still be waiting once its turn is over

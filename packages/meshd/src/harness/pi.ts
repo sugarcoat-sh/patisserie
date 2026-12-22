@@ -83,9 +83,17 @@ class PiSession implements HarnessSession {
 
   private readonly process: Promise<JsonlProcess>
   private streaming = false
+  /** It has a prompt it hasn't finished with, whether or not it has said it's streaming */
+  private busy = false
   private interrupting = false
-  /** pi's messages carry no ids, so items are named by message number and content index */
+  /**
+   * pi's messages carry no ids, so items are named by message number and content index, within this
+   * session of ours: the count starts over when pi is started again, and the thread keeps every item by its id
+   */
+  private readonly run = crypto.randomUUID().slice(0, 8)
   private messageCount = 0
+  /** The last message on its way to pi, which the next waits for: of two prompts at once, pi refuses the second */
+  private sending: Promise<void> = Promise.resolve()
   /** Running tools: their started item, and how much of their output has been streamed */
   private readonly tools = new Map<string, { item: Item; sent: number }>()
 
@@ -116,10 +124,22 @@ class PiSession implements HarnessSession {
   public send(input: UserInput[]): void {
     const message = input.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n\n')
     const images = input.flatMap((part) => (part.type === 'image' ? [{ type: 'image' as const, data: part.data, mimeType: part.mimeType }] : []))
-    void this.process.then(async (process) => {
-      const response = await command(process, this.streaming ? { type: 'steer', message, images } : { type: 'prompt', message, images })
+    const steer = { type: 'steer', message, images } as const
+    this.sending = this.sending.then(async () => {
+      const process = await this.process
+      if (this.streaming) return void await command(process, steer)
+      // pi may have the last message, and be about to start on it, before it says so: then this one steers too
+      const { busy } = this
+      this.busy = true
+      const response = await command(process, { type: 'prompt', message, images, streamingBehavior: 'steer' })
+      if (response.success) return
+      // A pi from before it could be told that refuses instead
+      if (busy) return void await command(process, steer)
       // Refused before it started (no model set up, say): there will be no agent_end, so end the turn here
-      if (!response.success && !this.streaming) this.events.push({ type: 'turn.ended', status: 'failed', error: response.error })
+      this.busy = false
+      this.events.push({ type: 'turn.ended', status: 'failed', error: response.error })
+    }).catch(() => {
+      // It couldn't start, or has exited: its events have ended, and say so
     })
   }
 
@@ -143,6 +163,7 @@ class PiSession implements HarnessSession {
         return this.events.push({ type: 'thread.activity', activity: 'requesting' })
       case 'agent_end':
         this.streaming = false
+        this.busy = false
         this.events.push(this.turnEnded(event.messages))
         this.interrupting = false
         return
@@ -185,7 +206,7 @@ class PiSession implements HarnessSession {
   }
 
   private fromStream(event: AssistantEvent): void {
-    const id = 'contentIndex' in event ? `${this.messageCount}:${event.contentIndex}` : ''
+    const id = 'contentIndex' in event ? `${this.run}:${this.messageCount}:${event.contentIndex}` : ''
     switch (event.type) {
       case 'text_start':
       case 'thinking_start':
