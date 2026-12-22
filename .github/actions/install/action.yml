@@ -1,11 +1,26 @@
 name: Install workspace
 description: Install the pinned workspace dependencies with the npm download cache
+inputs:
+  reuse:
+    description: Take them as an earlier run with the same lockfile installed them. For checks only; what's released is installed afresh
+    default: 'false'
 runs:
   using: composite
   steps:
+    # Only ever an exact match, so nothing is left over from another lockfile
+    - uses: actions/cache@v4
+      id: installed
+      if: inputs.reuse == 'true'
+      with:
+        path: |
+          node_modules
+          apps/*/node_modules
+          packages/*/node_modules
+        key: installed-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('package-lock.json') }}
     - uses: actions/setup-node@v4
       with:
         node-version: 22
-        cache: npm
-    - run: npm ci --prefer-offline --no-audit --no-fund
+        cache: ${{ steps.installed.outputs.cache-hit != 'true' && 'npm' || '' }}
+    - if: steps.installed.outputs.cache-hit != 'true'
+      run: npm ci --prefer-offline --no-audit --no-fund
       shell: bash

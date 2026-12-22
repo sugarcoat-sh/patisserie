@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A pull request pushed to again: only its latest is worth checking. Everything on main is, and every release
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -19,4 +24,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/install
+        with:
+          reuse: 'true'
       - run: npm run ${{ matrix.script }}
