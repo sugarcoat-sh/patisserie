@@ -38,7 +38,7 @@ An npm workspace with one lockfile at the root. Everything is TypeScript run as 
 
 **Home files** (`HomeFile` in `core/src/vault.ts`, `meshd/src/home-files.ts`). Vault files at `~/…` paths (harness config such as `~/.claude/settings.json`), optionally limited to folders, travel like secrets (`creds.push`, `creds.pull`). A node writes them over its home folder before each harness starts, but only when `MESHD_ISOLATED=1`. A spawner sets that only for runtimes with `isolated` (Docker and Apple, not host), so a node running as the user never touches the user's own home folder.
 
-**Connections.** `Peers` keeps one long-lived WebRTC connection per pair of peers, with labelled channels on top:
+**Connections.** `Peers` keeps one long-lived WebRTC connection per pair of peers (a node keeps one per window of the app on a device, whose offers say which they're from: `instance`), with labelled channels on top:
 - `control`: JSON-RPC typed by `Api` in `core/src/api.ts`
 - `events:<threadId>`: a thread's stream. The subscriber sends `{ sinceSeq }`, then gets a replay of durable events, then a `snapshot` of in-progress items, then live events.
 - `threads`: the live thread list for a node and its children

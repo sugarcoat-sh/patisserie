@@ -25,6 +25,9 @@ server that keeps ids takes it once, so it's sent again whenever its answer was 
 it isn't: the app looks for it in the thread once it's back, and otherwise asks the user. A message the
 thread turned down (something happened first) waits for the user too, and holds up what's behind it.
 
+Each browser tab has a connection of its own to each server. Servers from before that keep only a
+device's latest, so with one of those, two tabs take it from each other in turn.
+
 Pages agents show run in a sandboxed frame (`src/lib/page-frame.ts`), filled with `srcdoc`, or a `blob:`
 URL in the desktop app, whose releases up to 0.1.3 refuse `about:srcdoc` as a place to go.
 

@@ -130,6 +130,7 @@ export class Connections {
     const peers = new Peers({
       me: keys.device,
       relays: this.relays,
+      instance: crypto.randomUUID(),
       createConnection: (config) => new RTCPeerConnection(config),
       iceServers: () => (this.mesh.view.value?.settings?.stun ?? DEFAULT_STUN).map((urls) => ({ urls })),
       // A client only dials out

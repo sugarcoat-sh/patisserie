@@ -246,6 +246,8 @@ const CONNECT_TIMEOUT_MS = 30_000
 /** One WebRTC connection to one peer */
 export class Peer {
   public readonly pubkey: Pubkey
+  /** Which of the peer's windows dialed, if it said (see PeersDeps' `instance`) */
+  public readonly instance?: string
   public readonly closed: Promise<void>
 
   private readonly rtc: RTCPeerConnection
@@ -253,8 +255,9 @@ export class Peer {
   private readonly incoming = new Mailbox<Channel>()
   private markClosed!: () => void
 
-  public constructor(pubkey: Pubkey, rtc: RTCPeerConnection) {
+  public constructor(pubkey: Pubkey, rtc: RTCPeerConnection, instance?: string) {
     this.pubkey = pubkey
+    this.instance = instance
     this.rtc = rtc
     this.closed = new Promise((resolve) => (this.markClosed = resolve))
     rtc.ondatachannel = ({ channel }) => {
@@ -349,7 +352,8 @@ export class Peer {
   }
 }
 
-type Signal = { type: 'offer' | 'answer'; session: string; sdp: string }
+/** `instance`, on an offer: see PeersDeps. A node from before it ignores it, and keeps only the latest connection */
+type Signal = { type: 'offer' | 'answer'; session: string; sdp: string; instance?: string }
 
 type Dial = {
   session: string
@@ -361,10 +365,17 @@ type Dial = {
 
 /** Offers older than this are replays, or too stale to answer */
 const SIGNAL_MAX_AGE_SECONDS = 60
+/** Connections kept with one device, one per window of the app: a window that was reloaded leaves its last one behind for a moment */
+const MAX_INSTANCES = 8
 
 export type PeersDeps = {
   me: Keypair
   relays: Relays
+  /**
+   * Set by the app, whose windows (browser tabs) on a device all share its key: a random name for this
+   * one, so a node keeps a connection with each. Without it, a new connection replaces the last
+   */
+  instance?: string
   /** An isolated child waits for this parent. It neither subscribes nor dials over Nostr. */
   privateParent?: Pubkey
   /** Local signaling, when the runtime can reach this child directly */
@@ -385,7 +396,8 @@ export class Peers {
   public onpeer: ((peer: Peer) => void) | null = null
 
   private readonly deps: PeersDeps
-  private readonly connections = new Map<Pubkey, Peer>()
+  /** Each peer's connections, the latest last: more than one only with a device that has the app open in several windows */
+  private readonly connections = new Map<Pubkey, Peer[]>()
   private readonly dials = new Map<Pubkey, Dial>()
   private readonly answeredSessions = new Set<string>()
   /** Offers from peers we couldn't accept yet, kept until `reconsider` or until they go stale */
@@ -408,11 +420,11 @@ export class Peers {
   public stop(): void {
     this.stopped = true
     this.stopListening?.()
-    for (const peer of this.connections.values()) peer.close()
+    for (const peers of this.connections.values()) for (const peer of peers) peer.close()
   }
 
   public get(pubkey: Pubkey): Peer | undefined {
-    return this.connections.get(pubkey)
+    return this.connections.get(pubkey)?.at(-1)
   }
 
   /** Everyone we hold a connection with right now */
@@ -436,12 +448,12 @@ export class Peers {
 
   /** Drop connections to peers that may no longer connect, e.g. after a revocation */
   public prune(allowed: (pubkey: Pubkey) => boolean): void {
-    for (const [pubkey, peer] of this.connections) if (!allowed(pubkey)) peer.close()
+    for (const [pubkey, peers] of this.connections) if (!allowed(pubkey)) for (const peer of peers) peer.close()
   }
 
   /** The connection to `pubkey`, reusing the one we have or one already being dialed */
   public connect(pubkey: Pubkey): Promise<Peer> {
-    const peer = this.connections.get(pubkey)
+    const peer = this.get(pubkey)
     if (peer) return Promise.resolve(peer)
     if (this.deps.privateParent) {
       if (pubkey !== this.deps.privateParent) return Promise.reject(new Error('Only the parent can connect to this child'))
@@ -519,7 +531,7 @@ export class Peers {
   }
 
   private async offer(peer: Peer, session: string, answer: Promise<string>): Promise<Peer> {
-    await this.signal(peer.pubkey, { type: 'offer', session, sdp: await peer.createOffer() })
+    await this.signal(peer.pubkey, { type: 'offer', session, sdp: await peer.createOffer(), ...(this.deps.instance ? { instance: this.deps.instance } : {}) })
     // A peer that won't have us never answers, so don't wait forever
     const noAnswer = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('No answer')), CONNECT_TIMEOUT_MS))
     await peer.acceptAnswer(await Promise.race([answer, noAnswer]))
@@ -527,8 +539,8 @@ export class Peers {
     return this.register(peer)
   }
 
-  private async answer(from: Pubkey, { session, sdp }: Signal): Promise<Peer> {
-    const peer = this.createPeer(from)
+  private async answer(from: Pubkey, { session, sdp, instance }: Signal): Promise<Peer> {
+    const peer = this.createPeer(from, false, instance)
     try {
       await this.signal(from, { type: 'answer', session, sdp: await peer.answerOffer(sdp) })
       await peer.connected()
@@ -575,20 +587,25 @@ export class Peers {
       peer.close()
       throw new Error('Stopped')
     }
-    const previous = this.connections.get(peer.pubkey)
-    this.connections.set(peer.pubkey, peer)
+    const { pubkey, instance } = peer
+    const before = this.connections.get(pubkey) ?? []
+    // Other windows of the app on the same device keep theirs
+    const others = before.filter((other) => instance && other.instance && other.instance !== instance).slice(1 - MAX_INSTANCES)
+    this.connections.set(pubkey, [...others, peer])
     void peer.closed.then(() => {
-      if (this.connections.get(peer.pubkey) === peer) this.connections.delete(peer.pubkey)
+      const left = (this.connections.get(pubkey) ?? []).filter((other) => other !== peer)
+      if (left.length) this.connections.set(pubkey, left)
+      else this.connections.delete(pubkey)
     })
-    // A fresh offer from a peer we're connected to means it restarted: the old connection is dead
-    previous?.close()
+    // Otherwise a fresh offer from a peer we're connected to means it restarted: the old connection is dead
+    for (const other of before) if (!others.includes(other)) other.close()
     this.onpeer?.(peer)
     for (const ready of this.waiting) ready(peer)
     return peer
   }
 
-  private createPeer(pubkey: Pubkey, local = false): Peer {
-    return new Peer(pubkey, this.deps.createConnection({ iceServers: local ? [] : this.deps.iceServers() }))
+  private createPeer(pubkey: Pubkey, local = false, instance?: string): Peer {
+    return new Peer(pubkey, this.deps.createConnection({ iceServers: local ? [] : this.deps.iceServers() }), instance)
   }
 
   private async signal(to: Pubkey, signal: Signal): Promise<void> {
