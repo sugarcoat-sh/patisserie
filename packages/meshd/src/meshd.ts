@@ -14,7 +14,7 @@ import {
 import { Directory, PARENT_VIEW, parentView } from './directory'
 import { NostrCleaner } from './nostr-cleanup'
 import { createChannelRouter } from './channels'
-import { VERSION, type MeshdConfig } from './config'
+import { dropKeys, VERSION, type MeshdConfig } from './config'
 import { Credentials } from './credentials'
 import { PlanLimits } from './limits'
 import { Delegation } from './delegation'
@@ -118,6 +118,7 @@ export type Meshd = {
 
 export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}): Promise<Meshd> {
   const { onadopted, updater } = options
+  dropKeys()
   const antigravity = config.bridge ? undefined : await antigravityFolder(config, options.runtime)
   // agy makes what it needs in it, but not the folder itself
   if (antigravity) await mkdir(antigravity.here, { recursive: true, mode: 0o700 }).catch(() => undefined)

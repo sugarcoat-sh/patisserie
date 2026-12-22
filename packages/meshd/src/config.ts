@@ -133,6 +133,18 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
   }
 }
 
+/** What only meshd is to read: this node's keys, and its first thread's prompt (which can be long) */
+const OWN = ['MESHD_NODE_KEY', 'MESHD_SSH_KEY', 'MESHD_MESH_KEY', 'MESHD_BOOT_THREAD']
+
+/**
+ * Take them out of the environment once the config has them. Harnesses get a copy of meshd's own, so an
+ * agent that ran `env` put this node's keys in its conversation, and so with the model's provider. (Not a
+ * boundary against the agent: where it runs as the same user as meshd, it can still go and find them.)
+ */
+export function dropKeys(env: Record<string, string | undefined> = process.env): void {
+  for (const name of OWN) delete env[name]
+}
+
 /** The run dir on its own, for the CLI commands that only need to find the running meshd */
 export function runDirFromEnv(env: Record<string, string | undefined> = process.env): string {
   if (env.MESHD_RUN_DIR) return env.MESHD_RUN_DIR
