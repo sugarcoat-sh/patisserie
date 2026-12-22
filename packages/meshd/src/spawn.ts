@@ -58,6 +58,8 @@ export interface ContainerRuntime {
   resume?(node: Pubkey): Promise<void>
   /** Have an image ready to run threads in (pulled, or built), ahead of an update that will use it */
   prepareImage?(image: string): Promise<void>
+  /** Remove the thread images earlier releases left behind, but for the last, and any still in use. Gives back their names */
+  forgetOldImages?(): Promise<string[]>
   /**
    * The folder on this node that every child has at `childPath` (a volume shared with them all), if
    * there is one this node can reach: what's written there reaches its threads, such as a harness's

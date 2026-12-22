@@ -483,7 +483,11 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   cleaner?.start()
   spawner?.start()
   // Restarting onto a new release cuts short whatever a thread here is doing: it waits for none to be
-  updater?.start(() => threads.list().some((meta) => meta.activity !== 'idle'))
+  updater?.start(() => {
+    const here = threads.list()
+    if (here.some((meta) => meta.activity !== 'idle')) return 'turn'
+    return here.some((meta) => meta.background?.length) ? 'background' : undefined
+  })
   if (updatesHarnesses) harnessUpdates.start()
 
   // Until it is adopted, the node announces itself to the account

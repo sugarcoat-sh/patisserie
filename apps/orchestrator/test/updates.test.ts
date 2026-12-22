@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { Busy } from '@patisserie/meshd'
 import { describe, expect, test, vi } from 'vitest'
 
 import { isNewer, RESTART_EXIT_CODE } from '../src/updates/layout'
@@ -76,7 +77,7 @@ describe('an orchestrator updating itself', () => {
     onTestFinished(() => { vi.useRealTimers() })
     const { fetch } = feed('0.1.16')
     const { updates, dir, calls } = updater({ fetch })
-    let busy = true
+    let busy: Busy = 'turn'
     updates.start(() => busy)
 
     expect(await updates.check()).toMatchObject({ current: '0.1.15', latest: '0.1.16', available: true, auto: true, state: 'idle' })
@@ -90,7 +91,7 @@ describe('an orchestrator updating itself', () => {
     expect(calls.prepared).toEqual(['0.1.16'])
     expect(calls.restarts).toBe(0)
 
-    busy = false
+    busy = undefined
     // The next idle check schedules the restart, leaving time for the RPC reply.
     vi.advanceTimersToNextTimer()
     expect(updates.status().state).toBe('restarting')
@@ -99,6 +100,41 @@ describe('an orchestrator updating itself', () => {
     expect(calls.restarts).toBe(1)
     updates.stop()
   }, 15_000)
+
+  test('waits for what an agent left running in the background, but not for ever, nor when asked to update', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const waiting = async (busy: () => Busy) => {
+      const { updates, calls } = updater({ fetch: feed('0.1.16').fetch })
+      updates.start(busy)
+      onTestFinished(() => updates.stop())
+      // By itself: turning updating by itself on looks at once
+      await updates.configure(true)
+      await vi.waitFor(() => expect(updates.status().state).toBe('waiting'), { timeout: 10_000 })
+      return { updates, calls }
+    }
+    const minutes = (count: number) => vi.advanceTimersByTime(count * 60_000)
+
+    const first = await waiting(() => 'background')
+    minutes(5 * 60)
+    expect(first.calls.restarts).toBe(0)
+    minutes(65)
+    expect(first.calls.restarts).toBe(1)
+
+    const second = await waiting(() => 'background')
+    minutes(5)
+    expect(second.calls.restarts).toBe(0)
+    await second.updates.apply()
+    await vi.waitFor(() => expect(second.updates.status().state).toMatch(/waiting|restarting/))
+    minutes(1)
+    expect(second.calls.restarts).toBe(1)
+
+    // A turn is never cut short
+    const third = await waiting(() => 'turn')
+    await third.updates.apply()
+    minutes(24 * 60)
+    expect(third.calls.restarts).toBe(0)
+  }, 20_000)
 
   test('refuses a download that isn’t what the release says', async () => {
     const { fetch } = feed('0.1.16', { tamper: true })

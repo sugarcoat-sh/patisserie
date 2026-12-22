@@ -72,7 +72,9 @@ The image updates itself. Its entry point is a launcher (`src/updates/launcher.t
 1. downloaded, and checked against the manifest's SHA-256
 2. unpacked into `/var/lib/meshd/updates/versions/<version>`, beside the state (so it outlives the container), and its npm packages installed there for this platform
 3. given its thread image: the published image names it `patisserie-node:{version}`, filled in with the release running, so threads started after an update run the new release too. It's pulled before the switch, so a thread image that isn't published yet holds the update back rather than new threads
-4. run: once no thread on the orchestrator itself is working, it exits for the launcher to start the new release. Threads in containers carry on; the app reconnects
+4. run: once no thread on the orchestrator itself is working, it exits for the launcher to start the new release. What such a thread's agent left running in the background holds it up too, for six hours at most, unless you asked for the update. Threads in containers carry on; the app reconnects
+
+Ten minutes after starting, a server on Docker removes the thread images earlier releases left behind, apart from the last one and any a container still uses. Only images named by release, like its own, are looked at.
 
 A release that fails within a minute of starting is marked bad (`updates/bad.json`) and the image's own release runs instead. A release built for another major version of Node.js says it needs a new image, and isn't installed. A newer image than the installed release wins: pulling stays a way to update.
 

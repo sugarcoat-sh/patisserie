@@ -9,6 +9,7 @@ import type { ChildSpec, ContainerRuntime } from '@patisserie/meshd'
 
 import { cli, ImageBuilder } from './cli'
 import { childVolume, hostPath, inspectSelf, sharedFolder, type Self } from './docker-self'
+import { oldImages, repositoryOf } from './old-images'
 
 export type DockerRuntimeDeps = {
   docker: Docker
@@ -92,6 +93,25 @@ export class DockerRuntime implements ContainerRuntime {
 
   public prepareImage(image: string): Promise<void> {
     return this.images.ensure(image)
+  }
+
+  public async forgetOldImages(): Promise<string[]> {
+    const { docker, image } = this.deps
+    const repository = repositoryOf(image)
+    if (!repository) return []
+    const [images, containers] = await Promise.all([
+      docker.listImages({ filters: JSON.stringify({ reference: [repository] }) }),
+      // Every one, not just this server's: another may run threads in the same image
+      docker.listContainers({ all: true }),
+    ])
+    const used = new Set(containers.flatMap((container) => [container.Image, container.ImageID]))
+    const unused = images.filter(({ Id }) => !used.has(Id)).flatMap(({ RepoTags }) => RepoTags ?? []).filter((tag) => !used.has(tag))
+    const removed: string[] = []
+    for (const old of oldImages(unused, image)) {
+      // Not forced, so Docker has the last word on whether it's in use
+      await docker.getImage(old).remove().then(() => removed.push(old), (error: Error) => console.warn(`Couldn’t remove the old thread image ${old}: ${error.message}`))
+    }
+    return removed
   }
 
   public async sharedFolder(childPath: string): Promise<string | undefined> {

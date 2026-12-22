@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path'
 
 import type { UpdateStatus } from '@patisserie/core'
-import type { Updater } from '@patisserie/meshd'
+import type { Busy, Updater } from '@patisserie/meshd'
 
 import { badVersions, currentVersion, isInstalled, isNewer, readJson, releaseNumber, versionDir } from './layout'
 
@@ -49,6 +49,11 @@ const FIRST_CHECK_MS = 60_000
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
 /** Installed, and waiting for threads here to finish: how often to look again */
 const IDLE_CHECK_MS = 30_000
+/**
+ * How long an update waits for what an agent left running in the background, which may go on for ever
+ * (a dev server). One the user asked for doesn't: they can see what's running
+ */
+const BACKGROUND_WAIT_MS = 6 * 60 * 60 * 1000
 
 export class SelfUpdater implements Updater {
   private readonly deps: SelfUpdaterDeps
@@ -57,10 +62,12 @@ export class SelfUpdater implements Updater {
   private checkedAt?: number
   private error?: string
   private needsImage?: string
-  private busy: () => boolean = () => false
+  private busy: () => Busy = () => undefined
   private running: Promise<void> | null = null
   /** Waiting for the threads here to be idle, to restart */
   private restartPending = false
+  /** The user asked for the update under way */
+  private asked = false
   private timers: ReturnType<typeof setTimeout>[] = []
   private stopped = false
 
@@ -108,7 +115,7 @@ export class SelfUpdater implements Updater {
     return this.status()
   }
 
-  public start(busy: () => boolean): void {
+  public start(busy: () => Busy): void {
     this.busy = busy
     const tick = () => {
       if (this.stopped) return
@@ -125,6 +132,7 @@ export class SelfUpdater implements Updater {
 
   /** Check, and with `install` install anything newer. `asked`: the user asked, so a release that failed before is tried again */
   private run(install: boolean, asked = false): Promise<void> {
+    this.asked ||= asked
     this.running = (async () => {
       try {
         this.error = undefined
@@ -162,6 +170,8 @@ export class SelfUpdater implements Updater {
         this.deps.log?.(`Couldn’t update: ${this.error}`)
       } finally {
         this.running = null
+        // Asked for what there was then: a later one that comes by itself waits again
+        if (this.state === 'idle' || this.state === 'failed') this.asked = false
       }
     })()
     return this.running
@@ -251,9 +261,11 @@ export class SelfUpdater implements Updater {
   private restartWhenIdle(): void {
     if (this.restartPending) return
     this.restartPending = true
+    const since = Date.now()
     const attempt = () => {
       if (this.stopped) return
-      if (this.busy()) {
+      const busy = this.busy()
+      if (busy === 'turn' || (busy === 'background' && !this.asked && Date.now() - since < BACKGROUND_WAIT_MS)) {
         this.timers.push(setTimeout(attempt, IDLE_CHECK_MS))
         return
       }

@@ -18,6 +18,9 @@ import { SelfUpdater } from './updates/updater'
 quietExperimentalWarnings()
 surviveRejections()
 
+/** How long after starting the thread images of earlier releases are removed */
+const FORGET_IMAGES_MS = 10 * 60_000
+
 const fail = (error: unknown) => {
   console.error(error instanceof Error ? error.message : error)
   process.exit(1)
@@ -45,6 +48,14 @@ report({ type: 'started', pubkey: meshd.pubkey, fingerprint: fingerprint(meshd.p
 if (suspendChildren) {
   runtime?.resumeAll?.().catch((error: Error) => console.warn(`Couldn’t start the thread containers again: ${error.message}`))
 }
+
+// Once this release has shown it works, as the one before is what a server goes back to
+setTimeout(() => {
+  runtime?.forgetOldImages?.().then(
+    (removed) => removed.length > 0 && console.log(`Removed the thread images of earlier releases: ${removed.join(', ')}`),
+    (error: Error) => console.warn(`Couldn’t look for old thread images: ${error.message}`),
+  )
+}, FORGET_IMAGES_MS).unref()
 
 let stopping = false
 async function stop(code = 0) {
