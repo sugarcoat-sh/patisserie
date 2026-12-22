@@ -9,7 +9,7 @@ import { agentHome, giveToThreadUser } from '../thread-user'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, StartOptions } from './harness'
 import type { Installer } from './installer'
 import { imagesIn, isImagePath } from './images'
-import { JsonlProcess } from './jsonl-process'
+import { endWith, JsonlProcess } from './jsonl-process'
 
 /*
  * pi, driven through `pi --mode rpc`: commands in, responses and agent events out, one JSON per line.
@@ -82,6 +82,8 @@ class PiSession implements HarnessSession {
   public resumeToken: string | undefined
 
   private readonly process: Promise<JsonlProcess>
+  /** What ends it, however far it has come: `process` is only there once pi has answered */
+  private readonly closing = new AbortController()
   private streaming = false
   /** It has a prompt it hasn't finished with, whether or not it has said it's streaming */
   private busy = false
@@ -108,6 +110,7 @@ class PiSession implements HarnessSession {
         ...(effort ? ['--thinking', effort] : []),
         ...(context ? ['--append-system-prompt', context] : []),
       ], { cwd, env: { ...globalThis.process.env, ...env } })
+      endWith(this.closing.signal, () => process.kill())
       process.onmessage = (message) => this.receive(message as AgentSessionEvent | RpcResponse)
       void process.exited.then(() => this.events.end())
 
@@ -116,6 +119,7 @@ class PiSession implements HarnessSession {
       return process
     })
     this.process.catch((error: Error) => {
+      this.close()
       this.events.push({ type: 'turn.ended', status: 'failed', error: `Couldn’t start pi: ${error.message}` })
       this.events.end()
     })
@@ -153,7 +157,7 @@ class PiSession implements HarnessSession {
   }
 
   public close(): void {
-    void this.process.then((process) => process.kill(), () => {})
+    this.closing.abort()
   }
 
   private receive(event: AgentSessionEvent | RpcResponse): void {

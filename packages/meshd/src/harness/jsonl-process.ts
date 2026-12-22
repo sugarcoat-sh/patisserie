@@ -3,6 +3,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { asThreadUser } from '../thread-user'
 
 const STDERR_LINES = 20
+/** One asked to stop that hasn't by now won't: it's ended outright */
+const STOP_MS = 5_000
 
 /**
  * A child process that speaks one JSON value per line on stdin and stdout, as Codex's app-server
@@ -51,6 +53,10 @@ export class JsonlProcess {
   public kill(): void {
     this.child.stdin.end()
     this.child.kill()
+    const timer = setTimeout(() => this.child.kill('SIGKILL'), STOP_MS)
+    // meshd doesn't wait for it to stop itself
+    timer.unref()
+    void this.exited.then(() => clearTimeout(timer))
   }
 
   private receive(line: string): void {
@@ -60,4 +66,10 @@ export class JsonlProcess {
       // Not JSON: a stray log line on stdout
     }
   }
+}
+
+/** Have `end` called when `signal` says so, or now if it has: a session can be closed while its harness is only starting */
+export function endWith(signal: AbortSignal, end: () => void): void {
+  if (signal.aborted) end()
+  else signal.addEventListener('abort', end, { once: true })
 }

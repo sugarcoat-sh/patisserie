@@ -8,7 +8,7 @@ import { agentHome } from '../../thread-user'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions, UpdatableHarness } from '../harness'
 import type { Installer } from '../installer'
 import { newestRelease } from '../versions'
-import { JsonlProcess } from '../jsonl-process'
+import { endWith, JsonlProcess } from '../jsonl-process'
 import { titleInstructions } from '../title'
 import { imagesIn, withoutImageData } from '../images'
 import { describeAnswers } from '../../threads/questions'
@@ -279,7 +279,7 @@ class AppServer {
 
   static async start(argv: string[], options: { cwd: string; env: Record<string, string | undefined> }, signal?: AbortSignal): Promise<AppServer> {
     const server = new AppServer(new JsonlProcess([...argv, 'app-server'], options))
-    signal?.addEventListener('abort', () => server.close(), { once: true })
+    if (signal) endWith(signal, () => server.close())
     await server.request('initialize', { clientInfo: { name: 'meshd', title: 'meshd', version: '0.1.0' }, capabilities: null }).catch(error => { server.close(); throw error })
     server.process.send({ method: 'initialized' })
     return server
@@ -333,6 +333,8 @@ class CodexSession implements HarnessSession {
   public resumeToken: string | undefined
 
   private readonly ready: Promise<{ server: AppServer; threadId: string }>
+  /** What ends its Codex, however far it has come: `ready` is only there once the conversation is open */
+  private readonly closing = new AbortController()
   private readonly options: StartOptions
   private activeTurn: string | null = null
   private usage: Usage | undefined
@@ -360,6 +362,7 @@ class CodexSession implements HarnessSession {
     this.resumeToken = options.resume
     this.ready = this.connect(command)
     this.ready.catch((error: Error) => {
+      this.close()
       this.events.push({ type: 'turn.ended', status: 'failed', error: `Couldn’t start Codex: ${error.message}` })
       this.events.end()
     })
@@ -400,12 +403,12 @@ class CodexSession implements HarnessSession {
   }
 
   public close(): void {
-    void this.ready.then(({ server }) => server.close(), () => {})
+    this.closing.abort()
   }
 
   private async connect(command: Promise<string[]>): Promise<{ server: AppServer; threadId: string }> {
     const { cwd, model, resume, approval, env, context } = this.options
-    const server = await AppServer.start(await command, { cwd, env: { ...process.env, ...env } })
+    const server = await AppServer.start(await command, { cwd, env: { ...process.env, ...env } }, this.closing.signal)
     server.onnotification = (notification) => this.receive(notification)
     server.onrequest = (request) => this.ask(server, request)
     void server.exited.then(() => this.events.end())

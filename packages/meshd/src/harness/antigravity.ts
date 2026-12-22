@@ -24,7 +24,7 @@ import { startAntigravityLogin } from './antigravity-login'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from './harness'
 import { imagesIn } from './images'
 import type { Installer } from './installer'
-import { JsonlProcess } from './jsonl-process'
+import { endWith, JsonlProcess } from './jsonl-process'
 
 /*
  * Google's Antigravity CLI (`agy`), driven through `agy acp`: the Agent Client Protocol, JSON-RPC over
@@ -286,6 +286,8 @@ class AntigravitySession implements HarnessSession {
   public resumeToken: string | undefined
 
   private readonly ready: Promise<{ connection: AcpConnection; sessionId: string }>
+  /** What ends its agy, however far it has come: `ready` is only there once the session is set up */
+  private readonly closing = new AbortController()
   private readonly items = new AcpItems((event) => this.events.push(event))
   private readonly approvals = new Map<string, (decision: Decision | 'cancelled') => void>()
   /** Prompts sent this turn not answered yet: the first starts the turn, any more steer it */
@@ -303,6 +305,7 @@ class AntigravitySession implements HarnessSession {
     this.resumeToken = options.resume
     this.ready = this.connect(command, where, options)
     this.ready.catch((error: Error) => {
+      this.close()
       // The prompts sent meanwhile end with this, not each on its own
       this.prompts = 0
       this.events.push({ type: 'turn.ended', status: 'failed', error: `Couldn’t start Antigravity: ${error.message}` })
@@ -342,7 +345,7 @@ class AntigravitySession implements HarnessSession {
   }
 
   public close(): void {
-    void this.ready.then(({ connection }) => connection.close(), () => {})
+    this.closing.abort()
   }
 
   private async connect(command: Promise<string[]>, where: Where, { cwd, model, effort, resume, approval, env, context }: StartOptions) {
@@ -351,6 +354,7 @@ class AntigravitySession implements HarnessSession {
       env: { ...process.env, ...env, ...where.env },
       args: [...where.args, ...approval === 'auto' ? ['--dangerously-skip-permissions'] : []],
     })
+    endWith(this.closing.signal, () => connection.close())
     connection.onnotification = (method, params) => {
       if (method === 'session/update' && !this.replaying) this.items.update((params as SessionNotification).update)
     }
