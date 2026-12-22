@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,7 +10,7 @@ import type { Channel, ThreadsMessage, UserInput } from '@patisserie/core'
 import { AsyncQueue } from '../src/async-queue'
 import type { Credentials } from '../src/credentials'
 import type { HarnessAdapter, HarnessEvent } from '../src/harness/harness'
-import type { Checkpoints } from '../src/threads/checkpoints'
+import { Checkpoints } from '../src/threads/checkpoints'
 import { EventLog } from '../src/threads/event-log'
 import { ThreadFeed } from '../src/threads/feed'
 import { Threads } from '../src/threads/threads'
@@ -51,11 +52,11 @@ const channel = () => {
   return { channel: made as unknown as Channel, sent }
 }
 
-async function setUp() {
+async function setUp(checkpoints = { snapshot: async () => undefined, diff: async () => [], forget: async () => {} } as unknown as Checkpoints) {
   const dir = await mkdtemp(join(tmpdir(), 'delete-'))
   const open = () => Threads.open({
     log: new EventLog(join(dir, 'meshd.db')),
-    checkpoints: { snapshot: async () => undefined, diff: async () => [] } as unknown as Checkpoints,
+    checkpoints,
     harnesses: [echo],
     credentials: { env: {} } as unknown as Credentials,
     node: 'me',
@@ -107,4 +108,24 @@ test('a device hears of a deletion as it happens, and one that connects later is
   feed.serve(later.channel)
   expect(later.sent[0]).toEqual({ type: 'threads', node: 'me', threads: [], deleted: [{ id: 't1', deletedAt: expect.any(Number) }] })
   feed.stop()
+})
+
+test('a deleted thread’s snapshots leave the folder’s repository, even one still being taken, and other threads’ stay', async () => {
+  const repo = await mkdtemp(join(tmpdir(), 'delete-repo-'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' })
+  const refs = () => git('for-each-ref', '--format=%(refname)', 'refs/meshd/').split('\n').filter(Boolean)
+  git('init', '-q')
+  writeFileSync(join(repo, 'a.txt'), 'a')
+  const { threads } = await setUp(new Checkpoints())
+  const done = (id: string) => vi.waitFor(() => expect(threads.meta(id)?.lastTurn).toBe('completed'), 5_000)
+  threads.create({ ...request, cwd: repo }, 'phone')
+  threads.create({ ...request, threadId: 't2', cwd: repo }, 'phone')
+  await Promise.all([done('t1'), done('t2')])
+  expect(refs()).toHaveLength(4)
+
+  // Another turn has begun, and its first snapshot is under way
+  threads.send({ threadId: 't1', turnId: crypto.randomUUID(), input: [{ type: 'text', text: 'more' }], mode: 'queue', basedOn: threads.meta('t1')!.headSeq, by: 'phone' })
+  await threads.delete('t1')
+  expect(refs()).toHaveLength(2)
+  expect(await threads.diff('t2')).toEqual([])
 })

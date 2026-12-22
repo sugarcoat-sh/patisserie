@@ -94,3 +94,17 @@ test('nothing changed is no changes', async () => {
   const before = await checkpoints.snapshot(repo, 't/before')
   expect(await checkpoints.diff(repo, before!, (await checkpoints.snapshot(repo, 't/after'))!)).toEqual([])
 })
+
+const refs = () => git(['for-each-ref', '--format=%(refname)', 'refs/meshd/']).split('\n').filter(Boolean)
+
+test('forgetting turns removes their snapshots and nobody else’s', async () => {
+  for (const name of ['t1/before', 't1/after', 't2/before', 'elsewhere/before']) await checkpoints.snapshot(repo, name)
+  await checkpoints.forget(repo, ['t1', 't2', 'never-snapshotted'])
+  expect(refs()).toEqual(['refs/meshd/elsewhere/before'])
+  // The user's own branches are never looked at, whatever a turn is called
+  const branch = git(['symbolic-ref', '--short', 'HEAD']).trim()
+  await checkpoints.forget(repo, [branch, `../heads/${branch}`, ''])
+  expect(git(['rev-parse', '--verify', branch])).toMatch(/^[0-9a-f]{40}/)
+  // Nor is a folder that's gone, or was never a repository, a problem
+  await checkpoints.forget(join(repo, 'no-such-folder'), ['t1'])
+})

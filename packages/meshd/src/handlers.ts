@@ -168,15 +168,19 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
           if (children?.wasDeleted(threadId)) return
           return threads.delete(threadId)
         }
+        const snapshots = children!.hasSnapshots(threadId)
         // Gone for every client now, whatever becomes of its container
         children!.delete(threadId)
+        const forget = () => callChild!(child, caller.pubkey, 'thread.delete', { threadId })
         if (spawner && children!.threadsOf(child).length === 0) {
-          // Its container's only thread: the container goes too
-          await spawner.stop(child).catch((error: Error) => console.warn(`Couldn’t remove the container of deleted thread ${threadId}: ${error.message}`))
+          // Its container's only thread: the container goes too. Its snapshots are in the folder's
+          // repository, so they'd outlast it: it lets go of them first. Not done from here, as git runs
+          // what a repository's settings say to, and the agent could write those
+          await spawner.discard(child, snapshots ? forget : undefined).catch((error: Error) => console.warn(`Couldn’t remove the container of deleted thread ${threadId}: ${error.message}`))
         } else {
           // The container runs other threads too: it forgets this one if it can (one from before deleting
           // keeps its history, which nothing asks it for)
-          await callChild!(child, caller.pubkey, 'thread.delete', { threadId }).catch(() => {})
+          await forget().catch(() => {})
         }
       },
       'thread.diff': onThread('thread.diff', async ({ threadId, turnId }) => ({ files: await threads.diff(threadId, turnId) })),

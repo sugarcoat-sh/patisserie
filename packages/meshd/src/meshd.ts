@@ -303,6 +303,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     harnesses: harnesses.map((harness) => harness.id),
     antigravityDir: antigravity?.there,
     threadsOf: (node) => children.threadsOf(node),
+    wasDeleted: (threadId) => children.wasDeleted(threadId),
     idleMs: config.childIdleMinutes * 60_000,
     onspawned: (node, thread, folder) => children.spawned(node, thread, folder),
     onremoved: (node) => children.forget(node),

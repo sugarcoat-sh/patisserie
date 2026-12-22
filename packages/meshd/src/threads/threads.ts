@@ -123,6 +123,8 @@ type Thread = {
   recap?: string
   /** What the user sent, then stopped before the agent had it: told with the next message, which may well build on it */
   unheard?: UserInput[]
+  /** The snapshot of its folder being taken, if one is */
+  snapshot?: Promise<unknown>
   /** Approvals the agent waits on in the turn now running */
   approvals: Set<string>
   /** How full the context is, as the harness last said: recorded in `meta.context` when it's worth it (see `noteContext`) */
@@ -330,14 +332,16 @@ export class Threads {
 
   /**
    * Delete a thread: its harness stops, its history and images go, and a record that it was deleted
-   * stays. Deleting one that's already gone does nothing
+   * stays. Deleting one that's already gone does nothing. It's gone at once; the promise is for its
+   * snapshots, which take git a moment, and never rejects
    */
-  public delete(threadId: string): void {
+  public delete(threadId: string): Promise<void> {
     const thread = this.threads.get(threadId)
     if (!thread) {
       if (!this.deletedThreads.has(threadId)) throw RpcError.notFound(`No thread ${threadId} on this node`)
-      return
+      return Promise.resolve()
     }
+    const turnIds = this.deps.log.turnIds(threadId)
     thread.titleRequest?.abort()
     thread.deleted = true
     thread.queued = []
@@ -356,6 +360,18 @@ export class Threads {
     if (thread.meta.scratch && this.deps.scratchDir && thread.meta.cwd === join(this.deps.scratchDir, threadId)) rmSync(thread.meta.cwd, { recursive: true, force: true })
     this.deps.secrets?.forget(threadId)
     for (const watcher of this.deletionWatchers) watcher(deleted)
+    return this.forgetSnapshots(thread, turnIds)
+  }
+
+  /** A deleted thread's snapshots go with it: only its diffs, which went too, needed them */
+  private async forgetSnapshots(thread: Thread, turnIds: string[]): Promise<void> {
+    // One being taken goes as well
+    await thread.snapshot
+    try {
+      await this.deps.checkpoints.forget(thread.meta.cwd, turnIds)
+    } catch (error) {
+      console.warn(`Couldn’t remove the snapshots of deleted thread ${thread.meta.id}: ${error instanceof Error ? error.message : error}`)
+    }
   }
 
   /** Threads deleted here */
@@ -1142,8 +1158,11 @@ export class Threads {
   }
 
   private async checkpoint(thread: Thread, name: string): Promise<string | undefined> {
+    if (thread.deleted) return undefined
     try {
-      return await this.deps.checkpoints.snapshot(thread.meta.cwd, name)
+      const taken = this.deps.checkpoints.snapshot(thread.meta.cwd, name)
+      thread.snapshot = taken.catch(() => {})
+      return await taken
     } catch (error) {
       console.warn(`Checkpoint ${name} failed:`, error instanceof Error ? error.message : error)
       return undefined

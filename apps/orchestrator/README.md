@@ -40,7 +40,9 @@ and its live stream from the orchestrator, whether or not its container is up:
   wakes it once to take its threads on, and from then on they're answered for like any other
 - Deleting a thread (`thread.delete`) removes its container and its history, and keeps only a record
   that it was deleted, for good: every device following the orchestrator is told, now or whenever
-  it next connects, so none keeps a stale copy. The same goes for threads on the orchestrator itself
+  it next connects, so none keeps a stale copy. The same goes for threads on the orchestrator itself.
+  The snapshots behind its diffs (under `refs/meshd/` in the folder's repository) go too: the child
+  removes them before its container is removed, woken for it if it's asleep
 - A message, a stop, an approval, a diff or a file read (`fs.*` with a `threadId`) is passed on to
   the child on the device's behalf, waking it if it's asleep. If the child can't be reached, the device
   is told so (`RpcError.UNREACHABLE`) and the app keeps the message in its outbox

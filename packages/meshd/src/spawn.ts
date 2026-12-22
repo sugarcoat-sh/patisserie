@@ -84,6 +84,8 @@ export type SpawnerDeps = {
   rpc: (node: Pubkey) => Promise<RpcClient<Api>>
   /** What a child last reported of its threads (see ThreadFeed); empty until it has */
   threadsOf?: (node: Pubkey) => ThreadMeta[]
+  /** Whether a child's thread was deleted, so a container left over from it can go */
+  wasDeleted?: (threadId: string) => boolean
   /** A child whose threads have all been idle this long is suspended until it's needed. 0: never */
   idleMs?: number
   /**
@@ -116,6 +118,8 @@ const TRUST_THE_FOLDER = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.direct
 const CHILD_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 /** A child's record is renewed once it has less than this left */
 const RENEW_BEFORE_SECONDS = 2 * 24 * 60 * 60
+/** How long a deleted thread's container has to wake and let go of its snapshots before it's removed */
+const FORGET_TIMEOUT_MS = 60_000
 /** How often children are looked over: idle ones suspended, records renewed, revoked ones removed */
 const SWEEP_INTERVAL_MS = 60_000
 
@@ -129,6 +133,8 @@ export class Spawner {
   /** When each child was last started again, so it isn't suspended before its threads report in */
   private readonly wokenAt = new Map<Pubkey, number>()
   private readonly waking = new Map<Pubkey, Promise<boolean>>()
+  /** Children being removed with their deleted thread (see `discard`) */
+  private readonly discarding = new Set<Pubkey>()
   /** A hint for reconnects only. The minute sweep still sees restarts outside us. */
   private readonly stopped = new Set<Pubkey>()
   private reconnecting?: ReturnType<typeof setInterval>
@@ -201,6 +207,12 @@ export class Spawner {
       if (child.state === 'exited') this.stopped.add(child.node)
     }
     for (const child of children) {
+      // Its thread was deleted, and we stopped before its container was gone
+      if (this.deps.wasDeleted?.(child.threadId) && !threadsOf?.(child.node).length && !this.discarding.has(child.node)) {
+        console.log(`Removing the container of deleted thread ${child.threadId}`)
+        await this.stop(child.node).catch((error: Error) => console.warn(`Couldn’t remove it: ${error.message}`))
+        continue
+      }
       const record = view.nodes.get(child.node)
       // Loss of a grant or an incomplete public view must never delete a private container.
       if (!record && this.deps.directory?.owns(child.node)) continue
@@ -470,6 +482,23 @@ export class Spawner {
   /** A replacement has taken over a lost container's history. Retire its old local identity. */
   public replaced(node: Pubkey): void {
     this.deps.directory?.remove(node)
+  }
+
+  /**
+   * Remove a child whose only thread was deleted. `forget` asks it to let go of what the thread leaves
+   * outside its container first, waking it if it's asleep; if it can't, or takes too long, it goes anyway
+   */
+  public async discard(node: Pubkey, forget?: () => Promise<unknown>): Promise<void> {
+    this.discarding.add(node)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const tooLong = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('it took too long')), FORGET_TIMEOUT_MS) })
+      if (forget) await Promise.race([forget(), tooLong]).catch((error: Error) => console.warn(`The container of a deleted thread couldn’t remove its snapshots: ${error.message}`))
+      await this.stop(node)
+    } finally {
+      clearTimeout(timer)
+      this.discarding.delete(node)
+    }
   }
 
   /** Forget private children locally. Only legacy membership needs a public revocation. */

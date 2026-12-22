@@ -123,6 +123,11 @@ export class ChildLog {
     ) ORDER BY seq`, threadId, threadId, turnId).map(({ body }) => JSON.parse(body) as Envelope)
   }
 
+  /** Whether any of a thread's turns was snapshotted (see Checkpoints) */
+  public hasSnapshots(threadId: string): boolean {
+    return this.rows("SELECT 1 FROM child_events WHERE thread_id = ? AND json_extract(body, '$.checkpoint') IS NOT NULL LIMIT 1", threadId).length > 0
+  }
+
   /** Forget a thread's history, keeping a record that it was deleted */
   public deleteThread({ id, node, deletedAt }: Deleted): void {
     durably(this.db, () => together(this.db, () => {
@@ -223,6 +228,12 @@ export class ChildThreads {
   /** A child's threads, as clients see them */
   public threadsOf(node: Pubkey): ThreadMeta[] {
     return [...this.threads.values()].filter((held) => held.node === node).map((held) => this.view(held))
+  }
+
+  /** Whether a child's folder may hold snapshots of a thread's turns: any so far, or of one running now. Nor can it be ruled out for one whose history isn't here */
+  public hasSnapshots(threadId: string): boolean {
+    const held = this.threads.get(threadId)
+    return held !== undefined && (held.meta.activity !== 'idle' || !this.mirrored(held.node) || this.deps.store.hasSnapshots(threadId))
   }
 
   /** Whether a thread of one of our children was deleted */

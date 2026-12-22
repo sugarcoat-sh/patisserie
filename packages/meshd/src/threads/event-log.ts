@@ -86,6 +86,11 @@ export class EventLog {
     ) ORDER BY seq`, threadId, threadId, turnId).map(({ body }) => JSON.parse(body))
   }
 
+  /** Every turn a thread has had */
+  public turnIds(threadId: string): string[] {
+    return this.rows<{ id: string }>("SELECT DISTINCT json_extract(body, '$.turnId') AS id FROM events WHERE thread_id = ? AND type IN ('turn.started', 'turn.completed')", threadId).map(({ id }) => id)
+  }
+
   /** The turn that started but never completed, if meshd stopped in the middle of one */
   public unfinishedTurn(threadId: string): string | undefined {
     const [last] = this.rows<{ body: string }>(

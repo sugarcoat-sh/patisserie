@@ -43,6 +43,18 @@ export class Checkpoints {
     }
   }
 
+  /**
+   * Let go of turns' snapshots (their thread was deleted): what only they held, the repository's own git
+   * clears away in its time. Those of threads it isn't told of stay, as another server may be keeping
+   * threads in the same folder
+   */
+  public async forget(cwd: string, turnIds: string[]): Promise<void> {
+    if (turnIds.length === 0 || !existsSync(join(cwd, '.git'))) return
+    const gone = new Set(turnIds)
+    const refs = (await run('git', ['for-each-ref', '--format=%(refname)', 'refs/meshd/'], asThreadUser({ cwd }))).split('\n').filter((ref) => ref && gone.has(ref.split('/')[2]!))
+    if (refs.length > 0) await run('git', ['update-ref', '--stdin'], asThreadUser({ cwd, input: refs.map((ref) => `delete ${ref}\n`).join('') }))
+  }
+
   /** Start a scratch index from the repository's own. False when it has none yet (nothing was ever staged) */
   private async seed(cwd: string, index: string): Promise<boolean> {
     try {

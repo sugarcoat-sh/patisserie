@@ -130,6 +130,11 @@ takes an `offset` and says where it read from, so the app reads a video in piece
 answers from the start without saying, and the app plays only what fits in one piece. Agents are told
 that a markdown image of a file in a reply shows it, a video's playing. See `src/uploads.ts`.
 
+Each turn's changes are the difference between two snapshots of the thread's folder, when it's a git
+repository: commits under `refs/meshd/<turn>/` there, which leave the user's index, branches and files
+alone. They're kept until the thread is deleted, and then removed, for git to clear away in its time. See
+`src/threads/checkpoints.ts`.
+
 An admin pushes the vault with `creds.push`, saying which version of it that is (`revision`), and
 `peer.info` says which one a server holds (`vaultRevision`), so a device pushes again only to a server
 whose vault is older than its own. The same contents again restart no agent. See `src/credentials.ts`.

@@ -12,7 +12,7 @@ const now = () => Math.floor(Date.now() / 1000)
 const record = (subject: string, expires = now() + 7 * 86_400): NodeRecord => ({ type: 'node', subject, name: subject, capabilities: [], tags: [], parent: 'me', expires })
 const meta = (patch: Partial<ThreadMeta>): ThreadMeta => ({ id: 't', activity: 'idle', archived: false, updatedAt: Date.now(), ...patch }) as ThreadMeta
 
-function setup(children: SpawnedChild[], nodes: NodeRecord[], threads: Record<string, ThreadMeta[]>) {
+function setup(children: SpawnedChild[], nodes: NodeRecord[], threads: Record<string, ThreadMeta[]>, deleted: string[] = []) {
   const calls: string[] = []
   const published: unknown[] = []
   const runtime: ContainerRuntime = {
@@ -25,7 +25,7 @@ function setup(children: SpawnedChild[], nodes: NodeRecord[], threads: Record<st
   const view = new MeshView('account')
   for (const node of nodes) view.nodes.set(node.subject, node)
   const mesh = { view, publish: async (entry: unknown) => void published.push(entry) } as unknown as MeshSync
-  const spawner = new Spawner({ me, mesh, runtime, threadsOf: (node: string) => threads[node] ?? [], idleMs: 60_000 } as unknown as SpawnerDeps)
+  const spawner = new Spawner({ me, config: { stateDir: join(tmpdir(), 'sweep-none') }, mesh, runtime, threadsOf: (node: string) => threads[node] ?? [], wasDeleted: (id: string) => deleted.includes(id), idleMs: 60_000 } as unknown as SpawnerDeps)
   return { spawner, calls, published, view }
 }
 
@@ -147,4 +147,27 @@ test('idle servers only list children at the minute sweep and retry disconnected
     vi.useRealTimers()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('a deleted thread’s container goes once it has let go of the thread’s snapshots, or can’t', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const child: SpawnedChild = { node: 'child', threadId: 'gone', state: 'exited' }
+  const { spawner, calls } = setup([child], [record('me'), record('child')], {}, ['gone'])
+  let forgotten = () => {}
+  const removing = spawner.discard('child', () => new Promise<void>((resolve) => { forgotten = resolve }).then(() => void calls.push('forgot')))
+  // The minute sweep doesn't take it for one left over meanwhile
+  await spawner.sweep()
+  expect(calls).toEqual([])
+  forgotten()
+  await removing
+  expect(calls).toEqual(['forgot', 'stop child'])
+
+  calls.length = 0
+  await spawner.discard('child', async () => { throw new Error('its image is gone') })
+  expect(calls).toEqual(['stop child'])
+  // One this server stopped in the middle of removing goes at the next sweep
+  calls.length = 0
+  await spawner.sweep()
+  expect(calls).toEqual(['stop child'])
+  vi.restoreAllMocks()
 })

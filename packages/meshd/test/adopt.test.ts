@@ -46,7 +46,7 @@ async function setUp() {
   }
   const spawner = {
     childFor: async (threadId: string) => containers.find((container) => container.threadId === threadId),
-    stop: async (node: string) => void stopped.push(node),
+    discard: async (node: string, forget?: () => Promise<unknown>) => { await forget?.().catch(() => {}); stopped.push(node) },
   }
   const handlers = createHandlers({ threads, spawner, children, callChild } as unknown as HandlersDeps)
   const call = <M extends keyof typeof handlers>(method: M, params: Parameters<(typeof handlers)[M]>[0]) =>
@@ -87,7 +87,8 @@ test('a new title, a message and a deletion reach a container its server never h
   const third = await setUp()
   await third.call('thread.delete', { threadId: 'old-thread' })
   expect(third.children.wasDeleted('old-thread')).toBe(true)
-  // Its only thread: the container goes too
+  // Its only thread: the container goes too, once it has let go of any snapshots (its history isn't here to say)
+  expect(third.calls).toEqual(['phone → old-child thread.list', 'phone → old-child thread.delete'])
   expect(third.stopped).toEqual(['old-child'])
 })
 

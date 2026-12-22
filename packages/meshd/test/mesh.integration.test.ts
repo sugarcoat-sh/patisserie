@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'vitest'
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -105,6 +105,8 @@ const inProcessRuntime: ContainerRuntime = {
   },
   stop: async () => {},
   list: async () => children,
+  // In the thread's own folder, as they run here: /workspace, where a container has it, may be this repository
+  workspaceFor: (folder) => folder,
 }
 
 const waitFor = async <T>(check: () => T | undefined | false, timeoutMs = 15_000): Promise<T> => {
@@ -222,6 +224,9 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   // A thread on the node itself
   const threadId = crypto.randomUUID()
   const workspace = (await rpc.call('peer.info')).workspace
+  // A repository, so turns are snapshotted (but for what this server keeps there)
+  execFileSync('git', ['init', '-q'], { cwd: workspace })
+  writeFileSync(join(workspace, '.gitignore'), 'state\nrun\n')
   await rpc.call('thread.create', { threadId, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'hi' }] })
   const events = follow(() => peers.open(advert.pubkey, eventsChannel(threadId)))
   await waitFor(() => events.some((event) => event.type === 'turn.completed'))
@@ -393,8 +398,13 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
     const message = JSON.parse(String(data)) as ThreadsMessage
     if (message.type === 'threads') for (const { id } of message.deleted ?? []) deletedNow.add(id)
   }
+  // Each one's snapshots leave the folder's repository with it, before its container goes if it's in one
+  const snapshots = () => execFileSync('git', ['for-each-ref', 'refs/meshd/'], { cwd: workspace, encoding: 'utf8' }).split('\n').filter(Boolean).length
+  expect(snapshots()).toBe(4)
   await rpc.call('thread.delete', { threadId })
+  expect(snapshots()).toBe(2)
   await rpc.call('thread.delete', { threadId: bigThread })
+  expect(snapshots()).toBe(0)
   await waitFor(() => deletedNow.has(threadId) && deletedNow.has(bigThread))
   await waitFor(() => admin.view.revoked.has(bigChild.node))
   // Deleting again is fine
