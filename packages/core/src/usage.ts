@@ -19,47 +19,43 @@ export type TurnTiming = {
   ended?: { status: TurnStatus; at: number; error?: string; usage?: Usage }
 }
 
-/** Every turn in `events` and how long it has taken, by turn id */
-export function turnTimings(events: Envelope[]): Map<string, TurnTiming> {
-  const turns = new Map<string, TurnTiming>()
-  /** Open approvals, and the turn each belongs to (resolutions don't say) */
-  const open = new Map<string, TurnTiming>()
-  for (const event of events) {
+/** How long each turn has taken, kept up as events come: each is added once, in order */
+export class TurnTimings {
+  /** By turn id, in the order they started */
+  readonly turns = new Map<string, TurnTiming>()
+  /** Open approvals, secrets and questions, and the turn each belongs to (resolutions don't say) */
+  private readonly open = new Map<string, TurnTiming>()
+
+  add(event: Envelope): void {
     switch (event.type) {
       case 'turn.started':
-        turns.set(event.turnId, { startedAt: event.ts, waitedMs: 0 })
+        this.turns.set(event.turnId, { startedAt: event.ts, waitedMs: 0 })
         break
       case 'approval.requested': {
-        const turn = turns.get(event.turnId)
+        const turn = this.turns.get(event.turnId)
         if (!turn) break
         turn.waitingSince ??= event.ts
-        open.set(event.approvalId, turn)
+        this.open.set(event.approvalId, turn)
         break
       }
-      case 'approval.resolved': {
-        const turn = open.get(event.approvalId)
-        open.delete(event.approvalId)
-        if (turn) settle(turn, event.ts, [...open.values()].includes(turn))
+      case 'approval.resolved':
+        this.resolved(event.approvalId, event.ts)
         break
-      }
       // The agent waits for a secret, or an answer, as it waits for an approval
       case 'secret.requested':
       case 'question.asked': {
-        const turn = event.turnId ? turns.get(event.turnId) : undefined
+        const turn = event.turnId ? this.turns.get(event.turnId) : undefined
         if (!turn || turn.ended) break
         turn.waitingSince ??= event.ts
-        open.set(event.requestId, turn)
+        this.open.set(event.requestId, turn)
         break
       }
       case 'secret.resolved':
-      case 'question.answered': {
-        const turn = open.get(event.requestId)
-        open.delete(event.requestId)
-        if (turn) settle(turn, event.ts, [...open.values()].includes(turn))
+      case 'question.answered':
+        this.resolved(event.requestId, event.ts)
         break
-      }
       case 'turn.completed': {
-        const turn = turns.get(event.turnId)
+        const turn = this.turns.get(event.turnId)
         if (!turn) break
         settle(turn, event.ts, false)
         turn.ended = { status: event.status, at: event.ts, error: event.error, usage: event.usage }
@@ -67,7 +63,19 @@ export function turnTimings(events: Envelope[]): Map<string, TurnTiming> {
       }
     }
   }
-  return turns
+
+  private resolved(id: string, at: number): void {
+    const turn = this.open.get(id)
+    this.open.delete(id)
+    if (turn) settle(turn, at, [...this.open.values()].includes(turn))
+  }
+}
+
+/** Every turn in `events` and how long it has taken, by turn id */
+export function turnTimings(events: Envelope[]): Map<string, TurnTiming> {
+  const timings = new TurnTimings()
+  for (const event of events) timings.add(event)
+  return timings.turns
 }
 
 /** A waiting period ends at `at`, unless another approval of the same turn is still open */

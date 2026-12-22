@@ -28,7 +28,7 @@ function setup(answers: (after: number) => UsageTurns | Error) {
   }
   // What this device has seen: a turn on each server
   const device: UsageRecord[] = [{ ...turn('seen-a', 5), serverId: 'a' }, { ...turn('seen-b', 6), serverId: 'b' }]
-  const messages = { usageRecords: () => device }
+  const messages = { usageRecords: (of: (serverId: string) => boolean) => device.filter(({ serverId }) => of(serverId)) }
   const usage = new UsageStats({ servers: servers as never, connections: connections as never, messages: messages as never })
   return { usage, asked }
 }

@@ -124,3 +124,22 @@ function textToken(state: { Token: typeof Token }, content: string): Token {
 }
 
 export const renderMarkdown = (text: string) => md.render(text)
+
+/**
+ * The same, a block (a paragraph, a list, a table) at a time: together they're what `renderMarkdown`
+ * gives. While a reply streams in, only its last block or so is any different from a moment ago
+ */
+export function renderMarkdownBlocks(text: string): string[] {
+  const env = {}
+  const tokens = md.parse(text, env)
+  const blocks: string[] = []
+  let start = 0
+  let depth = 0
+  tokens.forEach((token, index) => {
+    depth += token.nesting
+    if (depth > 0) return
+    blocks.push(md.renderer.render(tokens.slice(start, index + 1), md.options, env))
+    start = index + 1
+  })
+  return blocks
+}

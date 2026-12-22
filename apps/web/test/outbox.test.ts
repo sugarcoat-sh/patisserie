@@ -58,7 +58,7 @@ function setup(storage = new MemoryDatabase(), { inContainer = false, ids = true
     drop: vi.fn(),
   }
   const threads = {
-    threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), created: vi.fn(),
+    threads: ref([thread]), activeThread: ref(thread), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), created: vi.fn(),
     applyActivity: (_id: string, activity: string) => void Object.assign(thread.meta!, { activity }),
     route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
   }
@@ -370,7 +370,7 @@ describe('a new thread’s first message', () => {
       updatedAt: 0, seenAt: null, archivedAt: null, meta: null,
     }
     const threads = {
-      threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(),
+      threads: ref([thread]), activeThread: ref(thread), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(),
       route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
       // The container is starting: the thread is on its way to existing
       created: vi.fn(() => (thread.meta = { headSeq: 0, activity: 'starting' } as never)),
@@ -403,7 +403,7 @@ describe('a new thread’s first message', () => {
       updatedAt: 0, seenAt: null, archivedAt: null, meta: null,
     }
     const threads = {
-      threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn(),
+      threads: ref([thread]), activeThread: ref(thread), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn(),
       route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
     }
     const calls: string[] = []

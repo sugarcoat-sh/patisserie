@@ -132,6 +132,18 @@ export function segment(parts: MessagePart[], offset = 0): Segment[] {
   return segments
 }
 
+/** The same runs, each one that's no different from `before` being the very same object: what shows it needn't be drawn again */
+export function keepSame(segments: Segment[], before: Segment[] | undefined): Segment[] {
+  return segments.map((segment, index) => {
+    const old = before?.[index]
+    if (!old) return segment
+    if (segment.type === 'part') return old.type === 'part' && old.part === segment.part && old.index === segment.index ? old : segment
+    const same = old.type === 'tools' && old.steps.length === segment.steps.length
+      && old.steps.every((step, at) => step.part === segment.steps[at]!.part && step.index === segment.steps[at]!.index)
+    return same ? old : segment
+  })
+}
+
 /** Where a finished message's reply starts: the text (and pictures, pages and artifacts) after its last step */
 export function replyStart(parts: MessagePart[]): number {
   let start = parts.length

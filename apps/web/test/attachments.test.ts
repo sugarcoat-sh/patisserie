@@ -36,7 +36,7 @@ function setup({ uploads = true } = {}) {
     drop: vi.fn(),
   }
   const threads = {
-    threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn(),
+    threads: ref([thread]), activeThread: ref(thread), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn(),
     route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
   }
   const messages = new Messages({ storage: new MemoryDatabase(), threads: threads as never, servers: {} as never, connections: connections as never })

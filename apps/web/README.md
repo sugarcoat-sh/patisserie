@@ -19,6 +19,12 @@ Threads, conversations, drafts, unsent messages and what turns changed are kept 
 and IndexedDB), so the app opens with them. Signing out reloads the app, which clears them all when it
 starts signed out; settings stay.
 
+A reply streams in faster than a phone can draw a long conversation, so only what changed is worked out
+and drawn, once a frame. `src/lib/thread-projection.ts` keeps each conversation up event by event, and
+hands back the same objects for messages with nothing new; replies are put on the page a block at a time
+(`src/lib/patch-blocks.ts`). A conversation is read from the device when it's opened, and written in
+pieces of a hundred events (`src/services/conversation-cache.ts`), so saving never copies a long one whole.
+
 A message is in the outbox (`src/services/outbox.ts`) from when it's sent until its thread shows it, so a
 lost connection, a reload or a server that's away loses none. Each has an id it's always sent with, and a
 server that keeps ids takes it once, so it's sent again whenever its answer was lost. To an older server

@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 
 import { looksLikeFile, resolvePath, splitLocation } from '@/lib/file-links'
-import { renderMarkdown } from '@/lib/markdown'
+import { renderMarkdown, renderMarkdownBlocks } from '@/lib/markdown'
 
 test('paths look like files; words, versions, domains and URLs do not', () => {
   for (const path of ['src/main.ts', '/etc/hosts', './a', '~/notes.md', 'main.ts:42', 'apps/web/src/', 'Dockerfile', 'packages/core/src/api.ts:12:3']) {
@@ -50,4 +50,16 @@ test('an image of a video file renders as a place for a player, with its caption
   const html = renderMarkdown('Here it is: ![The new flow](out/demo.MP4)')
   expect(html).toContain('<span class="file-video" data-file-path="out/demo.MP4" data-caption="The new flow"></span>')
   expect(html).not.toContain('<img')
+})
+
+test('a reply rendered a block at a time is the reply rendered whole, at every point while it streams in', () => {
+  const reply = [
+    '# Done', 'Two *things* changed in `src/a.ts`:', '1. one\n\n   more of it\n2. two\n   - nested', '- [ref] and /home/me/x.md', '> quoted\n>\n> - with a list',
+    '| a | b |\n| - | - |\n| 1 | 2 |', '```ts\nconst a = 1\n\nconst b = 2\n```', '![A pear](/work/pear.png)', '---', '    indented code', '<b>raw</b>', '[ref]: https://x.dev',
+  ].join('\n\n')
+  for (let end = 0; end <= reply.length; end++) {
+    const text = reply.slice(0, end)
+    expect(renderMarkdownBlocks(text).join(''), JSON.stringify(text)).toBe(renderMarkdown(text))
+  }
+  expect(renderMarkdownBlocks(reply).length).toBe(11)
 })

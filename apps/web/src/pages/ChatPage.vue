@@ -54,6 +54,18 @@
               </p>
             </div>
 
+            <!-- A conversation that isn't on this device: its server has it. Shown after a moment, as it's usually here before then -->
+            <div v-else-if="!messages.length && missing" class="flex flex-1 animate-late flex-col items-center justify-center gap-3 px-6 text-center" role="status">
+              <span class="grid size-11 place-items-center rounded-xl bg-muted text-muted-foreground">
+                <RiChat3Line size="22" />
+              </span>
+              <template v-if="!server || server.state === 'offline'">
+                <h2 class="text-base font-semibold">This conversation isn’t on this device yet</h2>
+                <p class="max-w-xs text-sm text-muted-foreground">It shows here once {{ server?.name ?? 'its server' }} can be reached.</p>
+              </template>
+              <p v-else class="text-sm text-muted-foreground"><span class="text-shimmer">Getting the conversation…</span></p>
+            </div>
+
             <!-- Thread with no messages yet -->
             <div v-else-if="!messages.length" class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
               <span class="grid size-11 place-items-center rounded-xl bg-muted text-muted-foreground">
@@ -217,6 +229,7 @@ const parent = computed(() => {
   return link ? { thread: app.threads.get(link.threadId), notify: link.notify } : null
 })
 const messages = computed(() => thread.value ? app.messages.activePath(thread.value.id) : [])
+const missing = computed(() => Boolean(thread.value && app.messages.missing(thread.value.id)))
 const server = computed(() => thread.value ? app.servers.get(thread.value.serverId) : undefined)
 const failure = computed(() => thread.value ? app.messages.failures.value[thread.value.id] : undefined)
 const unsent = computed(() => thread.value ? app.messages.unsent.value[thread.value.id] : undefined)

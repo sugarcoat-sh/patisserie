@@ -1,13 +1,15 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import {
-  eventsChannel, fileInput, RpcError, turnTimings, turnUsage,
+  eventsChannel, fileInput, RpcError, turnUsage,
   type Channel, type CompactionResult, type Envelope, type FileChange, type Item, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput,
 } from "@patisserie/core";
 
-import { projectMessages, type PendingApprovals } from "@/lib/thread-projection";
+import { nextFrame } from "@/lib/next-frame";
+import { Projection, type PendingApprovals } from "@/lib/thread-projection";
 import type { ComposerOptions } from "./composer";
 import { withTimeout, type Connections } from "./connections";
+import { ConversationCache } from "./conversation-cache";
 import { Outbox, type Outgoing, type Refusal } from "./outbox";
 import type { Servers } from "./servers";
 import { isDraft, type Thread, type Threads } from "./threads";
@@ -165,7 +167,10 @@ export type Message = {
 
 /** What this device holds of one thread's stream */
 type Stream = {
+  /** Empty until what's kept on this device has been read (`loaded`). Only ever added to */
   events: Envelope[];
+  loaded: boolean;
+  loading: Promise<void> | null;
   /** Items still streaming, with their deltas applied */
   live: Map<string, Item>;
   approvals: PendingApprovals;
@@ -178,6 +183,10 @@ type Stream = {
   synced: boolean;
   /** Called once it is */
   onsynced: Set<() => void>;
+  /** The conversation all that adds up to */
+  projection: Projection;
+  /** Bumped when any of it has changed, at most once a frame, so what shows the thread recomputes */
+  revision: Ref<number>;
 }
 
 /** A message that didn't make it into the thread: the node turned it down, or sending failed */
@@ -226,6 +235,7 @@ export type MessagesDeps = {
 }
 
 const RESUBSCRIBE_INTERVAL_MS = 5_000;
+/** How long after a thread's events start arriving they're written to this device, with those that came since */
 const SAVE_DELAY_MS = 1_000;
 /** How long reaching a node may take before a message goes to the outbox instead */
 const REACH_TIMEOUT_MS = 20_000;
@@ -264,9 +274,12 @@ export class Messages {
   /** A message's attachments on their way to its thread's folder: bytes sent of all of them */
   public uploads: Ref<Record<string, { loaded: number; total: number }>> = ref({});
 
+  private readonly cache: ConversationCache;
   private readonly streams = new Map<string, Stream>();
-  /** Bumped on every change to a stream, so views of them recompute */
+  /** Bumped with any stream's revision, for what looks at all of them */
   private readonly revision = ref(0);
+  /** Streams that have changed since the last frame: null when none has */
+  private changes: Set<Stream> | null = null;
   private readonly saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Threads whose outbox is being sent, in order */
   private readonly pumping = new Map<string, Promise<void>>();
@@ -282,6 +295,7 @@ export class Messages {
   public constructor(deps: MessagesDeps) {
     this.storage = deps.storage;
     this.outbox = new Outbox(deps.storage);
+    this.cache = new ConversationCache(deps.storage);
     this.threads = deps.threads;
     this.servers = deps.servers;
     this.connections = deps.connections;
@@ -294,22 +308,22 @@ export class Messages {
     return messages;
   }
 
-  /** Load what's cached, then catch up with each thread from where the cache ends */
+  /**
+   * Show the open thread as it was last here, and pick up what was on its way. Other threads are read
+   * from this device once they're wanted: all of them at once kept the app from opening
+   */
   public async start(): Promise<void> {
-    for (const thread of this.threads.threads.value) {
-      const events: Envelope[] | null = await this.storage.get(thread.id);
-      if (!events?.length) continue;
-      const stream = this.stream(thread.id);
-      stream.events = events;
-      // What the agent was waiting on is among them, and won't be sent again: only what came after is
-      for (const event of events) noteApproval(stream.approvals, event);
-    }
+    const active = this.threads.activeThread.value;
+    if (active) await this.load(active.id);
     await this.outbox.load();
     for (const threadId of Object.keys(this.outbox.entries.value)) {
       const thread = this.threads.get(threadId);
       if (!thread) this.outbox.drop(threadId);
       // The thread has it, and the app was closed before it noticed
-      else for (const event of this.streams.get(threadId)?.events ?? []) this.settle(threadId, event);
+      else {
+        await this.load(threadId);
+        for (const event of this.stream(threadId).events) this.settle(threadId, event);
+      }
       for (const { id, first, input, accepted, refused } of thread ? this.outbox.of(threadId) : []) {
         if (first && !isDraft(thread!)) this.outbox.change(threadId, id, { accepted: true, waiting: false });
         // Kept by a version of the app that had only what to show of it
@@ -317,10 +331,11 @@ export class Messages {
         else if (!accepted && !refused) this.outbox.change(threadId, id, { waiting: true });
       }
     }
-    this.revision.value++;
 
-    // A thread deleted (here, or on another device): everything kept of it here goes too
-    const dropped = new Set<string>();
+    // A thread deleted (here, or on another device): everything kept of it here goes too. What was
+    // deleted stays on the list for good, so only those with something still here are looked at
+    const cached = await this.cache.threads();
+    const dropped = new Set(Object.keys(this.threads.deleted.value).filter((id) => !cached.has(id)));
     watch(() => Object.keys(this.threads.deleted.value), (ids) => {
       for (const threadId of ids) {
         if (dropped.has(threadId)) continue;
@@ -339,15 +354,36 @@ export class Messages {
     this.pumpAll();
   }
 
-  /** The conversation for a thread, oldest first, ending with any message still on its way */
+  /**
+   * The conversation for a thread, oldest first, ending with any message still on its way. A message
+   * with nothing new in it is the same object as before (see `Projection`)
+   */
   public activePath(threadId: string): Message[] {
-    void this.revision.value;
-    const stream = this.streams.get(threadId);
-    const messages = stream ? projectMessages(threadId, stream.events, stream.live, stream.approvals) : [];
-    for (const { id, parts, queuedAt, waiting } of this.outgoing(threadId)) {
+    const stream = this.watched(threadId);
+    const shown = stream ? stream.projection.messages(stream.events, stream.live, stream.approvals) : [];
+    const outgoing = this.outgoing(threadId);
+    if (!outgoing.length) return shown;
+    const messages = [...shown];
+    for (const { id, parts, queuedAt, waiting } of outgoing) {
       messages.push({ id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'user', parts, createdAt: queuedAt, ...(waiting ? { queued: true } : {}) });
     }
     return messages;
+  }
+
+  /** Whether a thread has a conversation that isn't here (yet): it was never open on this device, and its server hasn't said what's in it */
+  public missing(threadId: string): boolean {
+    const thread = this.threads.get(threadId);
+    const stream = this.watched(threadId);
+    return Boolean(thread && stream && !isDraft(thread) && !stream.events.length && !stream.synced);
+  }
+
+  /** A thread's stream, for showing: whatever asks is told when it changes, and what's kept of it here is read */
+  private watched(threadId: string): Stream | undefined {
+    if (!this.threads.get(threadId)) return undefined;
+    const stream = this.stream(threadId);
+    void stream.revision.value;
+    if (!stream.loaded) void this.load(threadId);
+    return stream;
   }
 
   /** A thread's messages on their way, as they show: one behind another that's waiting waits too */
@@ -361,12 +397,11 @@ export class Messages {
 
   /** What the agent is doing about the latest message, or null when it's done */
   public progress(threadId: string): Progress | null {
-    void this.revision.value;
     const thread = this.threads.get(threadId);
     if (!thread) return null;
     const pending = this.outgoing(threadId).find(({ waiting }) => !waiting);
     const sentAt = pending?.sentAt ?? pending?.queuedAt ?? Date.now();
-    const stream = this.streams.get(threadId);
+    const stream = this.watched(threadId);
     const activity = thread.meta?.activity ?? 'idle';
     if (!pending && activity === 'idle') return null;
     const upload = this.uploads.value[threadId];
@@ -376,7 +411,7 @@ export class Messages {
     const heardFrom = Boolean(stream?.channel) || Boolean(stream?.events.length);
     if (pending && (isDraft(thread) || !heardFrom)) return { stage: 'setup', since: sentAt };
 
-    const running = [...turnTimings(stream?.events ?? []).values()].filter((turn) => !turn.ended).at(-1);
+    const running = [...stream?.projection.turns(stream.events).values() ?? []].filter((turn) => !turn.ended).at(-1);
     const since = running ? running.startedAt + running.waitedMs : sentAt;
     if (running?.waitingSince !== undefined) return { stage: 'approval', since: running.waitingSince };
     // Compacting the conversation (by itself, or asked to): since it began
@@ -824,6 +859,8 @@ export class Messages {
       stream.synced = false;
     }
     try {
+      // Only what came after what's here already is asked for
+      await this.load(thread.id);
       const channel = await this.connections.channel(node, eventsChannel(thread.id), via);
       stream.channel = channel;
       stream.route = route;
@@ -832,7 +869,7 @@ export class Messages {
         if (stream.channel !== channel) return;
         stream.channel = null;
         stream.synced = false;
-        this.revision.value++;
+        this.changed(stream);
       });
       await channel.send(JSON.stringify({ sinceSeq: stream.events.at(-1)?.seq ?? 0 }));
     } catch {
@@ -843,6 +880,7 @@ export class Messages {
   private receive(threadId: string, stream: Stream, message: StreamMessage): void {
     // Dropped (the thread was deleted) while this was on its way
     if (this.streams.get(threadId) !== stream) return;
+    this.changed(stream);
     switch (message.type) {
       case 'snapshot':
         stream.live = new Map(message.items.map((item) => [item.id, item]));
@@ -876,7 +914,20 @@ export class Messages {
           }, SETTLE_MS + 100);
         }
     }
-    this.revision.value++;
+  }
+
+  /**
+   * Something in a stream changed: what shows it recomputes with the next frame, once, however much
+   * came in by then. A reply streams in faster than it can be drawn, and drawing each piece fell behind
+   */
+  private changed(stream: Stream): void {
+    if (this.changes) return void this.changes.add(stream);
+    const changes = this.changes = new Set([stream]);
+    nextFrame(() => {
+      this.changes = null;
+      for (const { revision } of changes) revision.value++;
+      this.revision.value++;
+    });
   }
 
   /** An event may be a message of ours, back from the node in its place in the thread: it's on its way no more. Whether it was */
@@ -914,21 +965,22 @@ export class Messages {
 
   /**
    * Every finished turn this device has seen, with what it used. Worked out from the events each
-   * thread's stream left here: for the Usage page, for a server that can't say itself (`usage.turns`)
+   * thread's stream left here: for the Usage page, for a server that can't say itself (`usage.turns`).
+   * `of`: which servers' are wanted. Reads those threads from this device, so they may come a moment later
    */
-  public usageRecords(): UsageRecord[] {
+  public usageRecords(of: (serverId: string) => boolean = () => true): UsageRecord[] {
     void this.revision.value;
     const records: UsageRecord[] = [];
-    for (const [threadId, stream] of this.streams) {
-      const thread = this.threads.get(threadId);
-      if (!thread) continue;
+    for (const thread of this.threads.threads.value) {
+      if (isDraft(thread) || !of(thread.serverId)) continue;
+      const stream = this.stream(thread.id);
+      if (!stream.loaded) void this.load(thread.id);
       const turns = turnUsage(stream.events, { title: thread.name, harness: thread.meta?.harness, model: thread.meta?.model });
       for (const turn of turns) records.push({ ...turn, serverId: thread.serverId });
     }
     return records.sort((a, b) => a.at - b.at);
   }
 
-  /** Write a thread's events to the cache, a moment after they stop arriving */
   /** Everything this device holds of a thread, as plain data: for transcripts (see Dev) */
   public snapshot(threadId: string) {
     const stream = this.streams.get(threadId);
@@ -944,11 +996,28 @@ export class Messages {
     };
   }
 
+  /** Read what this device has kept of a thread, once: before its server is asked for the rest. Never fails: the server has it all */
+  private load(threadId: string): Promise<void> {
+    const stream = this.stream(threadId);
+    return stream.loading ??= (async () => {
+      try {
+        stream.events = await this.cache.load(threadId);
+      } catch (error) {
+        console.warn(`Couldn’t read thread ${threadId} from this device:`, error);
+      }
+      // What the agent was waiting on is among them, and won't be sent again: only what came after is
+      for (const event of stream.events) noteApproval(stream.approvals, event);
+      stream.loaded = true;
+      this.changed(stream);
+    })();
+  }
+
+  /** Write a thread's new events to this device, soon */
   private save(threadId: string, stream: Stream): void {
-    clearTimeout(this.saveTimers.get(threadId));
+    if (this.saveTimers.has(threadId)) return;
     this.saveTimers.set(threadId, setTimeout(() => {
       this.saveTimers.delete(threadId);
-      void this.storage.set(threadId, stream.events);
+      void this.cache.save(threadId, stream.events);
     }, SAVE_DELAY_MS));
   }
 
@@ -959,16 +1028,19 @@ export class Messages {
     this.streams.delete(threadId);
     clearTimeout(this.saveTimers.get(threadId));
     this.saveTimers.delete(threadId);
-    void this.storage.delete(threadId);
+    void this.cache.delete(threadId);
     delete this.failures.value[threadId];
     this.outbox.drop(threadId);
-    this.revision.value++;
+    if (stream) this.changed(stream);
   }
 
   private stream(threadId: string): Stream {
     let stream = this.streams.get(threadId);
     if (!stream) {
-      stream = { events: [], live: new Map(), approvals: new Map(), channel: null, route: null, opening: null, synced: false, onsynced: new Set() };
+      stream = {
+        events: [], loaded: false, loading: null, live: new Map(), approvals: new Map(), channel: null, route: null, opening: null, synced: false, onsynced: new Set(),
+        projection: new Projection(threadId), revision: ref(0),
+      };
       this.streams.set(threadId, stream);
     }
     return stream;

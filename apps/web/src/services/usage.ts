@@ -45,7 +45,7 @@ export class UsageStats {
     const fromServers = Object.entries(readings)
       .filter(([serverId]) => this.servers.get(serverId))
       .flatMap(([serverId, reading]) => reading.turns.map((turn) => ({ ...turn, serverId })));
-    const fromDevice = this.messages.usageRecords().filter((record) => !(readings[record.serverId] && this.servers.get(record.serverId)));
+    const fromDevice = this.messages.usageRecords((serverId) => !(readings[serverId] && this.servers.get(serverId)));
     return [...fromServers, ...fromDevice].sort((a, b) => a.at - b.at);
   });
 

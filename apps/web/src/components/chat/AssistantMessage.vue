@@ -56,7 +56,7 @@ import { computed, ref } from 'vue'
 import { RiArrowRightSLine, RiCheckboxCircleLine, RiCloseCircleLine, RiPulseLine, RiStopCircleLine } from '@remixicon/vue'
 
 import { formatDuration } from '@/lib/format'
-import { isShownImage, replyStart, segment, summarizeWork, type Segment } from '@/lib/tool-summary'
+import { isShownImage, keepSame, replyStart, segment, summarizeWork, type Segment } from '@/lib/tool-summary'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
 import type { Message, MessagePart } from '@/services/messages'
@@ -92,10 +92,10 @@ const workOpen = ref(false)
 const staysShown = (part: MessagePart) => isShownImage(part) || part.type === 'page' || part.type === 'artifact' || part.type === 'notice'
   || ((part.type === 'secret' || part.type === 'question') && part.state === 'waiting')
 const workSegments = computed(() => segment(props.message.parts.slice(0, start.value)).filter((entry) => !(entry.type === 'part' && staysShown(entry.part))))
-const shownSegments = computed((): Segment[] => {
-  if (!folded.value) return segment(props.message.parts)
+const shownSegments = computed((before?: Segment[]): Segment[] => {
+  if (!folded.value) return keepSame(segment(props.message.parts), before)
   const images = props.message.parts.slice(0, start.value).flatMap((part, index): Segment[] => (staysShown(part) ? [{ type: 'part', part, index }] : []))
-  return [...images, ...segment(props.message.parts.slice(start.value), start.value)]
+  return keepSame([...images, ...segment(props.message.parts.slice(start.value), start.value)], before)
 })
 
 const workSummary = computed(() => summarizeWork(props.message.parts.slice(0, start.value)))

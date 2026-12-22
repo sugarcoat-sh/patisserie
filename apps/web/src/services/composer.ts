@@ -1,7 +1,8 @@
 import { BaseStorage } from "@/utils/base-storage";
-import { reactive, watch } from "vue";
+import { reactive } from "vue";
 import type { HarnessId, HarnessInfo, TurnModel } from "@patisserie/core";
 import { videoType } from "@/lib/file-links";
+import { keepSaved } from "@/lib/keep-saved";
 
 import type { Servers } from "./servers";
 import type { Threads } from "./threads";
@@ -140,12 +141,12 @@ export class Composer {
     }
 
     // Persist drafts and options (not attachments: files can't be stored this way)
-    watch(() => this.states, async (states) => {
+    keepSaved(() => {
       const serialisable = Object.fromEntries(
-        Object.entries(states).map(([threadId, { attachments: _attachments, ...rest }]) => [threadId, rest]),
+        Object.entries(this.states).map(([threadId, { attachments: _attachments, ...rest }]) => [threadId, rest]),
       );
-      await this.storage.set('threads', serialisable);
-    }, { deep: true });
+      void this.storage.set('threads', serialisable);
+    });
   }
 
   /** The composer state for a thread, created on first use */

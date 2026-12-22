@@ -7,8 +7,8 @@
  there too, and open the same way; videos (`![](out.mp4)`) play in place (VideoView).
 -->
 <template>
-  <!-- eslint-disable-next-line vue/no-v-html -- markdown-it escapes HTML (html: false) -->
-  <div v-if="markdown" ref="root" class="markdown" @click="onClick" @contextmenu="onContextMenu" v-html="html" />
+  <!-- Its content is put there by `show`: markdown-it escapes HTML (html: false) -->
+  <div v-if="markdown" ref="root" class="markdown" @click="onClick" @contextmenu="onContextMenu" />
   <p v-else class="text-[15px] leading-relaxed whitespace-pre-wrap">{{ text }}</p>
 
   <Teleport v-if="menu" to="body">
@@ -31,11 +31,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, h, nextTick, onBeforeUnmount, ref, render, watch } from 'vue'
+import { computed, getCurrentInstance, h, nextTick, onBeforeUnmount, onMounted, ref, render, watch } from 'vue'
 import { RiExternalLinkLine, RiEyeLine, RiFileCopyLine, RiFolderOpenLine } from '@remixicon/vue'
 
 import { useThreadId } from '@/lib/chat-context'
-import { renderMarkdown } from '@/lib/markdown'
+import { renderMarkdownBlocks } from '@/lib/markdown'
+import { patchBlocks, type ShownBlock } from '@/lib/patch-blocks'
 import { useAppService } from '@/services/app'
 
 import VideoView from '@/components/chat/VideoView.vue'
@@ -50,28 +51,46 @@ const props = withDefaults(defineProps<{
 const app = useAppService()
 const threadId = useThreadId()
 
-const html = computed(() => (props.markdown ? renderMarkdown(props.text) : ''))
+const blocks = computed(() => (props.markdown ? renderMarkdownBlocks(props.text) : []))
 
 const fileLinkOf = (event: Event) => (event.target as HTMLElement | null)?.closest<HTMLElement>('a.file-link, img.file-image')
 
-/**
- * Images of files, filled in from the thread's node once rendered, and again as a streaming reply
- * re-renders. One shown already shows straight away while Files checks it hasn't changed (the agent
- * may have drawn it again), and changes if it has
- */
 const root = ref<HTMLElement | null>(null)
-const shown = new Map<string, string>()
-watch([html, root], async () => {
+let shownIn: HTMLElement | null = null
+let shownBlocks: ShownBlock[] = []
+const pictures = new Map<string, string>()
+const appContext = getCurrentInstance()?.appContext
+const videos = new Set<HTMLElement>()
+
+/** Put the text in place, only touching the blocks that changed since last time: a streaming reply grows at its end */
+const show = () => {
+  if (root.value !== shownIn) {
+    shownIn = root.value
+    shownBlocks = []
+  }
+  if (!root.value) return
+  shownBlocks = patchBlocks(root.value, blocks.value, shownBlocks)
+  fill(root.value)
+}
+
+/**
+ * Images of files, filled in from the thread's node once they're there, and again when a streaming
+ * reply changes around them. One shown already shows straight away while Files checks it hasn't
+ * changed (the agent may have drawn it again), and changes if it has
+ */
+const fill = (within: HTMLElement) => {
+  // Players whose place is gone
+  for (const place of videos) if (!within.contains(place)) unmountVideo(place)
   const id = threadId?.value
-  if (!id || !root.value) return
-  for (const image of root.value.querySelectorAll<HTMLImageElement>('img.file-image:not([src])')) {
+  if (!id) return
+  for (const image of within.querySelectorAll<HTMLImageElement>('img.file-image:not([data-state])')) {
     const path = image.dataset.filePath
     if (!path) continue
-    const known = shown.get(path)
+    const known = pictures.get(path)
     if (known) image.src = known
     image.dataset.state = known ? 'done' : 'loading'
     app.files.image(id, path).then((url) => {
-      shown.set(path, url)
+      pictures.set(path, url)
       if (image.src !== url) image.src = url
       image.dataset.state = 'done'
     }, (error: unknown) => {
@@ -80,24 +99,24 @@ watch([html, root], async () => {
       image.title = `Couldn’t load ${path}: ${error instanceof Error ? error.message : String(error)}`
     })
   }
-  // Videos of files: a player in each place the markdown left (those of a render now replaced go first)
-  unmountVideos()
-  for (const place of root.value.querySelectorAll<HTMLElement>('span.file-video')) {
+  // Videos of files: a player in each place the markdown left
+  for (const place of within.querySelectorAll<HTMLElement>('span.file-video')) {
     const path = place.dataset.filePath
-    if (!path) continue
+    if (!path || videos.has(place)) continue
     const player = h(VideoView, { threadId: id, path, caption: place.dataset.caption || undefined })
     player.appContext = appContext ?? null
     render(player, place)
-    videos.push(place)
+    videos.add(place)
   }
-}, { flush: 'post' })
-
-const appContext = getCurrentInstance()?.appContext
-const videos: HTMLElement[] = []
-const unmountVideos = () => {
-  for (const place of videos.splice(0)) render(null, place)
 }
-onBeforeUnmount(unmountVideos)
+const unmountVideo = (place: HTMLElement) => {
+  render(null, place)
+  videos.delete(place)
+}
+
+onMounted(show)
+watch([blocks, root], show, { flush: 'post' })
+onBeforeUnmount(() => [...videos].forEach(unmountVideo))
 
 const onClick = (event: MouseEvent) => {
   const link = fileLinkOf(event)

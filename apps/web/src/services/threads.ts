@@ -2,6 +2,7 @@ import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import { RpcError, summarize, THREADS_CHANNEL, type Activity, type DeletedThread, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@patisserie/core";
 
+import { keepSaved } from "@/lib/keep-saved";
 import { threadStatus } from "@/lib/thread-projection";
 import type { Connections } from "./connections";
 import type { Server, Servers } from "./servers";
@@ -110,6 +111,8 @@ export class Threads {
   /** Threads whose deletion is on its way to their server */
   private readonly deleteSending = new Set<string>();
 
+  private readonly byId: ComputedRef<Map<string, Thread>> = computed(() => new Map(this.threads.value.map((thread) => [thread.id, thread])));
+
   /**
    * Threads another thread's agent started (`meshd spawn-thread`) whose parent this app has: they're
    * reached from their parent's agents card, not listed beside it. One whose parent is gone (deleted,
@@ -177,7 +180,7 @@ export class Threads {
     if (this.activeThreadId.value) this.markSeen(this.activeThreadId.value);
 
     watch(this.activeThreadId, (value) => this.storage.set('activeThreadId', value));
-    watch(this.threads, (value) => this.storage.set('threads', value), { deep: true });
+    keepSaved(() => void this.storage.set('threads', this.threads.value));
     watch(this.deleted, (value) => this.storage.set(DELETED_KEY, JSON.parse(JSON.stringify(value))), { deep: true });
 
     // Archived or unarchived before a reload, and not yet taken by the node: ask again
@@ -194,7 +197,7 @@ export class Threads {
   }
 
   public get(threadId: string): Thread | undefined {
-    return this.threads.value.find((thread) => thread.id === threadId);
+    return this.byId.value.get(threadId);
   }
 
   /** Where to reach a thread: its server (see `Route`) */
@@ -259,7 +262,7 @@ export class Threads {
   /** Live activity from the thread's stream */
   public applyActivity(threadId: string, activity: Activity): void {
     const thread = this.get(threadId);
-    if (thread?.meta) this.apply(thread, { ...thread.meta, activity });
+    if (thread?.meta && thread.meta.activity !== activity) this.apply(thread, { ...thread.meta, activity });
   }
 
   /** Run a draft on a different server */
@@ -523,6 +526,7 @@ export class Threads {
 
   /** `folder`: for a server's container, the server's folder it works in (its threads' cwd is /workspace) */
   private merge(serverId: string, nodeId: string, metas: ThreadMeta[], folder?: string): void {
+    const added: Thread[] = [];
     for (const meta of metas) {
       // Deleted: whatever says otherwise is out of date
       if (this.deleted.value[meta.id]) continue;
@@ -536,11 +540,12 @@ export class Threads {
         this.apply(thread, meta);
         continue;
       }
-      this.threads.value.push(this.apply({
+      added.push(this.apply({
         id: meta.id, serverId, nodeId, folder: folder ?? '', seenAt: null, archivedAt: null,
         name: '', description: '', status: 'idle', updatedAt: 0, meta: null,
       }, meta));
     }
+    if (added.length) this.threads.value.push(...added);
   }
 
   /** Take what a node reports. If the user is looking at the thread, new activity counts as seen */

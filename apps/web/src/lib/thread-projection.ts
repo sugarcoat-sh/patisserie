@@ -1,11 +1,11 @@
-import { pageOf, turnTimings, workedMs, type BackgroundTask, type Envelope, type Item, type ThreadMeta, type TurnTiming, type UserInput } from '@patisserie/core'
+import { pageOf, TurnTimings, workedMs, type BackgroundTask, type Envelope, type Item, type ThreadMeta, type TurnTiming, type UserInput } from '@patisserie/core'
 
 import type { ArtifactPart, Message, MessagePart, PagePart, QuestionPart, SecretPart, ToolKind, ToolState } from '@/services/messages'
 import type { ThreadStatus } from '@/services/threads'
 
 /*
- * How a node's thread events become what the chat shows. Pure functions: the events and live
- * items in, messages out, so the same events always render the same conversation.
+ * How a node's thread events become what the chat shows: the events and live items in, messages out,
+ * so the same events always render the same conversation.
  *
  * A turn reads as the user's message followed by one assistant message holding every item the
  * agent produced, in order. Steering adds another user message mid-turn, which splits it. The last
@@ -15,163 +15,326 @@ import type { ThreadStatus } from '@/services/threads'
 /** Approvals waiting on the user, by the item (tool call) they're about */
 export type PendingApprovals = Map<string, string>
 
-/** What goes in the conversation, in order: the agent's items, and its requests for secrets and questions */
-type Entry =
-  | { item: Item; id: string; at: number; turnId: string; completedAt?: number }
-  | { secret: SecretPart; at: number; turnId: string }
-  | { question: QuestionPart; at: number; turnId: string }
+/**
+ * What goes in the conversation, in order: the agent's items, its requests for secrets and questions
+ * (by request id), and the end of a turn that had nothing to show. `made`: its parts as last made, and what from
+ */
+type Entry = { at: number; turnId: string; made?: { from: unknown[]; parts: MessagePart[] } } & (
+  | { item: Item; id: string; completedAt?: number }
+  | { secret: SecretPart }
+  | { question: string }
+  | { end: true }
+)
 
+/** A thread's conversation from all its events at once (see `Projection`) */
 export function projectMessages(threadId: string, events: Envelope[], live: Map<string, Item>, approvals: PendingApprovals): Message[] {
-  const items = new Map<string, Entry>()
+  return new Projection(threadId).messages(events, live, approvals)
+}
+
+/**
+ * A thread's conversation, kept up as it grows. A reply streams in many times a second, into a thread
+ * that may hold thousands of steps, so what's done isn't made again: each event is read once, turns
+ * that have ended are kept as they were made until something changes them after all, and a message or
+ * part with nothing new in it is the same object as last time, which tells Vue there's nothing to draw
+ */
+export class Projection {
+  private readonly threadId: string
+  /** How many of the thread's events are in */
+  private read = 0
+  private readonly timings = new TurnTimings()
+  private readonly entries = new Map<string, Entry>()
   /**
    * The entry each item id means now. Ids once started over whenever pi or Antigravity was started again:
    * one that's done and starts anew in a later turn is another item, not the old one changed
    */
-  const latest = new Map<string, string>()
-  const turns = turnTimings(events)
+  private readonly latest = new Map<string, string>()
+  /** Turns with something to show */
+  private readonly shown = new Set<string>()
   /** Turns the agent started itself: no message of the user's begins them, so their first reply says why */
-  const woken = new Set<string>()
+  private readonly woken = new Set<string>()
   /** Turns that only compacted the conversation */
-  const compactions = new Set<string>()
+  private readonly compactions = new Set<string>()
   /**
-   * Questions, by request id; and those asked by a tool call (Claude's AskUserQuestion), by the call,
-   * which they're shown in place of. The question can come before its call (the harness asks while
-   * its call is still on its way), so until the call comes it stands on its own, and moves when it does
+   * Questions, by request id, and the entry each is shown in; and those asked by a tool call (Claude's
+   * AskUserQuestion), by the call, which they're shown in place of. The question can come before its
+   * call (the harness asks while its call is still on its way), so until the call comes it stands on
+   * its own, and moves when it does
    */
-  const questions = new Map<string, QuestionPart>()
-  const asking = new Map<string, QuestionPart>()
-  const awaitingCall = new Map<string, QuestionPart>()
+  private readonly questions = new Map<string, QuestionPart>()
+  private readonly questionAt = new Map<string, string>()
+  private readonly asking = new Map<string, string>()
+  private readonly awaitingCall = new Map<string, string>()
   /** What each page saved last, by its item */
-  const pageStates = new Map<string, unknown>()
-  for (const event of events) {
-    if (event.type === 'turn.started' && event.origin === 'harness') woken.add(event.turnId)
-    if (event.type === 'turn.started' && event.origin === 'compact') compactions.add(event.turnId)
-    if (event.type === 'page.state') {
-      pageStates.set(event.itemId, event.state)
-      continue
+  private readonly pageStates = new Map<string, unknown>()
+  /** Pages as shown, with their versions, by the part each was made from */
+  private readonly pages = new WeakMap<PagePart, PagePart>()
+
+  /** The messages of turns that are over, which stay as they are; the turns they're of, and their pages' files */
+  private done: Message[] = []
+  private readonly doneTurns = new Set<string>()
+  private readonly donePages = new Set<string>()
+  /** The entries after those: what the next messages are made from */
+  private rest = new Map<string, Entry>()
+  /** The conversation as last made */
+  private last: Message[] = []
+
+  public constructor(threadId: string) {
+    this.threadId = threadId
+  }
+
+  /** How long each turn has taken, by turn id. `events`: all of the thread's, to which more have only been added since last time */
+  public turns(events: Envelope[]): Map<string, TurnTiming> {
+    this.catchUp(events)
+    return this.timings.turns
+  }
+
+  /** The conversation, oldest first: the same array as last time when nothing in it has changed. `events`: as for `turns` */
+  public messages(events: Envelope[], live: Map<string, Item>, approvals: PendingApprovals): Message[] {
+    this.catchUp(events)
+    const messages = this.make(live, approvals)
+    const same = messages.length === this.last.length && messages.every((message, index) => message === this.last[index])
+    if (!same) this.last = messages
+    if ([...this.rest.values()].every((entry) => !('item' in entry) || this.timings.turns.get(entry.turnId)?.ended)) this.settle()
+    return this.last
+  }
+
+  private catchUp(events: Envelope[]): void {
+    for (; this.read < events.length; this.read++) {
+      this.timings.add(events[this.read]!)
+      this.add(events[this.read]!)
     }
-    if (event.type === 'question.asked') {
-      const question: QuestionPart = { type: 'question', requestId: event.requestId, questions: event.questions, state: 'waiting' }
-      questions.set(event.requestId, question)
-      if (event.itemId && items.has(event.itemId)) asking.set(event.itemId, question)
-      else {
-        items.set(`question:${event.requestId}`, { question, at: event.ts, turnId: event.turnId ?? `question:${event.requestId}` })
-        if (event.itemId) awaitingCall.set(event.itemId, question)
+  }
+
+  private add(event: Envelope): void {
+    switch (event.type) {
+      case 'turn.started':
+        if (event.origin === 'harness') this.woken.add(event.turnId)
+        if (event.origin === 'compact') this.compactions.add(event.turnId)
+        if (this.doneTurns.has(event.turnId)) this.reopen()
+        break
+      case 'turn.completed':
+        if (this.doneTurns.has(event.turnId)) this.reopen()
+        // Nothing from the agent, nor the user: an empty reply carries how it ended
+        if (!this.shown.has(event.turnId) && this.timings.turns.has(event.turnId)) this.put(`${event.turnId}:end`, { end: true, at: event.ts, turnId: event.turnId })
+        break
+      case 'page.state':
+        this.pageStates.set(event.itemId, event.state)
+        this.changed(event.itemId)
+        break
+      case 'question.asked': {
+        this.questions.set(event.requestId, { type: 'question', requestId: event.requestId, questions: event.questions, state: 'waiting' })
+        if (event.itemId && this.entries.has(event.itemId)) this.askedBy(event.itemId, event.itemId, event.requestId)
+        else {
+          const id = `question:${event.requestId}`
+          this.questionAt.set(event.requestId, id)
+          this.put(id, { question: event.requestId, at: event.ts, turnId: event.turnId ?? id })
+          if (event.itemId) this.awaitingCall.set(event.itemId, event.requestId)
+        }
+        break
       }
-      continue
+      case 'question.answered': {
+        const question = this.questions.get(event.requestId)
+        if (!question) break
+        this.questions.set(event.requestId, {
+          ...question,
+          state: event.unanswered ? 'unanswered' : 'answered',
+          answers: { answers: event.answers, ...(event.unanswered ? { unanswered: event.unanswered } : {}) },
+        })
+        this.changed(this.questionAt.get(event.requestId)!)
+        break
+      }
+      case 'secret.requested': {
+        const id = `secret:${event.requestId}`
+        const secret: SecretPart = { type: 'secret', requestId: event.requestId, name: event.name, reason: event.reason, state: 'waiting' }
+        // Asked between turns: a message of its own
+        this.put(id, { secret, at: event.ts, turnId: event.turnId ?? id })
+        break
+      }
+      case 'secret.resolved': {
+        const id = `secret:${event.requestId}`
+        const entry = this.entries.get(id)
+        if (entry && 'secret' in entry) this.put(id, { secret: { ...entry.secret, state: event.provided ? 'provided' : 'declined' }, at: entry.at, turnId: entry.turnId })
+        break
+      }
+      case 'item.started':
+      case 'item.completed':
+        this.addItem(event)
+        break
     }
-    if (event.type === 'question.answered') {
-      const question = questions.get(event.requestId)
-      if (!question) continue
-      question.state = event.unanswered ? 'unanswered' : 'answered'
-      question.answers = { answers: event.answers, ...(event.unanswered ? { unanswered: event.unanswered } : {}) }
-      continue
+  }
+
+  private addItem({ type, item, turnId, ts }: Envelope & { type: 'item.started' | 'item.completed' }): void {
+    let id = this.latest.get(item.id) ?? item.id
+    const known = this.entries.get(id)
+    if (type === 'item.started' && known && 'item' in known && known.completedAt !== undefined && known.turnId !== turnId) {
+      id = `${item.id}@${turnId}`
+      this.latest.set(item.id, id)
     }
-    if (event.type === 'secret.requested') {
-      const secret: SecretPart = { type: 'secret', requestId: event.requestId, name: event.name, reason: event.reason, state: 'waiting' }
-      // Asked between turns: a message of its own
-      items.set(`secret:${event.requestId}`, { secret, at: event.ts, turnId: event.turnId ?? `secret:${event.requestId}` })
-      continue
-    }
-    if (event.type === 'secret.resolved') {
-      const entry = items.get(`secret:${event.requestId}`)
-      if (entry && 'secret' in entry) entry.secret = { ...entry.secret, state: event.provided ? 'provided' : 'declined' }
-      continue
-    }
-    if (event.type !== 'item.started' && event.type !== 'item.completed') continue
-    const early = awaitingCall.get(event.item.id)
+    const early = this.awaitingCall.get(item.id)
     if (early) {
-      awaitingCall.delete(event.item.id)
-      items.delete(`question:${early.requestId}`)
-      asking.set(event.item.id, early)
+      this.awaitingCall.delete(item.id)
+      this.changed(`question:${early}`)
+      this.entries.delete(`question:${early}`)
+      this.rest.delete(`question:${early}`)
+      this.askedBy(item.id, id, early)
     }
-    let id = latest.get(event.item.id) ?? event.item.id
-    const known = items.get(id)
-    if (event.type === 'item.started' && known && 'item' in known && known.completedAt !== undefined && known.turnId !== event.turnId) {
-      id = `${event.item.id}@${event.turnId}`
-      latest.set(event.item.id, id)
-    }
-    const at = items.get(id)?.at ?? event.ts
-    items.set(id, { item: event.item, id, at, turnId: event.turnId, completedAt: event.type === 'item.completed' ? event.ts : undefined })
+    // Another version of a page from a turn that's over: that one is to know of it
+    const page = item.kind === 'tool_call' ? pageOf(item) : undefined
+    if (page?.source && this.donePages.has(page.source)) this.reopen()
+    this.put(id, { item, id, at: this.entries.get(id)?.at ?? ts, turnId, completedAt: type === 'item.completed' ? ts : undefined })
   }
 
-  const messages: Message[] = []
-  /** Each turn's last message, where its footer goes */
-  const lastOfTurn = new Map<string, Message>()
-  const reply = (id: string, at: number, turnId: string): Message => {
-    const message: Message = { id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'assistant', parts: [], createdAt: at, turnId, turnDone: Boolean(turns.get(turnId)?.ended) }
-    if (woken.has(turnId) && !lastOfTurn.has(turnId)) message.woken = true
-    if (compactions.has(turnId)) message.compaction = true
-    messages.push(message)
-    return message
+  /** A question asked by a tool call shows in place of the call (`entry`) */
+  private askedBy(itemId: string, entry: string, requestId: string): void {
+    this.asking.set(itemId, requestId)
+    this.questionAt.set(requestId, entry)
+    this.changed(entry)
   }
 
-  for (const entry of items.values()) {
-    if ('secret' in entry || 'question' in entry) {
-      const part = 'secret' in entry ? entry.secret : expired(entry.question, turns.get(entry.turnId)?.ended)
-      const last = messages.at(-1)
-      const message = last?.role === 'assistant' && last.turnId === entry.turnId ? last : reply(part.requestId, entry.at, entry.turnId)
-      message.parts.push(part)
-      lastOfTurn.set(entry.turnId, message)
-      continue
-    }
-    const { item, id, at, turnId, completedAt } = entry
-    const ended = turns.get(turnId)?.ended
-    const streaming = (latest.get(item.id) ?? item.id) === id ? live.get(item.id) : undefined
-    const current = settled(streaming ?? item, ended)
-    if (current.kind === 'user_message') {
-      messages.push({ id: item.id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'user', parts: current.content.map(inputPart), createdAt: at })
-    } else {
-      const last = messages.at(-1)
-      const message = last?.role === 'assistant' && last.turnId === turnId ? last : reply(id, at, turnId)
-      const question = asking.get(item.id)
-      if (question) message.parts.push(expired(question, ended))
-      // An approval can't still be waiting once its turn is over
-      else message.parts.push(itemPart(current, ended ? undefined : approvals.get(item.id), completedAt === undefined ? undefined : completedAt - at))
-      const artifact = artifactOf(current)
-      if (artifact) message.parts.push(artifact)
-    }
-    lastOfTurn.set(turnId, messages.at(-1)!)
+  /** An entry, new or in the place of the one it had */
+  private put(id: string, entry: Entry): void {
+    this.changed(id)
+    if (this.doneTurns.has(entry.turnId)) this.reopen()
+    this.entries.set(id, entry)
+    this.rest.set(id, entry)
+    this.shown.add(entry.turnId)
   }
 
-  for (const [turnId, timing] of turns) {
-    const { ended } = timing
-    if (!ended) continue
-    let last = lastOfTurn.get(turnId)
-    // Nothing from the agent (it failed before replying, say): an empty reply carries the footer
-    if (!last || last.role === 'user') {
-      const after = last ? messages.indexOf(last) + 1 : messages.length
-      last = {
-        id: `${turnId}:end`, threadId, parentId: last?.id ?? null, role: 'assistant', parts: [], createdAt: ended.at, turnId, turnDone: true,
-        ...(woken.has(turnId) && !last ? { woken: true } : {}), ...(compactions.has(turnId) ? { compaction: true } : {}),
+  /** Something about an entry changed: if its message was done with, it isn't after all */
+  private changed(id: string): void {
+    if (this.entries.has(id) && !this.rest.has(id)) this.reopen()
+  }
+
+  /** Every message is to be looked at again. Rare, and those that turn out the same stay the same */
+  private reopen(): void {
+    this.done = []
+    this.doneTurns.clear()
+    this.donePages.clear()
+    this.rest = new Map(this.entries)
+  }
+
+  /** Every turn so far is over: its messages stay as they are */
+  private settle(): void {
+    if (!this.rest.size) return
+    for (const { turnId } of this.rest.values()) this.doneTurns.add(turnId)
+    for (const message of this.last.slice(this.done.length)) {
+      for (const part of message.parts) if (part.type === 'page' && part.source) this.donePages.add(part.source)
+    }
+    this.done = this.last
+    this.rest = new Map()
+  }
+
+  private make(live: Map<string, Item>, approvals: PendingApprovals): Message[] {
+    const { threadId } = this
+    const { turns } = this.timings
+    const messages = [...this.done]
+    /** Each turn's last message, where its footer goes */
+    const lastOfTurn = new Map<string, Message>()
+    const reply = (id: string, at: number, turnId: string): Message => {
+      const message: Message = { id, threadId, parentId: null, role: 'assistant', parts: [], createdAt: at, turnId, turnDone: Boolean(turns.get(turnId)?.ended) }
+      if (this.woken.has(turnId) && !lastOfTurn.has(turnId)) message.woken = true
+      if (this.compactions.has(turnId)) message.compaction = true
+      messages.push(message)
+      return message
+    }
+
+    for (const [id, entry] of this.rest) {
+      const { at, turnId } = entry
+      const streaming = 'item' in entry && (this.latest.get(entry.item.id) ?? entry.item.id) === id ? live.get(entry.item.id) : undefined
+      const item = 'item' in entry ? streaming ?? entry.item : undefined
+      const parts = this.parts(entry, item, approvals)
+      if (item?.kind === 'user_message') {
+        messages.push({ id: item.id, threadId, parentId: null, role: 'user', parts, createdAt: at })
+      } else {
+        const last = messages.at(-1)
+        const message = last?.role === 'assistant' && last.turnId === turnId ? last : reply('secret' in entry ? entry.secret.requestId : 'question' in entry ? entry.question : id, at, turnId)
+        message.parts.push(...parts)
       }
-      messages.splice(after, 0, last)
+      lastOfTurn.set(turnId, messages.at(-1)!)
     }
-    last.turn = { status: ended.status, durationMs: workedMs(timing), error: ended.error, ...(ended.usage ? { usage: ended.usage } : {}) }
+
+    for (const [turnId, message] of lastOfTurn) {
+      const timing = turns.get(turnId)
+      const ended = timing?.ended
+      if (!ended) continue
+      let last = message
+      // Nothing from the agent (it failed before replying, say): an empty reply carries the footer
+      if (last.role === 'user') {
+        last = {
+          id: `${turnId}:end`, threadId, parentId: null, role: 'assistant', parts: [], createdAt: ended.at, turnId, turnDone: true,
+          ...(this.compactions.has(turnId) ? { compaction: true } : {}),
+        }
+        messages.splice(messages.indexOf(message) + 1, 0, last)
+      }
+      last.turn = { status: ended.status, durationMs: workedMs(timing), error: ended.error, ...(ended.usage ? { usage: ended.usage } : {}) }
+    }
+    this.groupPages(messages, this.done.length)
+    for (let index = this.done.length; index < messages.length; index++) {
+      messages[index]!.parentId = messages[index - 1]?.id ?? null
+      const before = this.last[index]
+      if (before && sameMessage(before, messages[index]!)) messages[index] = before
+    }
+    return messages
   }
-  groupPages(messages, pageStates)
-  return messages
+
+  /** An entry's parts of its message: those it had, unless what they're made from has changed */
+  private parts(entry: Entry, item: Item | undefined, approvals: PendingApprovals): MessagePart[] {
+    const ended = this.timings.turns.get(entry.turnId)?.ended
+    const question = this.questions.get('question' in entry ? entry.question : item ? this.asking.get(item.id) ?? '' : '')
+    // An approval can't still be waiting once its turn is over
+    const approval = item && !ended ? approvals.get(item.id) : undefined
+    const from = [item, ended, question, approval]
+    if (entry.made?.from.every((value, index) => value === from[index])) return entry.made.parts
+    const make = (): MessagePart[] => {
+      if (question) return [expired(question, ended)]
+      if ('secret' in entry) return [entry.secret]
+      if (!item || !('item' in entry)) return []
+      const current = settled(item, ended)
+      if (current.kind === 'user_message') return current.content.map(inputPart)
+      const artifact = artifactOf(current)
+      return [itemPart(current, approval, entry.completedAt === undefined ? undefined : entry.completedAt - entry.at), ...(artifact ? [artifact] : [])]
+    }
+    const parts = make()
+    entry.made = { from, parts }
+    return parts
+  }
+
+  /**
+   * Pages showing the same file are versions of one page: each gets them all, in order, and what each
+   * saved. One with no file (from a node before versions) is a page of its own. `start`: the first
+   * message to look in, as none before it has a page in common with those after
+   */
+  private groupPages(messages: Message[], start: number): void {
+    type Version = NonNullable<PagePart['versions']>[number]
+    const keyOf = (part: PagePart) => part.source ?? `page:${part.id}`
+    const versions = new Map<string, Version[]>()
+    const found: { message: Message; index: number; part: PagePart }[] = []
+    for (const message of messages.slice(start)) {
+      message.parts.forEach((part, index) => {
+        if (part.type !== 'page') return
+        found.push({ message, index, part })
+        const { id, path, title } = part
+        versions.set(keyOf(part), [...versions.get(keyOf(part)) ?? [], { id, path, title, saved: this.pageStates.get(id) }])
+      })
+    }
+    for (const { message, index, part } of found) {
+      const own = versions.get(keyOf(part))!
+      const before = this.pages.get(part)
+      const same = before?.versions?.length === own.length
+        && before.versions.every((version, at) => version.id === own[at]!.id && version.path === own[at]!.path && version.title === own[at]!.title && version.saved === own[at]!.saved)
+      const page = same ? before! : { ...part, versions: own, ...(this.pageStates.has(part.id) ? { saved: this.pageStates.get(part.id) } : {}) }
+      this.pages.set(part, page)
+      message.parts[index] = page
+    }
+  }
 }
 
-/**
- * Pages showing the same file are versions of one page: each gets them all, in order, and what each
- * saved. One with no file (from a node before versions) is a page of its own
- */
-function groupPages(messages: Message[], states: Map<string, unknown>): void {
-  const bySource = new Map<string, PagePart[]>()
-  const pages: PagePart[] = []
-  for (const message of messages) {
-    for (const part of message.parts) {
-      if (part.type !== 'page') continue
-      if (states.has(part.id)) part.saved = states.get(part.id)
-      pages.push(part)
-      const key = part.source ?? `page:${part.id}`
-      bySource.set(key, [...bySource.get(key) ?? [], part])
-    }
-  }
-  for (const part of pages) {
-    part.versions = (bySource.get(part.source ?? `page:${part.id}`) ?? [part]).map(({ id, path, title, saved }) => ({ id, path, title, saved }))
-  }
+/** Whether a message made again is the one there was: its parts are the same objects when nothing in them changed */
+function sameMessage(a: Message, b: Message): boolean {
+  return a.id === b.id && a.role === b.role && a.parentId === b.parentId && a.createdAt === b.createdAt
+    && a.turnId === b.turnId && a.turnDone === b.turnDone && a.woken === b.woken && a.compaction === b.compaction
+    && a.turn?.status === b.turn?.status && a.turn?.durationMs === b.turn?.durationMs && a.turn?.error === b.turn?.error && a.turn?.usage === b.turn?.usage
+    && a.parts.length === b.parts.length && a.parts.every((part, index) => part === b.parts[index])
 }
 
 /** A question still waiting when its turn has ended never got its answer: the agent stopped waiting (a restart, say) */
