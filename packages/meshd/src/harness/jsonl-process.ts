@@ -30,6 +30,9 @@ export class JsonlProcess {
       }
     })
 
+    // It can go while something is being written to it, which `exited` tells of: with no listener, Node throws it
+    this.child.stdin.on('error', () => {})
+
     const stderr: string[] = []
     this.child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
       stderr.push(...chunk.split('\n').filter(Boolean))

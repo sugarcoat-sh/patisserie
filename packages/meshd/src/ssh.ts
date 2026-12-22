@@ -100,6 +100,10 @@ export class SshBridge {
   /** An `ssh:<id>` channel from a node that wants a shell here */
   public accept(channel: Channel): void {
     const sshd = spawn('/usr/sbin/sshd', ['-i', '-e', '-f', this.path('sshd_config')], { stdio: ['pipe', 'pipe', 'inherit'] })
+    sshd.on('error', (error) => {
+      console.warn(`Couldn’t start sshd: ${error.message}`)
+      channel.close()
+    })
     pipeStreams(channel, sshd.stdout, sshd.stdin, () => sshd.kill())
   }
 
@@ -140,6 +144,8 @@ export class SshBridge {
       const early: Buffer[] = []
       const hold = (chunk: Buffer) => early.push(chunk)
       socket.on('data', hold)
+      // An ssh stopped mid-output resets its socket; its 'close', which follows, is what matters
+      socket.on('error', () => {})
       this.deps.open(target, `ssh:${crypto.randomUUID()}`).then((channel) => {
         socket.off('data', hold)
         pipeStreams(channel, socket, socket, () => socket.destroy(), early)
@@ -159,7 +165,8 @@ export class SshBridge {
 
 /**
  * Carry bytes between a channel and a process or socket, with backpressure, until either side ends.
- * `early` is what the readable said before the channel was ready, sent first
+ * `early` is what the readable said before the channel was ready, sent first. Either end can go while it's
+ * being written to: that's its end like any other, not an error to throw
  */
 function pipeStreams(channel: Channel, readable: Readable, writable: Writable, onClose: () => void, early: Buffer[] = []): void {
   // One send at a time, in order, however the chunks arrive
@@ -172,6 +179,8 @@ function pipeStreams(channel: Channel, readable: Readable, writable: Writable, o
       if (--queued === 0) readable.resume()
     })
   }
+  readable.on('error', () => {})
+  writable.on('error', () => {})
   early.forEach(send)
   readable.on('data', send)
   readable.on('close', () => void sending.then(() => channel.close()))

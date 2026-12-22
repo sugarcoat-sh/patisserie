@@ -43,10 +43,15 @@ export function callLocal(path: string, command: string, args: string[]): Promis
     socket.setEncoding('utf8')
     socket.on('data', (chunk: string) => (response += chunk))
     socket.on('error', () => reject(new Error(`meshd isn’t running here (no socket at ${path})`)))
-    socket.on('end', () => {
-      const reply: Reply = JSON.parse(response)
-      if (reply.ok) resolve(reply.message)
-      else reject(new Error(reply.message))
+    // Closed, however it came to be: a meshd that exits mid-call sends no reply, or part of one
+    socket.on('close', () => {
+      try {
+        const reply: Reply = JSON.parse(response)
+        if (reply.ok) resolve(reply.message)
+        else reject(new Error(reply.message))
+      } catch {
+        reject(new Error('meshd stopped without answering'))
+      }
     })
   })
 }

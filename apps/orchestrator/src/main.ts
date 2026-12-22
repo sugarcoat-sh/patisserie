@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { fingerprint } from '@patisserie/core'
-import { configFromEnv, quietExperimentalWarnings, startMeshd, VERSION, type ContainerRuntime } from '@patisserie/meshd'
+import { configFromEnv, quietExperimentalWarnings, startMeshd, surviveRejections, VERSION, type ContainerRuntime } from '@patisserie/meshd'
 
 import { childImage, meshdCommand, runtimeFromEnv } from './runtimes'
 import { cli } from './runtimes/cli'
@@ -16,6 +16,7 @@ import { SelfUpdater } from './updates/updater'
  * MESHD_SUSPEND_CHILDREN=1, stops its children when it stops and starts them again when it starts.
  */
 quietExperimentalWarnings()
+surviveRejections()
 
 const fail = (error: unknown) => {
   console.error(error instanceof Error ? error.message : error)

@@ -46,3 +46,13 @@ export function quietExperimentalWarnings(): void {
     emit(warning, ...rest)
   }) as typeof process.emitWarning
 }
+
+/**
+ * A node serves many peers and threads: one thing going wrong (a send on a channel that just closed,
+ * say) is logged, not a reason to stop them all, and restart into the same thing again
+ */
+export function surviveRejections(): void {
+  process.on('unhandledRejection', (reason) => {
+    console.warn('Unhandled:', reason instanceof Error ? reason.stack ?? reason.message : reason)
+  })
+}
