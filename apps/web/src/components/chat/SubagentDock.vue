@@ -8,7 +8,8 @@
   - How full the agent's context is, when its node says: tokens against the window, where it compacts by
     itself, and (when its harness can) compacting now, and compacting while idle before the cache expires
  Folded to a pill ("3 agents · 1 running", with a ring for the context) until opened, and opened by
- itself when something new starts, so it's seen going. Nothing shows when there's none of it.
+ itself when something new starts, so it's seen going (unless turned off in Settings → General).
+ Nothing shows when there's none of it.
 -->
 <template>
   <div v-if="entries.length || context" class="pointer-events-auto flex flex-col items-end gap-2">
@@ -84,8 +85,8 @@
               v-if="compaction?.manual"
               type="button"
               class="flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
-              :disabled="busy || thread.status === 'running' || thread.status === 'attention'"
-              :title="thread.status === 'running' ? 'Wait for the agent to finish its turn' : 'Summarize the conversation so far, to free up context'"
+              :disabled="busy || inTurn(thread) || thread.status === 'attention'"
+              :title="inTurn(thread) ? 'Wait for the agent to finish its turn' : 'Summarize the conversation so far, to free up context'"
               @click="compactNow"
             >
               <RiContractUpDownLine size="13" />
@@ -148,6 +149,7 @@ import { RiArrowDownSLine, RiArrowRightUpLine, RiChat3Line, RiContractUpDownLine
 import type { BackgroundTask } from '@patisserie/core'
 
 import { contextFraction, isNearlyFull, untilLabel as until } from '@/lib/context'
+import { inTurn } from '@/lib/thread-status'
 import { formatTokens } from '@/lib/usage'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
@@ -257,6 +259,7 @@ watch(
     }
     const fresh = entries.value.filter((entry) => !known.has(entry.id))
     for (const entry of fresh) known.add(entry.id)
+    if (!app.settings.openAgentsCard.value) return
     if (fresh.some((entry) => entry.status === 'running' || entry.status === 'attention')) open.value = true
   },
   { immediate: true },
@@ -312,7 +315,7 @@ const planned = computed(() => {
 /** While the thread is idle: how long the agent's cache of the conversation lasts */
 const cacheLabel = computed(() => {
   const expires = context.value?.cacheExpiresAt
-  if (!expires || props.thread.status === 'running') return ''
+  if (!expires || inTurn(props.thread)) return ''
   return expires > now.value ? `Its cache expires ${untilLabel(expires)}.` : 'Its cache has expired: the next message reads it all in again.'
 })
 

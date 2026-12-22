@@ -4,7 +4,7 @@
  Displays:
   - Brand + collapse toggle
   - New thread
-  - Thread search
+  - Thread search (Ctrl/Cmd+K in the desktop sidebar)
   - The threads of the user
   - App navigation (usage, settings, theme)
 
@@ -87,15 +87,16 @@
           type="search"
           placeholder="Search threads"
           aria-label="Search threads"
-          class="h-10 rounded-lg border-transparent bg-sidebar-accent/60 pl-10 shadow-none dark:bg-sidebar-accent/60"
+          :class="cn('h-10 rounded-lg border-transparent bg-sidebar-accent/60 pl-10 shadow-none dark:bg-sidebar-accent/60', collapsible && !query && 'pr-16')"
           @keydown.esc="query = ''"
         />
+        <kbd v-if="collapsible && !query" class="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 font-sans text-xs text-muted-foreground/70">{{ searchKeys }}</kbd>
       </template>
       <button
         v-else
         type="button"
         :class="rowClass"
-        title="Search threads"
+        :title="`Search threads (${searchKeys})`"
         aria-label="Search threads"
         @click="expand({ focusSearch: true })"
       >
@@ -267,6 +268,17 @@ const expand = async ({ focusSearch = false } = {}) => {
   await nextTick()
   searchInput.value?.$el.focus()
 }
+
+// Cmd/Ctrl+K goes to the search from anywhere, opening the sidebar if it's folded. Only the desktop
+// sidebar: the mobile drawer isn't there until it's opened
+const searchKeys = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
+const onKeydown = (event: KeyboardEvent) => {
+  if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'k') return
+  event.preventDefault()
+  void expand({ focusSearch: true })
+}
+onMounted(() => props.collapsible && window.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 // Shared row styling: 40px tall, icon cell first, label second
 const rowClass = 'flex h-10 w-full items-center rounded-lg text-sm text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'

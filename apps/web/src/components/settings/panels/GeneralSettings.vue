@@ -2,7 +2,7 @@
  Settings → General: how the app looks and behaves on this device.
   - Appearance: theme
   - Thread list: composable grouping, archive panel height
-  - Chat: fold finished work, the files each turn changed
+  - Chat: fold finished work, the files each turn changed, whether the agents card opens by itself
 -->
 <template>
   <div class="flex flex-col gap-8">
@@ -75,6 +75,13 @@
           <span class="block text-sm text-muted-foreground">Under a finished turn: the files it changed, with lines added and removed. Needs the thread’s folder to be a git repository.</span>
         </span>
         <input v-model="settings.showTurnChanges.value" type="checkbox" class="size-4 shrink-0 accent-brand">
+      </label>
+      <label class="flex items-center gap-3 px-4 py-3">
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-medium">Open the agents card by itself</span>
+          <span class="block text-sm text-muted-foreground">When the agent starts a subagent, a thread or a background command. Off, it stays folded at the top right until you tap it.</span>
+        </span>
+        <input v-model="settings.openAgentsCard.value" type="checkbox" class="size-4 shrink-0 accent-brand">
       </label>
     </SettingsSection>
   </div>
