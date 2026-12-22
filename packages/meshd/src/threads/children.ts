@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 
 import {
@@ -7,6 +6,7 @@ import {
   type ThreadMeta, type ThreadsMessage, type ToChild,
 } from '@patisserie/core'
 
+import { durably, openDatabase, together } from './database'
 import { applyDelta, titleFrom } from './threads'
 
 /*
@@ -49,9 +49,8 @@ export class ChildLog {
   private readonly statements = new Map<string, StatementSync>()
 
   public constructor(path: string) {
-    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
-    this.db = new DatabaseSync(path)
-    this.db.exec('PRAGMA journal_mode = WAL')
+    // Nothing here waits for the disk but a deletion: a child sends again whatever isn't here after all
+    this.db = openDatabase(path)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS child_nodes (
         node TEXT PRIMARY KEY,
@@ -126,9 +125,11 @@ export class ChildLog {
 
   /** Forget a thread's history, keeping a record that it was deleted */
   public deleteThread({ id, node, deletedAt }: Deleted): void {
-    this.query('DELETE FROM child_events WHERE thread_id = ?').run(id)
-    this.query('DELETE FROM child_threads WHERE id = ?').run(id)
-    this.query('INSERT OR IGNORE INTO child_deleted (id, node, deleted_at) VALUES (?, ?, ?)').run(id, node, deletedAt)
+    durably(this.db, () => together(this.db, () => {
+      this.query('DELETE FROM child_events WHERE thread_id = ?').run(id)
+      this.query('DELETE FROM child_threads WHERE id = ?').run(id)
+      this.query('INSERT OR IGNORE INTO child_deleted (id, node, deleted_at) VALUES (?, ?, ?)').run(id, node, deletedAt)
+    }))
   }
 
   public deleted(): Deleted[] {

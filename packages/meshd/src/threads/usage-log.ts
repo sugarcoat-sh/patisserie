@@ -1,8 +1,9 @@
-import { createRequire } from 'node:module'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
 
 import { turnUsage, type Envelope, type ThreadMeta, type TurnUsage, type UsageTurns } from '@patisserie/core'
+
+import { openDatabase } from './database'
 
 /*
  * What every finished turn of the threads this node answers for used (its own and its children's), so
@@ -22,9 +23,7 @@ export class UsageLog {
   private backfilling: Promise<void> = Promise.resolve()
 
   public constructor(path: string) {
-    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
-    this.db = new DatabaseSync(path)
-    this.db.exec('PRAGMA journal_mode = WAL')
+    this.db = openDatabase(path)
     // `id` orders the turns as recorded, for clients to pick up where they left off
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS turn_usage (

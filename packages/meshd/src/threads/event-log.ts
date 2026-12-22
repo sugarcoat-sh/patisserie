@@ -1,7 +1,12 @@
-import { createRequire } from 'node:module'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 
-import type { DeletedThread, Envelope, ThreadEvent, ThreadMeta } from '@patisserie/core'
+import { summarize, type DeletedThread, type Envelope, type ThreadEvent, type ThreadMeta } from '@patisserie/core'
+
+import { durably, openDatabase, together } from './database'
+
+/** What the user said, and how a turn ended: worth waiting for the disk, unlike the many steps between, which only the agent's session can carry on from anyway */
+const isMilestone = (event: ThreadEvent): boolean =>
+  event.type === 'thread.created' || event.type === 'turn.completed' || (event.type === 'item.completed' && event.item.kind === 'user_message')
 
 /**
  * Durable thread state: every durable event, numbered per thread, plus each thread's current meta.
@@ -11,11 +16,13 @@ export class EventLog {
   private readonly db: DatabaseSync
   private readonly statements = new Map<string, StatementSync>()
 
-  public constructor(path: string) {
-    // Loaded when first used, so the entry point can quiet Node's experimental warning first
-    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
-    this.db = new DatabaseSync(path)
-    this.db.exec('PRAGMA journal_mode = WAL')
+  /**
+   * `strict`: every event waits for the disk. For a node that reports its threads to a parent, which keeps
+   * them by seq: were this node to lose an event its parent has, it would give its seq to another, which
+   * the parent would take for the one it holds
+   */
+  public constructor(path: string, options: { strict?: boolean } = {}) {
+    this.db = openDatabase(path, options)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS threads (
         id TEXT PRIMARY KEY,
@@ -37,16 +44,32 @@ export class EventLog {
     `)
   }
 
-  /** Store an event as the thread's next seq. Synchronous, so appends never interleave */
-  public append(threadId: string, seq: number, event: ThreadEvent): Envelope {
-    const envelope = { ...event, seq, threadId, ts: Date.now() } as Envelope
-    this.query('INSERT INTO events (thread_id, seq, ts, type, body) VALUES (?, ?, ?, ?, ?)')
-      .run(threadId, seq, envelope.ts, event.type, JSON.stringify(envelope))
-    return envelope
+  /**
+   * Store an event as the thread's next, with the thread's summary after it: both or neither, as a
+   * summary behind its events would give the next one a seq that's taken. Synchronous, so events never
+   * interleave
+   */
+  public record(meta: ThreadMeta, event: ThreadEvent): { envelope: Envelope; meta: ThreadMeta } {
+    const envelope = { ...event, seq: meta.headSeq + 1, threadId: meta.id, ts: Date.now() } as Envelope
+    const next = summarize(meta, envelope)
+    const write = () => together(this.db, () => {
+      this.insert(envelope)
+      this.saveThread(next)
+    })
+    if (isMilestone(event)) durably(this.db, write)
+    else write()
+    return { envelope, meta: next }
   }
 
-  /** An event kept elsewhere, as it was (a thread restored from its server's copy): its seq and time stand */
-  public insert(envelope: Envelope): void {
+  /** A thread kept elsewhere, as it was (restored from its server's copy): its events' seqs and times stand */
+  public restore(meta: ThreadMeta, events: Envelope[]): void {
+    durably(this.db, () => together(this.db, () => {
+      for (const event of events) this.insert(event)
+      this.saveThread(meta)
+    }))
+  }
+
+  private insert(envelope: Envelope): void {
     this.query('INSERT INTO events (thread_id, seq, ts, type, body) VALUES (?, ?, ?, ?, ?)')
       .run(envelope.threadId, envelope.seq, envelope.ts, envelope.type, JSON.stringify(envelope))
   }
@@ -77,16 +100,18 @@ export class EventLog {
     return this.rows<{ meta: string }>('SELECT meta FROM threads').map(({ meta }) => JSON.parse(meta))
   }
 
-  public saveThread(meta: ThreadMeta): void {
+  private saveThread(meta: ThreadMeta): void {
     this.query('INSERT INTO threads (id, meta) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET meta = excluded.meta')
       .run(meta.id, JSON.stringify(meta))
   }
 
   /** Forget a thread's history, keeping a record that it was deleted */
   public deleteThread(threadId: string, deletedAt = Date.now()): void {
-    this.query('DELETE FROM events WHERE thread_id = ?').run(threadId)
-    this.query('DELETE FROM threads WHERE id = ?').run(threadId)
-    this.query('INSERT OR IGNORE INTO deleted_threads (id, deleted_at) VALUES (?, ?)').run(threadId, deletedAt)
+    durably(this.db, () => together(this.db, () => {
+      this.query('DELETE FROM events WHERE thread_id = ?').run(threadId)
+      this.query('DELETE FROM threads WHERE id = ?').run(threadId)
+      this.query('INSERT OR IGNORE INTO deleted_threads (id, deleted_at) VALUES (?, ?)').run(threadId, deletedAt)
+    }))
   }
 
   public deleted(): DeletedThread[] {

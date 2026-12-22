@@ -250,13 +250,9 @@ export class Threads {
     const cwd = request.scratch && !request.cwd ? this.scratchFolder(request.threadId) : request.cwd
     if (!cwd) throw RpcError.invalid('Pick a folder for the thread to work in')
 
-    let meta: ThreadMeta = created.thread
-    for (const event of events) {
-      this.deps.log.insert(event)
-      meta = summarize(meta, event)
-    }
+    const meta = events.reduce(summarize, created.thread)
     const thread = this.hold({ ...meta, cwd, node: this.deps.node, activity: 'idle' })
-    this.deps.log.saveThread(thread.meta)
+    this.deps.log.restore(thread.meta, events)
     // Whatever it had running went with the container
     this.setBackground(thread, [])
     const unfinished = this.deps.log.unfinishedTurn(request.threadId)
@@ -1062,10 +1058,9 @@ export class Threads {
     if (thread.deleted) return
     // Read the pages before a turn begins, if they haven't been: what the user left them in before it is for this turn's agent
     if (event.type === 'turn.started') this.pagesOf(thread)
-    const envelope = this.deps.log.append(thread.meta.id, thread.meta.headSeq + 1, event)
-    thread.meta = summarize(thread.meta, envelope)
+    const { envelope, meta } = this.deps.log.record(thread.meta, event)
+    thread.meta = meta
     if (thread.pages) this.notePage(thread.pages, event)
-    this.deps.log.saveThread(thread.meta)
     this.changed(thread)
 
     if (event.type === 'item.started') thread.inProgress.set(event.item.id, structuredClone(event.item))

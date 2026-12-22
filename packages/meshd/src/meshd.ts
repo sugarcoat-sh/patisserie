@@ -276,7 +276,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     config.bridge ? '' : mediaContext(),
   ].filter(Boolean).join('\n\n')
 
-  const eventLog = new EventLog(join(config.stateDir, 'meshd.db'))
+  const eventLog = new EventLog(join(config.stateDir, 'meshd.db'), { strict: config.parent !== undefined })
   const childLog = new ChildLog(join(config.stateDir, 'meshd.db'))
   // What every turn here used, its own threads' and its children's, kept so every device sees the same
   const usage = new UsageLog(join(config.stateDir, 'meshd.db'))
@@ -396,8 +396,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     credentials: Object.keys(credentials.env),
     secrets: credentials.secrets.map((secret) => secret.name),
     files: credentials.files.map((file) => file.path),
-    isolated: runtime?.isolated === true,
     ...(config.parent ? {} : { vaultRevision: credentials.revision }),
+    isolated: runtime?.isolated === true,
     harnesses: await Promise.all(harnesses.map(async (harness) => ({ ...await harness.probe(credentials.env), canLogin: Boolean(harness.login) }))),
   })
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }

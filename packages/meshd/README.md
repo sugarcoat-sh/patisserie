@@ -167,7 +167,7 @@ npm run typecheck
 npm test             # an in-process mesh: adoption, spawning, links, key rotation
 ```
 
-State lives in `$XDG_DATA_HOME/meshd` (node key, event log, harness installs); runtime files (sockets, credentials) in `$XDG_RUNTIME_DIR/meshd`. `src/config.ts` lists every `MESHD_*` variable.
+State lives in `$XDG_DATA_HOME/meshd` (node key, event log, harness installs); runtime files (sockets, credentials) in `$XDG_RUNTIME_DIR/meshd`. Of the event log, what you sent, how each turn ended and what was deleted wait for the disk; the steps between don't, so the machine losing power can lose the last few seconds of those (a thread's own node waits for them all, see `src/threads/database.ts`). `src/config.ts` lists every `MESHD_*` variable.
 
 As a library, `startMeshd` takes the config and an optional container runtime; the orchestrator is meshd with one (Docker, Apple's containers, or plain processes). After upgrading Codex, regenerate its protocol types with `npm run codex-types`.
 
