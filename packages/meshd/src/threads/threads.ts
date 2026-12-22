@@ -104,8 +104,12 @@ type Thread = {
   /** The credentials the session started with; when they change, the next turn starts a fresh one */
   sessionEnv: Record<string, string> | null
   sessionGeneration?: number
-  /** `compact`: the turn only compacts the conversation, and why */
-  turn: { id: string; before?: string; starting?: boolean; titlePrompt?: string; compact?: Turn['compact'] } | null
+  /**
+   * `starting`: the harness doesn't have the message yet. `stopped`: the user stopped it before it did.
+   * `ending`: the harness is done with it, and its end is being recorded. `compact`: the turn only
+   * compacts the conversation, and why
+   */
+  turn: { id: string; before?: string; starting?: boolean; stopped?: boolean; ending?: boolean; titlePrompt?: string; compact?: Turn['compact'] } | null
   titleRequest?: AbortController
   queued: Turn[]
   /** Items still streaming, for subscribers who join partway through one */
@@ -117,6 +121,10 @@ type Thread = {
   pages?: Pages
   /** The conversation so far, for the next turn's agent: a thread restored in a new session (see `restore`) */
   recap?: string
+  /** What the user sent, then stopped before the agent had it: told with the next message, which may well build on it */
+  unheard?: UserInput[]
+  /** Approvals the agent waits on in the turn now running */
+  approvals: Set<string>
   /** How full the context is, as the harness last said: recorded in `meta.context` when it's worth it (see `noteContext`) */
   context?: ContextUsage | null
   /** The last turn only compacted the conversation: nothing is planned after it, so one that failed isn't tried over and over */
@@ -384,7 +392,8 @@ export class Threads {
       if (!thread.turn) return { error: 'turn_ended' }
       // A different model needs a fresh turn. Let the current turn finish before resuming the conversation.
       // A compaction can't be steered: what's sent meanwhile waits for it, as the next turn
-      if (!thread.turn.starting && !thread.turn.compact && !changesModel(selection, thread.meta) && thread.session && this.adapter(thread.meta.harness).supports.steer) {
+      // Nor can one that's over but for the recording: the harness would take it as a turn of its own, which nothing here would be waiting for
+      if (this.steerable(thread) && !changesModel(selection, thread.meta) && thread.session) {
         this.append(thread, userMessage(thread.turn.id, input))
         thread.session.send(this.withPageStates(thread, input))
         return { ok: true }
@@ -421,7 +430,7 @@ export class Threads {
     const thread = this.get(threadId)
     const input: UserInput[] = [{ type: 'text', text }]
     if (answers && thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
-    if (thread.turn && !thread.turn.starting && !thread.turn.compact && this.adapter(thread.meta.harness).supports.steer && thread.session) {
+    if (thread.turn && this.steerable(thread) && thread.session) {
       this.append(thread, userMessage(thread.turn.id, input))
       thread.session.send(this.withPageStates(thread, input))
       return thread.turn.id
@@ -432,14 +441,28 @@ export class Threads {
     return turn.turnId
   }
 
+  /** Whether the harness can take a message into the turn it's running: it has the turn, and isn't done with it */
+  private steerable({ turn, meta }: Thread): boolean {
+    return Boolean(turn && !turn.starting && !turn.ending && !turn.compact && this.adapter(meta.harness).supports.steer)
+  }
+
   public async interrupt(threadId: string): Promise<void> {
     const thread = this.get(threadId)
     thread.queued = []
+    // The harness doesn't have the message yet, and now never gets it: `startTurn` ends the turn
+    if (thread.turn?.starting) return void (thread.turn.stopped = true)
+    // Over already: stopping the harness now would stop whatever it does next
+    if (thread.turn?.ending) return
     await thread.session?.interrupt()
   }
 
+  /**
+   * The user's answer to an approval the agent waits on. One answered already (on another device), or
+   * whose turn is over, changes nothing: recorded, it would show an idle thread as running
+   */
   public respond(threadId: string, approvalId: string, decision: Decision, by: Pubkey): void {
     const thread = this.get(threadId)
+    if (!thread.approvals.has(approvalId)) return
     thread.session?.respond(approvalId, decision)
     this.append(thread, { type: 'approval.resolved', approvalId, decision, by })
   }
@@ -676,8 +699,20 @@ export class Threads {
     }
   }
 
-  private async startTurn(thread: Thread, { turnId, input, by, selection, autoCompact, compact }: Turn): Promise<void> {
+  /** Start a turn. One that can't be (its harness won't start, say) is recorded as failed, so the thread can go on */
+  private async startTurn(thread: Thread, turn: Turn): Promise<void> {
     if (thread.deleted) return
+    try {
+      await this.beginTurn(thread, turn)
+    } catch (error) {
+      if (thread.deleted || thread.turn?.id !== turn.turnId) return
+      const reason = error instanceof Error ? error.message : String(error)
+      console.warn(`Couldn’t start a turn of thread ${thread.meta.id}: ${reason}`)
+      await this.endTurn(thread, { type: 'turn.ended', status: 'failed', error: `Couldn’t start the agent: ${reason}` })
+    }
+  }
+
+  private async beginTurn(thread: Thread, { turnId, input, by, selection, autoCompact, compact }: Turn): Promise<void> {
     // Claim the turn before anything awaits, so a send that arrives meanwhile queues behind it
     thread.turn = { id: turnId, starting: true, ...(compact ? { compact } : {}) }
     if (!thread.meta.lastTurn && thread.meta.titleSource === 'prompt') {
@@ -715,6 +750,12 @@ export class Threads {
     if (!compact) this.append(thread, userMessage(turnId, input))
     thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
     if (thread.deleted || thread.turn?.id !== turnId) return
+    if (thread.turn.stopped) {
+      if (!compact) thread.unheard = [...thread.unheard ?? [], ...input]
+      // Nothing ran, so there's nothing for a snapshot after it to show
+      thread.turn.before = undefined
+      return this.endTurn(thread, { type: 'turn.ended', status: 'interrupted' })
+    }
     // A model or credential change reaches the harness in a new process that resumes the conversation.
     // What the old one had running in the background stops with it, which the agent should know
     if (switching || thread.sessionEnv !== this.deps.credentials.env || thread.sessionGeneration !== this.deps.credentials.generation) {
@@ -736,9 +777,14 @@ export class Threads {
       else void this.endTurn(thread, { type: 'turn.ended', status: 'failed', error: 'This agent can’t be compacted' })
       return
     }
-    thread.recap = undefined
     const skip = autoCompact === false && this.adapter(thread.meta.harness).compaction?.skip
-    session.send(this.withPageStates(thread, said ? [{ type: 'text', text: said }, ...input] : input), skip ? { autoCompact: false } : {})
+    // The conversation so far has what the agent never heard in it already
+    const before: UserInput[] = said ? [{ type: 'text', text: said }]
+      : thread.unheard ? [{ type: 'text', text: '(meshd: the user sent this, then stopped it before it reached you:)' }, ...thread.unheard, { type: 'text', text: '(meshd: and now this:)' }]
+        : []
+    session.send(this.withPageStates(thread, [...before, ...input]), skip ? { autoCompact: false } : {})
+    thread.recap = undefined
+    thread.unheard = undefined
   }
 
   /**
@@ -766,7 +812,10 @@ export class Threads {
 
   private async endTurn(thread: Thread, { status, usage, error }: Extract<HarnessEvent, { type: 'turn.ended' }>): Promise<void> {
     const turn = thread.turn
-    if (!turn) return
+    if (!turn || turn.ending) return
+    // Said before anything here waits: a message that comes meanwhile is for the next turn
+    turn.starting = false
+    turn.ending = true
     const after = turn.before && await this.checkpoint(thread, `${turn.id}/after`)
     if (thread.deleted) return
     const checkpoint = turn.before && after ? { before: turn.before, after } : undefined
@@ -779,6 +828,7 @@ export class Threads {
     // How full the context is as the turn ends, whatever was recorded during it
     this.recordContext(thread)
     this.append(thread, { type: 'turn.completed', turnId: turn.id, status, usage, error, checkpoint })
+    thread.approvals.clear()
     thread.turn = null
     if (status === 'completed' && turn.titlePrompt && thread.meta.titleSource === 'prompt') {
       void this.generateTitle(thread, turn.titlePrompt)
@@ -1061,6 +1111,8 @@ export class Threads {
     const { envelope, meta } = this.deps.log.record(thread.meta, event)
     thread.meta = meta
     if (thread.pages) this.notePage(thread.pages, event)
+    if (event.type === 'approval.requested') thread.approvals.add(event.approvalId)
+    if (event.type === 'approval.resolved') thread.approvals.delete(event.approvalId)
     this.changed(thread)
 
     if (event.type === 'item.started') thread.inProgress.set(event.item.id, structuredClone(event.item))
@@ -1115,7 +1167,7 @@ export class Threads {
   }
 
   private hold(meta: ThreadMeta): Thread {
-    const thread: Thread = { meta, session: null, sessionEnv: null, turn: null, queued: [], inProgress: new Map(), subscribers: new Set() }
+    const thread: Thread = { meta, session: null, sessionEnv: null, turn: null, queued: [], approvals: new Set(), inProgress: new Map(), subscribers: new Set() }
     this.threads.set(meta.id, thread)
     return thread
   }

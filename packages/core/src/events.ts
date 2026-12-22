@@ -442,7 +442,8 @@ export function summarize(meta: ThreadMeta, event: Envelope): ThreadMeta {
     case 'turn.started': return { ...next, activity: 'thinking' }
     case 'turn.completed': return { ...next, activity: 'idle', lastTurn: event.status, ...(event.usage ? { usage: addUsage(meta.usage, event.usage) } : {}) }
     case 'approval.requested': return { ...next, activity: 'awaiting_approval' }
-    case 'approval.resolved': return { ...next, activity: 'running_tool' }
+    // One that comes once its turn is over (another device answered late) starts nothing up again
+    case 'approval.resolved': return meta.activity === 'idle' ? next : { ...next, activity: 'running_tool' }
     // Asked between turns, the thread waits on no one: only a running turn waits for the answer
     case 'secret.requested': return meta.activity === 'idle' ? next : { ...next, activity: 'awaiting_approval' }
     case 'secret.resolved': return meta.activity === 'awaiting_approval' ? { ...next, activity: 'running_tool' } : next
