@@ -456,6 +456,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const changed = (view: MeshSync['view']) => {
     peers.prune((pubkey) => view.isMember(pubkey))
     peers.reconsider()
+    neighbors?.meshChanged()
     if (ssh) {
       permissions = ssh.sync(view)
       void permissions.catch((error) => console.warn('Couldn’t update SSH permissions', error))

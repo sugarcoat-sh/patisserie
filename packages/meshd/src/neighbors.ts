@@ -8,6 +8,8 @@ import { now, relayNodes, type MeshSync, type Peers, type Pubkey } from '@patiss
 
 /** How often to look at our connections, and dial the nodes we're missing that are due */
 const CHECK_MS = 30_000
+/** The mesh changed (it was just read, a server joined, two were linked): look this soon after, once for changes that come together */
+const CHANGED_MS = 250
 /** After a failed dial, wait this long before the next, doubling each time up to the most */
 const RETRY_FIRST_MS = 60_000
 const RETRY_MOST_MS = 30 * 60_000
@@ -34,6 +36,7 @@ export class Neighbors {
   /** Not before this (seconds), after a failure */
   private retryAt = 0
   private timer: ReturnType<typeof setInterval> | null = null
+  private soon: ReturnType<typeof setTimeout> | null = null
 
   public constructor(deps: NeighborsDeps) {
     this.deps = deps
@@ -46,6 +49,17 @@ export class Neighbors {
 
   public stop(): void {
     if (this.timer) clearInterval(this.timer)
+    if (this.soon) clearTimeout(this.soon)
+    this.timer = this.soon = null
+  }
+
+  /** The mesh isn't as it was: there may be nodes to connect to, which needn't wait for the next look */
+  public meshChanged(): void {
+    if (!this.timer || this.soon) return
+    this.soon = setTimeout(() => {
+      this.soon = null
+      this.check()
+    }, CHANGED_MS)
   }
 
   /** The other nodes we're connected to */
@@ -58,12 +72,15 @@ export class Neighbors {
     const { mesh, me } = this.deps
     // Only a member can speak for itself in the mesh, and only once it can read it
     if (!mesh.view.nodes.has(me) || mesh.meshKeys.length === 0) return
-    this.dialMissing()
-    void this.publish()
+    // Said once those have answered, or haven't: a record from before would stand for a good while
+    void Promise.allSettled(this.dialMissing()).then(() => {
+      if (this.timer) void this.publish()
+    })
   }
 
-  private dialMissing(): void {
+  private dialMissing(): Promise<unknown>[] {
     const { me, peers, mesh } = this.deps
+    const dials: Promise<unknown>[] = []
     for (const node of relayNodes(mesh.view)) {
       if (node === me || peers.get(node)) {
         this.backoff.delete(node)
@@ -73,9 +90,9 @@ export class Neighbors {
       if (wait && wait.next > Date.now()) continue
       const delay = wait ? Math.min(wait.delay * 2, RETRY_MOST_MS) : RETRY_FIRST_MS
       this.backoff.set(node, { delay, next: Date.now() + delay })
-      // Connected or not, the next check sees it
-      void peers.connect(node).catch(() => {})
+      dials.push(peers.connect(node))
     }
+    return dials
   }
 
   /** Publish who we're connected to when that changes (not too often), and renew it before it expires */
