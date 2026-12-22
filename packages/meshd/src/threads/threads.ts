@@ -14,7 +14,7 @@ import { sessionTitle } from '../harness/title'
 import type { HomeFiles } from '../home-files'
 import type { Secrets } from '../secrets'
 import type { Checkpoints } from './checkpoints'
-import type { EventLog } from './event-log'
+import type { EventLog, WaitingTurn } from './event-log'
 import { PAGE_MAX_BYTES, pageTitle, type ShownPage } from './pages'
 import { recap } from './recap'
 import { ASK_WAIT_MS, cleanAnswers, describeAnswers, parseAskArgs, withoutSecrets } from './questions'
@@ -26,6 +26,8 @@ export type ThreadsDeps = {
   credentials: Credentials
   /** This node, the host and only writer of every thread here */
   node: Pubkey
+  /** The thread this node was started for, which it may still be getting: a message for it can only wait */
+  awaited?: string
   /** What the agent should know about its surroundings, read whenever a harness starts */
   context: () => string
   /** A turn ended (after it's recorded): for a thread another thread started, to report back */
@@ -61,7 +63,7 @@ export const SECRET_WAIT_MS = 100_000
  * A turn to start. `autoCompact: false`: the harness doesn't compact by itself during it. `compact`: it
  * only compacts the conversation, asked for by the user (`manual`) or planned while idle (`idle`)
  */
-type Turn = { selection?: TurnModel; turnId: string; input: UserInput[]; by: Pubkey; autoCompact?: boolean; compact?: 'manual' | 'idle' }
+type Turn = WaitingTurn & { compact?: 'manual' | 'idle' }
 
 /**
  * Below this, a context isn't compacted while idle: reading it in again after the cache runs out costs
@@ -111,7 +113,10 @@ type Thread = {
    */
   turn: { id: string; before?: string; starting?: boolean; stopped?: boolean; ending?: boolean; titlePrompt?: string; compact?: Turn['compact'] } | null
   titleRequest?: AbortController
-  queued: Turn[]
+  /** Messages waiting for a turn of their own, oldest first: kept on disk (`saveWaiting`), as their senders were told they're here */
+  queued: WaitingTurn[]
+  /** The id of every message it has had, read from the log when first needed (see `receivedBy`) */
+  received?: Set<string>
   /** Items still streaming, for subscribers who join partway through one */
   inProgress: Map<string, Item>
   subscribers: Set<Channel>
@@ -121,8 +126,12 @@ type Thread = {
   pages?: Pages
   /** The conversation so far, for the next turn's agent: a thread restored in a new session (see `restore`) */
   recap?: string
-  /** What the user sent, then stopped before the agent had it: told with the next message, which may well build on it */
-  unheard?: UserInput[]
+  /**
+   * What the user sent that the agent hasn't had: the turn was stopped first, or couldn't start, or this
+   * node stopped. Told with the next message, which may well build on it. The message being passed on
+   * now is among them until it has been
+   */
+  unheard: { id: string; input: UserInput[] }[]
   /** The snapshot of its folder being taken, if one is */
   snapshot?: Promise<unknown>
   /** Approvals the agent waits on in the turn now running */
@@ -180,11 +189,20 @@ export class Threads {
     const switchableHarnesses = deps.harnesses.map(({ id }) => id)
     for (const meta of deps.log.threads()) {
       const thread = threads.hold({ ...meta, activity: 'idle' })
-      if (JSON.stringify(meta.switchableHarnesses) !== JSON.stringify(switchableHarnesses)) {
-        threads.append(thread, { type: 'thread.updated', patch: { switchableHarnesses, modelRevision: meta.modelRevision ?? meta.headSeq + 1, updatedAt: meta.updatedAt } })
+      if (!meta.messageIds || JSON.stringify(meta.switchableHarnesses) !== JSON.stringify(switchableHarnesses)) {
+        threads.append(thread, { type: 'thread.updated', patch: { switchableHarnesses, messageIds: true, modelRevision: meta.modelRevision ?? meta.headSeq + 1, updatedAt: meta.updatedAt } })
       }
       const unfinished = deps.log.unfinishedTurn(meta.id)
       if (unfinished) threads.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'meshd restarted during this turn' })
+      const waiting = deps.log.waiting(meta.id)
+      if (waiting) {
+        // One whose turn had just begun is among the thread's messages by now
+        thread.queued = waiting.queued.filter(({ turnId }) => !threads.receivedBy(thread).has(turnId))
+        thread.unheard = waiting.unheard.flatMap((id) => {
+          const input = deps.log.message(meta.id, id)
+          return input ? [{ id, input }] : []
+        })
+      }
       threads.setBackground(thread, [])
       thread.context = meta.context
       threads.setCompaction(thread, threads.compactionFor(meta.harness, meta.compaction))
@@ -193,6 +211,11 @@ export class Threads {
       if (thread.meta.compaction?.plannedAt) threads.planIdleCompaction(thread)
     }
     return threads
+  }
+
+  /** Start what was waiting for its turn when this node stopped, once it can run a harness */
+  public resume(): void {
+    for (const thread of this.threads.values()) if (!thread.turn) this.startNext(thread)
   }
 
   public has(threadId: string): boolean {
@@ -222,6 +245,7 @@ export class Threads {
       harness: request.harness,
       modelRevision: 1,
       switchableHarnesses: this.deps.harnesses.map(({ id }) => id),
+      messageIds: true,
       model: request.model,
       effort: request.effort,
       approval: request.approval,
@@ -269,7 +293,7 @@ export class Threads {
     if (unfinished) this.append(thread, { type: 'turn.completed', turnId: unfinished, status: 'failed', error: 'The thread’s container was lost during this turn' })
 
     this.append(thread, { type: 'thread.updated', patch: {
-      harness: request.harness, switchableHarnesses: this.deps.harnesses.map(({ id }) => id),
+      harness: request.harness, switchableHarnesses: this.deps.harnesses.map(({ id }) => id), messageIds: true,
       node: this.deps.node, cwd, modelRevision: thread.meta.headSeq + 1,
       model: request.model ?? meta.model, effort: request.effort ?? meta.effort,
       // A new session: nothing is known of its context yet, and nothing is planned for it
@@ -388,12 +412,14 @@ export class Threads {
   /**
    * Optimistic concurrency: `steer` joins the running turn, so it fails once that turn has ended;
    * `queue` starts the next turn, so it fails if the thread moved on since the sender last looked.
+   *
+   * `turnId` is the message's id, and a message is taken once: a sender whose connection dropped before
+   * the answer came sends it again, and hears that it's here
    */
   public send({ threadId, turnId, input, by, basedOn, mode, selection, autoCompact }: Turn & { threadId: string; basedOn: number; mode: 'steer' | 'queue' }): SendResult {
     const thread = this.get(threadId)
-    // Page state and automatic titles don't change what the agent has heard.
-    if (mode === 'queue' && basedOn !== thread.meta.headSeq && (basedOn > thread.meta.headSeq || !this.deps.log.since(threadId, basedOn).every(event =>
-      event.type === 'page.state' || (event.type === 'thread.updated' && event.patch.titleSource === 'harness')))) {
+    if (this.receivedBy(thread).has(turnId) || thread.queued.some((turn) => turn.turnId === turnId)) return { ok: true }
+    if (mode === 'queue' && basedOn !== thread.meta.headSeq && (basedOn > thread.meta.headSeq || this.deps.log.since(threadId, basedOn).some(isNews))) {
       return { error: 'stale', headSeq: thread.meta.headSeq }
     }
     if (selection) {
@@ -410,16 +436,41 @@ export class Threads {
       // A compaction can't be steered: what's sent meanwhile waits for it, as the next turn
       // Nor can one that's over but for the recording: the harness would take it as a turn of its own, which nothing here would be waiting for
       if (this.steerable(thread) && !changesModel(selection, thread.meta) && thread.session) {
-        this.append(thread, userMessage(thread.turn.id, input))
+        this.append(thread, userMessage(turnId, thread.turn.id, input))
         thread.session.send(this.withPageStates(thread, input))
         return { ok: true }
       }
     }
 
-    const turn: Turn = { turnId, input, by, selection, ...(autoCompact === false ? { autoCompact } : {}) }
-    if (thread.turn) thread.queued.push(turn)
-    else void this.startTurn(thread, turn)
+    this.startOrWait(thread, { turnId, input, by, selection, ...(autoCompact === false ? { autoCompact } : {}) })
     return { ok: true }
+  }
+
+  /** Every message the thread has had, by id */
+  private receivedBy(thread: Thread): Set<string> {
+    return thread.received ??= new Set(this.deps.log.messageIds(thread.meta.id))
+  }
+
+  /** Start a turn with a message, now or once what's before it is done */
+  private startOrWait(thread: Thread, turn: WaitingTurn): void {
+    if (!thread.turn && thread.queued.length === 0) return void this.startTurn(thread, turn)
+    thread.queued.push(turn)
+    this.saveWaiting(thread, { accepted: true })
+  }
+
+  /** Start the next of the messages waiting for a turn, if there is one */
+  private startNext(thread: Thread): boolean {
+    // Still kept as waiting until it's among the thread's messages (see `beginTurn`)
+    const next = thread.queued.shift()
+    if (next) void this.startTurn(thread, next)
+    return next !== undefined
+  }
+
+  /** Keep what the agent hasn't had yet, so it outlasts this node stopping */
+  private saveWaiting(thread: Thread, options?: { accepted?: boolean }): void {
+    if (thread.deleted) return
+    const { queued, unheard } = thread
+    this.deps.log.saveWaiting(thread.meta.id, queued.length || unheard.length ? { queued, unheard: unheard.map(({ id }) => id) } : undefined, options)
   }
 
   /** A thread's summary, if it's here */
@@ -447,13 +498,12 @@ export class Threads {
     const input: UserInput[] = [{ type: 'text', text }]
     if (answers && thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
     if (thread.turn && this.steerable(thread) && thread.session) {
-      this.append(thread, userMessage(thread.turn.id, input))
+      this.append(thread, userMessage(crypto.randomUUID(), thread.turn.id, input))
       thread.session.send(this.withPageStates(thread, input))
       return thread.turn.id
     }
     const turn = { turnId: crypto.randomUUID(), input, by }
-    if (thread.turn) thread.queued.push(turn)
-    else void this.startTurn(thread, turn)
+    this.startOrWait(thread, turn)
     return turn.turnId
   }
 
@@ -462,9 +512,20 @@ export class Threads {
     return Boolean(turn && !turn.starting && !turn.ending && !turn.compact && this.adapter(meta.harness).supports.steer)
   }
 
+  /**
+   * Stop the turn running now. Messages waiting for it don't go ahead without the user, but they aren't
+   * lost either: they join the conversation here, and the agent hears of them with the next one. Only
+   * compacting is stopped by itself: what waits for that goes ahead
+   */
   public async interrupt(threadId: string): Promise<void> {
     const thread = this.get(threadId)
-    thread.queued = []
+    if (thread.turn && !thread.turn.compact && thread.queued.length > 0) {
+      for (const { turnId, input } of thread.queued.splice(0)) {
+        this.append(thread, userMessage(turnId, thread.turn.id, input))
+        thread.unheard.push({ id: turnId, input })
+      }
+      this.saveWaiting(thread)
+    }
     // The harness doesn't have the message yet, and now never gets it: `startTurn` ends the turn
     if (thread.turn?.starting) return void (thread.turn.stopped = true)
     // Over already: stopping the harness now would stop whatever it does next
@@ -763,11 +824,15 @@ export class Threads {
       if (handoff) thread.context = null
     }
     this.append(thread, { type: 'turn.started', turnId, input, basedOn: thread.meta.headSeq, by, ...(compact ? { origin: 'compact' as const } : {}) })
-    if (!compact) this.append(thread, userMessage(turnId, input))
+    const earlier = thread.unheard
+    if (!compact) {
+      this.append(thread, userMessage(turnId, turnId, input))
+      thread.unheard = [...earlier, { id: turnId, input }]
+      this.saveWaiting(thread)
+    }
     thread.turn.before = await this.checkpoint(thread, `${turnId}/before`)
     if (thread.deleted || thread.turn?.id !== turnId) return
     if (thread.turn.stopped) {
-      if (!compact) thread.unheard = [...thread.unheard ?? [], ...input]
       // Nothing ran, so there's nothing for a snapshot after it to show
       thread.turn.before = undefined
       return this.endTurn(thread, { type: 'turn.ended', status: 'interrupted' })
@@ -794,13 +859,16 @@ export class Threads {
       return
     }
     const skip = autoCompact === false && this.adapter(thread.meta.harness).compaction?.skip
-    // The conversation so far has what the agent never heard in it already
-    const before: UserInput[] = said ? [{ type: 'text', text: said }]
-      : thread.unheard ? [{ type: 'text', text: '(meshd: the user sent this, then stopped it before it reached you:)' }, ...thread.unheard, { type: 'text', text: '(meshd: and now this:)' }]
-        : []
+    // The conversation so far, read from the log just now, has what the agent never heard in it already
+    const missed = said && !thread.recap ? [] : earlier.flatMap((message) => message.input)
+    const before: UserInput[] = [
+      ...(said ? [{ type: 'text' as const, text: said }] : []),
+      ...(missed.length ? [{ type: 'text' as const, text: '(meshd: the user sent this earlier, but the turn ended before it reached you:)' }, ...missed, { type: 'text' as const, text: '(meshd: and now this:)' }] : []),
+    ]
     session.send(this.withPageStates(thread, [...before, ...input]), skip ? { autoCompact: false } : {})
     thread.recap = undefined
-    thread.unheard = undefined
+    thread.unheard = []
+    this.saveWaiting(thread)
   }
 
   /**
@@ -860,9 +928,7 @@ export class Threads {
       console.warn('Reporting the end of a turn failed:', error instanceof Error ? error.message : error)
     }
 
-    const next = thread.queued.shift()
-    if (next) void this.startTurn(thread, next)
-    else this.planIdleCompaction(thread)
+    if (!this.startNext(thread)) this.planIdleCompaction(thread)
   }
 
   /** The `compaction` a thread of this harness has: what the harness can do, and the user's choice, kept */
@@ -1131,6 +1197,7 @@ export class Threads {
     if (event.type === 'approval.resolved') thread.approvals.delete(event.approvalId)
     this.changed(thread)
 
+    if (event.type === 'item.completed' && event.item.kind === 'user_message') thread.received?.add(event.item.id)
     if (event.type === 'item.started') thread.inProgress.set(event.item.id, structuredClone(event.item))
     if (event.type === 'item.completed') thread.inProgress.delete(event.item.id)
     this.broadcast(thread, envelope)
@@ -1186,15 +1253,16 @@ export class Threads {
   }
 
   private hold(meta: ThreadMeta): Thread {
-    const thread: Thread = { meta, session: null, sessionEnv: null, turn: null, queued: [], approvals: new Set(), inProgress: new Map(), subscribers: new Set() }
+    const thread: Thread = { meta, session: null, sessionEnv: null, turn: null, queued: [], unheard: [], approvals: new Set(), inProgress: new Map(), subscribers: new Set() }
     this.threads.set(meta.id, thread)
     return thread
   }
 
   private get(threadId: string): Thread {
     const thread = this.threads.get(threadId)
-    if (!thread) throw RpcError.notFound(`No thread ${threadId} on this node`)
-    return thread
+    if (thread) return thread
+    if (threadId === this.deps.awaited && !this.deletedThreads.has(threadId)) throw RpcError.unreachable('The thread is still starting')
+    throw RpcError.notFound(`No thread ${threadId} on this node`)
   }
 
   private adapter(id: string): HarnessAdapter {
@@ -1234,8 +1302,15 @@ function waitForAnswer(mailbox: Mailbox, ms: number): Promise<QuestionAnswers | 
 const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg' }
 const extensionOf = (mimeType?: string) => EXTENSIONS[mimeType ?? ''] ?? 'png'
 
-const userMessage = (turnId: string, content: UserInput[]): ThreadEvent =>
-  ({ type: 'item.completed', turnId, item: { id: crypto.randomUUID(), kind: 'user_message', status: 'completed', content } })
+/**
+ * Whether an event is something the sender of a message should see first. How the thread is listed (its
+ * title, say, or how full its context is) and what a page saved change nothing of what was said
+ */
+export const isNews = (event: ThreadEvent): boolean => event.type !== 'page.state' && event.type !== 'thread.updated'
+
+/** A message of the user's, by its id, in the turn it begins or joins */
+const userMessage = (id: string, turnId: string, content: UserInput[]): ThreadEvent =>
+  ({ type: 'item.completed', turnId, item: { id, kind: 'user_message', status: 'completed', content } })
 
 /** A thread's first title: its first prompt's first line, or the name of a file it only attached */
 export function titleFrom(input: UserInput[]): string {

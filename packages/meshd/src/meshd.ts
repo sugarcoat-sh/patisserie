@@ -287,6 +287,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     harnesses,
     credentials,
     node: me.pubkey,
+    awaited: config.bootThread?.threadId ?? config.restoreThreadFromParent ?? config.bootThreadFromParent,
     context,
     onTurnEnded: (meta, status, turnId) => delegation?.turnEnded(meta, status, turnId),
     onRecorded: usage.recorder(eventLog),
@@ -304,6 +305,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     antigravityDir: antigravity?.there,
     threadsOf: (node) => children.threadsOf(node),
     wasDeleted: (threadId) => children.wasDeleted(threadId),
+    nodeOf: (threadId) => children.nodeOf(threadId),
     idleMs: config.childIdleMinutes * 60_000,
     onspawned: (node, thread, folder) => children.spawned(node, thread, folder),
     onremoved: (node) => children.forget(node),
@@ -386,7 +388,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(updatesHarnesses ? ['harness-updates' as const] : []),
     ...(secrets ? ['secrets' as const, 'files' as const] : []),
     ...(harnesses.some((harness) => harness.limits) ? ['limits' as const] : []),
-    ...(config.bridge ? [] : ['usage' as const, 'scratch' as const]),
+    ...(config.bridge ? [] : ['usage' as const, 'scratch' as const, 'resend' as const]),
     ...(cleaner ? ['nostr-cleanup' as const] : []),
   ]
   const info = async (): Promise<PeerInfo> => ({
@@ -495,6 +497,10 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     const parent = config.parent
     versions.hold(pulled.then(() => followServer(parent)))
   }
+  // What was waiting for its turn when this node stopped goes on, now that a harness can start
+  void pulled.then(() => {
+    if (!stopped) threads.resume()
+  })
   const bootThread = config.bootThread
   if (bootThread) void pulled.then(() => {
     if (!stopped && !threads.has(bootThread.threadId)) threads.create(bootThread, config.parent ?? me.pubkey)

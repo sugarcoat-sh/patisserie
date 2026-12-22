@@ -21,8 +21,13 @@ export type HarnessId = 'claude' | 'codex' | 'pi' | 'antigravity'
  * client only ever talks to it. Spawners from before it are passed through to the child
  */
 /** `nostr-cleanup`: it deletes the relay records it signed that nothing uses any more (`nostr.cleanup`) */
+/**
+ * `resend`: a new thread asked for again (`spawn.thread`, `thread.create`), as the answer was lost on
+ * the way, is started once. Servers from before it start another container. For messages to a thread
+ * that's there, see ThreadMeta's `messageIds`
+ */
 /** `secrets`: it takes vault secrets (`creds.push` with `secrets`) and agents' requests for them (`secret.provide`) */
-export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'usage' | 'scratch' | 'harness-updates' | 'nostr-cleanup' | `harness:${HarnessId}`
+export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'usage' | 'scratch' | 'harness-updates' | 'nostr-cleanup' | 'resend' | `harness:${HarnessId}`
 
 export type Role = 'admin' | 'spawner'
 

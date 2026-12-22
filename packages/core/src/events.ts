@@ -127,6 +127,12 @@ export type ThreadMeta = {
    * nothing (its harness can't, or a node from before)
    */
   compaction?: Compaction | null
+  /**
+   * A message keeps the id it's sent with (`turn.send`'s `turnId`) as its item's id, and is taken once:
+   * sent again, as the answer was lost on the way, it's only answered again. Absent from nodes from
+   * before, where sending again might start the work twice
+   */
+  messageIds?: true
 }
 
 /**

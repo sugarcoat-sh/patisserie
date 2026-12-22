@@ -86,6 +86,8 @@ export type SpawnerDeps = {
   threadsOf?: (node: Pubkey) => ThreadMeta[]
   /** Whether a child's thread was deleted, so a container left over from it can go */
   wasDeleted?: (threadId: string) => boolean
+  /** The child a thread is on, once its container was started */
+  nodeOf?: (threadId: string) => Pubkey | undefined
   /** A child whose threads have all been idle this long is suspended until it's needed. 0: never */
   idleMs?: number
   /**
@@ -133,6 +135,8 @@ export class Spawner {
   /** When each child was last started again, so it isn't suspended before its threads report in */
   private readonly wokenAt = new Map<Pubkey, number>()
   private readonly waking = new Map<Pubkey, Promise<boolean>>()
+  /** New threads whose containers are being started, by thread */
+  private readonly starting = new Map<string, Promise<SpawnedChild>>()
   /** Children being removed with their deleted thread (see `discard`) */
   private readonly discarding = new Set<Pubkey>()
   /** A hint for reconnects only. The minute sweep still sees restarts outside us. */
@@ -284,6 +288,25 @@ export class Spawner {
   public async lost(node: Pubkey): Promise<boolean> {
     const children = await this.deps.runtime.list().catch(() => undefined)
     return children !== undefined && !children.some((child) => child.node === node)
+  }
+
+  /**
+   * `spawn.thread`: start a new thread in a container of its own, once. Asked for again (the app's
+   * connection dropped before it was told, which can be minutes when an image has to be fetched), it's the
+   * same container
+   */
+  public startThread(request: NewThread & { image?: string }): Promise<SpawnedChild> {
+    const { threadId } = request
+    let starting = this.starting.get(threadId)
+    if (!starting) {
+      starting = (async () => {
+        if (this.deps.wasDeleted?.(threadId)) throw RpcError.invalid('That thread was deleted')
+        const node = this.deps.nodeOf?.(threadId)
+        return node ? await this.childOf(node) ?? { node, threadId, state: 'exited' as const } : await this.spawnThread(request)
+      })().finally(() => this.starting.delete(threadId))
+      this.starting.set(threadId, starting)
+    }
+    return starting
   }
 
   /**

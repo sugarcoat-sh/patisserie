@@ -2,6 +2,7 @@ import { RpcError, type Pubkey, type SendResult, type Api } from '@patisserie/co
 
 import type { Spawner } from './spawn'
 import type { ChildThreads } from './threads/children'
+import { isNews } from './threads/threads'
 
 export type RecoveryDeps = {
   spawner: Pick<Spawner, 'lost' | 'spawnThread'> & Partial<Pick<Spawner, 'replaced'>>
@@ -22,8 +23,8 @@ type Send = Parameters<Api['turn.send']>[0]
  */
 export class Recovery {
   private readonly deps: RecoveryDeps
-  /** Threads being taken up, so a message sent twice meanwhile doesn't start two containers */
-  private readonly rebuilding = new Map<string, Promise<SendResult>>()
+  /** Threads being taken up, and the message each starts with, so one sent twice meanwhile doesn't start two containers */
+  private readonly rebuilding = new Map<string, { turnId: string; result: Promise<SendResult> }>()
 
   public constructor(deps: RecoveryDeps) {
     this.deps = deps
@@ -40,12 +41,15 @@ export class Recovery {
 
   /** Take a thread up in a new container, starting with this message. Its result is the send's */
   public rebuild(node: Pubkey, request: Send, by: Pubkey): Promise<SendResult> {
-    let rebuilding = this.rebuilding.get(request.threadId)
-    if (!rebuilding) {
-      rebuilding = this.start(node, request, by).finally(() => this.rebuilding.delete(request.threadId))
-      this.rebuilding.set(request.threadId, rebuilding)
+    const rebuilding = this.rebuilding.get(request.threadId)
+    if (rebuilding) {
+      if (rebuilding.turnId === request.turnId) return rebuilding.result
+      // Another message, which the new container doesn't have: the app keeps it, and sends it once it's up
+      return Promise.reject(RpcError.unreachable('The thread is being started again in a new container'))
     }
-    return rebuilding
+    const result = this.start(node, request, by).finally(() => this.rebuilding.delete(request.threadId))
+    this.rebuilding.set(request.threadId, { turnId: request.turnId, result })
+    return result
   }
 
   private async start(node: Pubkey, { threadId, turnId, input, basedOn, selection }: Send, by: Pubkey): Promise<SendResult> {
@@ -53,10 +57,11 @@ export class Recovery {
     const meta = children.meta(threadId)
     if (!meta) throw RpcError.notFound(`No thread ${threadId} here`)
     const history = children.history(threadId)
+    // Sent again, as its answer was lost on the way: the container had it before it went
+    if (history.some((event) => event.type === 'item.completed' && event.item.kind === 'user_message' && event.item.id === turnId)) return { ok: true }
     // Written without seeing something since (a turn the agent finished before the container went, say):
-    // the app shows it, and the user sends again. A page's saved state isn't news
-    const since = history.filter((event) => event.seq > basedOn)
-    if (basedOn > meta.headSeq || since.some((event) => event.type !== 'page.state')) return { error: 'stale', headSeq: meta.headSeq }
+    // the app shows it, and the user sends again
+    if (basedOn > meta.headSeq || history.some((event) => event.seq > basedOn && isNews(event))) return { error: 'stale', headSeq: meta.headSeq }
     if (history[0]?.type !== 'thread.created') throw RpcError.unreachable('The thread’s container is gone, and this server doesn’t have its whole history to start it again from')
     const folder = meta.scratch ? undefined : children.folder(node)
     if (!meta.scratch && !folder) throw RpcError.unreachable('The thread’s container is gone, and this server doesn’t know which folder it worked in')

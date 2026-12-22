@@ -135,6 +135,15 @@ repository: commits under `refs/meshd/<turn>/` there, which leave the user's ind
 alone. They're kept until the thread is deleted, and then removed, for git to clear away in its time. See
 `src/threads/checkpoints.ts`.
 
+A message is taken once. The app gives it an id (`turn.send`'s `turnId`), which its item in the thread
+keeps, so when the connection drops before the answer comes, the app sends it again and a node that has
+it only says so. Threads whose nodes do this say `messageIds` in their summary. A new thread asked for
+again gets the container it has (the `resend` capability). A message that has to wait for its turn (the
+agent can't be steered, or is compacting) is kept in the node's database, so it still has its turn after a
+restart. Stopping a turn stops the messages waiting for it too: they join the conversation there, and the
+agent is told of them with the next message, as it is of any the turn ended before it had. See
+`src/threads/threads.ts`.
+
 An admin pushes the vault with `creds.push`, saying which version of it that is (`revision`), and
 `peer.info` says which one a server holds (`vaultRevision`), so a device pushes again only to a server
 whose vault is older than its own. The same contents again restart no agent. See `src/credentials.ts`.

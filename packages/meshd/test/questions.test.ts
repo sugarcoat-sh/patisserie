@@ -227,7 +227,7 @@ test('Showing the same file again is a new version; what a page saves reaches th
 
   // Told once: the next message has nothing more, even if the same is saved again
   threads.savePageState('t1', second!, { rate: 5, years: 10 }, 'user')
-  threads.send({ threadId: 't1', turnId: 'next', input: [{ type: 'text', text: 'Thanks' }], by: 'user', basedOn: 0, mode: 'steer' })
+  threads.send({ threadId: 't1', turnId: 'after', input: [{ type: 'text', text: 'Thanks' }], by: 'user', basedOn: 0, mode: 'steer' })
   expect(sent[2]).toEqual([{ type: 'text', text: 'Thanks' }])
   // Anything else happening meanwhile still makes a message stale
   expect(threads.send({ threadId: 't1', turnId: 'later', input: [{ type: 'text', text: 'x' }], by: 'user', basedOn: before.headSeq, mode: 'queue' })).toMatchObject({ error: 'stale' })

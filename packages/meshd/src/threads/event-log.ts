@@ -1,12 +1,21 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 
-import { summarize, type DeletedThread, type Envelope, type ThreadEvent, type ThreadMeta } from '@patisserie/core'
+import { summarize, type DeletedThread, type Envelope, type Pubkey, type ThreadEvent, type ThreadMeta, type TurnModel, type UserInput } from '@patisserie/core'
 
 import { durably, openDatabase, together } from './database'
 
 /** What the user said, and how a turn ended: worth waiting for the disk, unlike the many steps between, which only the agent's session can carry on from anyway */
 const isMilestone = (event: ThreadEvent): boolean =>
   event.type === 'thread.created' || event.type === 'turn.completed' || (event.type === 'item.completed' && event.item.kind === 'user_message')
+
+/** A message waiting for its turn, as it was sent */
+export type WaitingTurn = { turnId: string; input: UserInput[]; by: Pubkey; selection?: TurnModel; autoCompact?: boolean }
+
+/**
+ * What the user sent a thread that its agent hasn't had yet: messages waiting for a turn of their own
+ * (`queued`), which aren't among its events until it starts; and those that are, by id (`unheard`)
+ */
+export type Waiting = { queued: WaitingTurn[]; unheard: string[] }
 
 /**
  * Durable thread state: every durable event, numbered per thread, plus each thread's current meta.
@@ -27,7 +36,8 @@ export class EventLog {
       CREATE TABLE IF NOT EXISTS threads (
         id TEXT PRIMARY KEY,
         meta TEXT NOT NULL,
-        resume_token TEXT
+        resume_token TEXT,
+        waiting TEXT
       );
       CREATE TABLE IF NOT EXISTS events (
         thread_id TEXT NOT NULL,
@@ -42,6 +52,9 @@ export class EventLog {
         deleted_at INTEGER NOT NULL
       );
     `)
+    // A database from before waiting messages were kept
+    const columns = this.rows<{ name: string }>('PRAGMA table_info(threads)')
+    if (!columns.some(({ name }) => name === 'waiting')) this.db.exec('ALTER TABLE threads ADD COLUMN waiting TEXT')
   }
 
   /**
@@ -91,6 +104,19 @@ export class EventLog {
     return this.rows<{ id: string }>("SELECT DISTINCT json_extract(body, '$.turnId') AS id FROM events WHERE thread_id = ? AND type IN ('turn.started', 'turn.completed')", threadId).map(({ id }) => id)
   }
 
+  /** The id of every message the user sent a thread */
+  public messageIds(threadId: string): string[] {
+    return this.rows<{ id: string }>(`SELECT json_extract(body, '$.item.id') AS id FROM events
+      WHERE thread_id = ? AND type = 'item.completed' AND json_extract(body, '$.item.kind') = 'user_message'`, threadId).map(({ id }) => id)
+  }
+
+  /** What a message said; undefined when the thread has no such message */
+  public message(threadId: string, id: string): UserInput[] | undefined {
+    const [found] = this.rows<{ body: string }>("SELECT body FROM events WHERE thread_id = ? AND type = 'item.completed' AND json_extract(body, '$.item.id') = ?", threadId, id)
+    const event = found && (JSON.parse(found.body) as Envelope)
+    return event?.type === 'item.completed' && event.item.kind === 'user_message' ? event.item.content : undefined
+  }
+
   /** The turn that started but never completed, if meshd stopped in the middle of one */
   public unfinishedTurn(threadId: string): string | undefined {
     const [last] = this.rows<{ body: string }>(
@@ -130,6 +156,19 @@ export class EventLog {
 
   public saveResumeToken(threadId: string, token: string | null): void {
     this.query('UPDATE threads SET resume_token = ? WHERE id = ?').run(token, threadId)
+  }
+
+  /** What the thread's agent hasn't had yet, if anything */
+  public waiting(threadId: string): Waiting | undefined {
+    const waiting = this.rows<{ waiting: string | null }>('SELECT waiting FROM threads WHERE id = ?', threadId)[0]?.waiting
+    return waiting ? JSON.parse(waiting) as Waiting : undefined
+  }
+
+  /** `accepted`: a message is among it that's nowhere else yet, and whose sender is about to be told it's here: that waits for the disk */
+  public saveWaiting(threadId: string, waiting: Waiting | undefined, { accepted = false }: { accepted?: boolean } = {}): void {
+    const write = () => void this.query('UPDATE threads SET waiting = ? WHERE id = ?').run(waiting ? JSON.stringify(waiting) : null, threadId)
+    if (accepted) durably(this.db, write)
+    else write()
   }
 
   /** Statements are prepared once and reused */

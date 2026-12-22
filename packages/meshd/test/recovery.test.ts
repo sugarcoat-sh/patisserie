@@ -152,6 +152,22 @@ test('a message written without seeing what came since is stale, and nothing is 
   expect(spawned).toEqual([])
 })
 
+test('a message the lost container had already isn’t taken again, and one sent while its thread is being started again waits', async () => {
+  const { children, headSeq } = await serverWithLostChild()
+  const { spawner, spawned } = spawning()
+  const recovery = new Recovery({ spawner, children, connected: () => false })
+  const had = children.history('t1').flatMap((event) => (event.type === 'item.completed' && event.item.kind === 'user_message' ? [event.item.id] : []))
+  expect(await recovery.rebuild('old', { threadId: 't1', turnId: had[0]!, input: text('Fix the tests'), basedOn: 0, mode: 'queue' }, 'phone')).toEqual({ ok: true })
+  expect(spawned).toEqual([])
+
+  const send = (turnId: string) => recovery.rebuild('old', { threadId: 't1', turnId, input: text(turnId), basedOn: headSeq, mode: 'queue' }, 'phone')
+  const [first, again, other] = await Promise.allSettled([send('u2'), send('u2'), send('u3')])
+  expect([first, again]).toMatchObject([{ value: { ok: true } }, { value: { ok: true } }])
+  // The new container started with the first: this one isn't there, so it mustn't be said to be
+  expect(other).toMatchObject({ status: 'rejected', reason: { code: RpcError.UNREACHABLE } })
+  expect(spawned).toHaveLength(1)
+})
+
 test('a thread whose new container couldn’t start stays where it was, and the app keeps the message', async () => {
   const { children, headSeq } = await serverWithLostChild()
   const { spawner } = spawning(true)

@@ -200,7 +200,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
         threads.answerQuestion(threadId, requestId, { answers, ...(unanswered ? { unanswered } : {}) }, caller.pubkey)),
       'page.state': onThread('page.state', ({ threadId, itemId, state }, caller) => threads.savePageState(threadId, itemId, state, caller.pubkey)),
 
-      'spawn.thread': (request) => spawn().spawnThread(request),
+      'spawn.thread': (request) => spawn().startThread(request),
       'spawn.list': () => spawn().list(),
       'spawn.stop': ({ node }) => spawn().stop(node),
 
