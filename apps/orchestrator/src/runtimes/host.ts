@@ -130,25 +130,28 @@ export class HostRuntime implements ContainerRuntime {
     closeSync(log)
     const entry = { child, startedAt: Date.now(), failures }
     this.processes.set(spec.node, entry)
-    child.on('error', (error) => console.warn(`Couldn’t start the child for thread ${spec.threadId}: ${error.message}`))
-    child.on('exit', (code, signal) => {
+    const ended = (why: string) => {
       if (this.processes.get(spec.node) === entry) this.processes.delete(spec.node)
       if (this.stopping.has(spec.node) || this.suspended) return
       // It died on its own: start it again, unless it keeps dying straight away
       const healthy = Date.now() - entry.startedAt > HEALTHY_AFTER_MS
       const next = healthy ? 0 : failures + 1
-      console.warn(`The child for thread ${spec.threadId} exited (${signal ?? code}); see ${join(dir, 'meshd.log')}`)
+      console.warn(`The child for thread ${spec.threadId} ${why}; see ${join(dir, 'meshd.log')}`)
       if (next > MAX_QUICK_RESTARTS) return
       setTimeout(() => {
         const still = this.registered().find((registered) => registered.node === spec.node)
         if (still && !still.suspended && !this.suspended && !this.processes.has(spec.node)) this.launch(still, next)
       }, RESTART_DELAY_MS)
-    })
+    }
+    // One that never started (its folder is gone, say) has no exit to hear of, only the error
+    child.on('error', (error) => { if (child.pid === undefined) ended(`couldn’t start: ${error.message}`) })
+    child.on('exit', (code, signal) => ended(`exited (${signal ?? code})`))
   }
 
   private kill(node: Pubkey): Promise<void> {
     const running = this.processes.get(node)
-    if (!running) return Promise.resolve()
+    // One that couldn't start has nothing to stop, and would never say it exited
+    if (!running || running.child.pid === undefined) return Promise.resolve()
     this.stopping.add(node)
     return new Promise<void>((resolve) => {
       const timer = setTimeout(() => running.child.kill('SIGKILL'), 5_000)

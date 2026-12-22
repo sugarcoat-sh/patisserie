@@ -87,7 +87,11 @@ export class LocalServers {
 
   public startAutomatically(): void {
     if (!this.account) return
-    for (const spec of this.specs) if (spec.autoStart && !this.processes.has(spec.id)) void this.start(spec.id)
+    for (const spec of this.specs) {
+      if (!spec.autoStart || this.processes.has(spec.id)) continue
+      // One that can't start (none of its harnesses are installed, say) says so; the others still do
+      this.start(spec.id).catch((error: unknown) => this.set(spec.id, { status: 'error', error: error instanceof Error ? error.message : String(error) }))
+    }
   }
 
   public async add(server: NewLocalServer): Promise<LocalServer> {
@@ -185,7 +189,8 @@ export class LocalServers {
       },
     })
 
-    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+    // One that never started has no exit to hear of, only an error
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()).once('error', () => child.pid === undefined && resolve()))
     const running: Running = { child, stopping: false, exited }
     this.processes.set(id, running)
 
@@ -205,8 +210,7 @@ export class LocalServers {
         this.set(id, { adopted: message.adopted })
       }
     })
-    child.on('error', (error) => this.log(id, `Couldn’t start: ${error.message}`))
-    child.on('exit', (code, signal) => {
+    const ended = (code: number | null, signal: NodeJS.Signals | null) => {
       if (this.processes.get(id) === running) this.processes.delete(id)
       if (running.stopping || code === 0) {
         this.set(id, { status: 'stopped', activity: undefined })
@@ -220,7 +224,12 @@ export class LocalServers {
       setTimeout(() => {
         if (this.specs.some((spec) => spec.id === id) && !this.processes.has(id) && this.live.get(id)?.status === 'error') void this.start(id).catch(() => {})
       }, RESTART_DELAY_MS * restarts)
+    }
+    child.on('error', (error) => {
+      this.log(id, `Couldn’t start: ${error.message}`)
+      if (child.pid === undefined) ended(null, null)
     })
+    child.on('exit', ended)
   }
 
   public async stop(id: string): Promise<void> {
