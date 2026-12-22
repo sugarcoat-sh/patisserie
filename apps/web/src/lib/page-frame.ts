@@ -111,6 +111,8 @@ const BRIDGE = `(() => {
   // than the frame, so a frame sized by it could only grow), or what overflows it (positioned content)
   let last = 0
   const report = () => {
+    // Half a page's height isn't its height, and a page that fills its frame would be stuck at it
+    if (document.readyState === 'loading') return
     const root = document.documentElement
     const overflow = root.scrollHeight > innerHeight ? root.scrollHeight : 0
     const height = Math.ceil(Math.max(root.getBoundingClientRect().height, overflow))
@@ -150,6 +152,27 @@ function head(theme: PageTheme, state: unknown): string {
     '<style>html{color-scheme:light dark}body{margin:0;background:transparent;color:var(--foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:15px;line-height:1.5}</style>',
     `<script>${BRIDGE.replace('__THEME__', () => json(theme)).replace('__STATE__', () => json(state))}</script>`,
   ].join('')
+}
+
+/**
+ * Put a page (`pageDocument`) in its frame, which mustn't be in the document yet. Returns what lets go
+ * of it once the frame is done with.
+ *
+ * As srcdoc, except in the desktop app: up to 0.1.3 it takes every frame's address for the window
+ * going somewhere, and refuses `about:srcdoc`, so no page would load. A blob: URL has the app's origin
+ * in it, which it lets through. The frame's sandbox gives the page an origin of its own either way.
+ * Opened outside that sandbox the URL would be the app's, so it stops working once the page has loaded
+ */
+export function fillFrame(frame: HTMLIFrameElement, page: string): () => void {
+  if (!window.patisserieDesktop) {
+    frame.srcdoc = page
+    return () => {}
+  }
+  const url = URL.createObjectURL(new Blob([page], { type: 'text/html;charset=utf-8' }))
+  const release = () => URL.revokeObjectURL(url)
+  frame.addEventListener('load', release, { once: true })
+  frame.src = url
+  return release
 }
 
 /**

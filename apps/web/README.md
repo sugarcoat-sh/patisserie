@@ -15,6 +15,9 @@ npm test
 
 App state lives in class services, reached through `useAppService()`, rather than composables.
 
+Pages agents show run in a sandboxed frame (`src/lib/page-frame.ts`), filled with `srcdoc`, or a `blob:`
+URL in the desktop app, whose releases up to 0.1.3 refuse `about:srcdoc` as a place to go.
+
 Settings → Credentials → Thread title model lets you choose any harness and model advertised
 by a connected server, or turn title generation off. Save and push the setting to apply it to
 new Codex threads. Automatic uses Codex and prefers Luna, then Terra, then Sol. You can also

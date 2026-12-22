@@ -552,9 +552,10 @@ pub(crate) fn web_url() -> Url {
         .unwrap_or_else(|| Url::parse(HOSTED).expect("a URL"))
 }
 
-/// The web app itself: anything else opens in the browser
+/// The web app itself: anything else opens in the browser. macOS and Linux ask about its frames too,
+/// and about:srcdoc is one it filled itself: a page an agent shows in the conversation
 fn is_app(url: &Url, web: &Url) -> bool {
-    url.origin() == web.origin() || url.as_str() == "about:blank"
+    url.origin() == web.origin() || matches!(url.as_str(), "about:blank" | "about:srcdoc")
 }
 
 /// Only the web app's origin may call the app (desktop_call) and hear its state: the bridge's

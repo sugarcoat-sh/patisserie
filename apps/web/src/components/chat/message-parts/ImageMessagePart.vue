@@ -78,7 +78,8 @@ const failed = ref('')
 const small = computed(() => props.part.source === 'viewed')
 const name = computed(() => props.part.path?.split('/').at(-1) ?? 'image')
 
-watch(() => [threadId?.value, props.part.path, props.part.state] as const, async ([id, path, state]) => {
+// Each on its own: one getter making an array of them would load it again with every event of any thread
+watch([() => threadId?.value, () => props.part.path, () => props.part.state], async ([id, path, state]) => {
   url.value = null
   failed.value = ''
   if (!id || !path || state !== 'done') return

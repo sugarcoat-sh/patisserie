@@ -1,6 +1,6 @@
-import { expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 
-import { frameMessage, pageDocument } from '@/lib/page-frame'
+import { fillFrame, frameMessage, pageDocument } from '@/lib/page-frame'
 
 const theme = { dark: true, vars: { '--background': 'oklch(0.18 0.006 60)' } }
 
@@ -41,4 +41,28 @@ test('a page starts from what it saved, and saves only JSON, not too much of it'
   expect(frameMessage({ type: 'patisserie:state', json: '{rate' })).toBeUndefined()
   expect(frameMessage({ type: 'patisserie:state', json: JSON.stringify('x'.repeat(20_000)) })).toBeUndefined()
   expect(frameMessage({ type: 'patisserie:state', state: { rate: 5 } })).toBeUndefined()
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+const frame = () => {
+  const listeners: (() => void)[] = []
+  return { src: '', srcdoc: '', load: () => listeners.forEach((listener) => listener()), addEventListener: (_: string, listener: () => void) => listeners.push(listener) }
+}
+
+test('a browser runs a page from srcdoc; the desktop app, which refuses that address, from a blob it lets go of', () => {
+  const inBrowser = frame()
+  vi.stubGlobal('window', {})
+  fillFrame(inBrowser as unknown as HTMLIFrameElement, '<p>x</p>')
+  expect(inBrowser).toMatchObject({ srcdoc: '<p>x</p>', src: '' })
+
+  const revoked = vi.spyOn(URL, 'revokeObjectURL')
+  const inDesktop = frame()
+  vi.stubGlobal('window', { patisserieDesktop: {} })
+  fillFrame(inDesktop as unknown as HTMLIFrameElement, '<p>x</p>')
+  expect(inDesktop.srcdoc).toBe('')
+  expect(inDesktop.src).toMatch(/^blob:/)
+  expect(revoked).not.toHaveBeenCalled()
+  inDesktop.load()
+  expect(revoked).toHaveBeenCalledWith(inDesktop.src)
 })

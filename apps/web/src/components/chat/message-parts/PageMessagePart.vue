@@ -75,7 +75,7 @@
         </p>
         <div v-else-if="!html" class="h-40 bg-muted motion-safe:animate-pulse" role="status" aria-label="Loading the page" />
         <!-- The frame goes in here: see `mount` -->
-        <div v-else ref="host" :class="cn(expanded && 'flex-1')" :style="expanded ? undefined : { height: `${height}px` }" />
+        <div v-else ref="host" :class="cn('overflow-hidden', expanded && 'flex-1')" :style="expanded ? undefined : { height: `${height}px` }" />
       </div>
 
       <p v-if="sendError && !offer" class="text-sm text-destructive">Couldn’t send the page’s message: {{ sendError }}</p>
@@ -109,7 +109,7 @@ import {
 } from '@remixicon/vue'
 
 import { useThreadId } from '@/lib/chat-context'
-import { frameMessage, pageDocument, readTheme } from '@/lib/page-frame'
+import { fillFrame, frameMessage, pageDocument, readTheme } from '@/lib/page-frame'
 import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
 import type { PagePart, PageVersion } from '@/services/messages'
@@ -123,6 +123,11 @@ const props = defineProps<{
 /** How tall the frame starts, and the most it grows to before the page scrolls inside it */
 const START_HEIGHT = 160
 const MAX_HEIGHT = 640
+/**
+ * How tall the page is told its frame is until it says how tall it is itself. A page made to fill its
+ * window (height: 100vh) is whatever it's told, so it's told a height worth filling, not START_HEIGHT
+ */
+const UNSIZED_HEIGHT = 480
 
 const app = useAppService()
 const threadId = useThreadId()
@@ -165,7 +170,9 @@ watch(own, (index) => {
   if (!latest.value) selected.value = index
 })
 
-watch(() => [threadId?.value, shown.value.path, props.part.state, open.value] as const, async ([id, path, state, isOpen]) => {
+// Each on its own, not one getter making an array of them: that's a new array for every event of any
+// thread, which would start the page over with each word of a reply, and with what it saves itself
+watch([() => threadId?.value, () => shown.value.path, () => props.part.state, open], async ([id, path, state, isOpen]) => {
   html.value = null
   failed.value = ''
   if (!id || !path || state !== 'done' || !isOpen) return
@@ -173,23 +180,33 @@ watch(() => [threadId?.value, shown.value.path, props.part.state, open.value] as
     const loaded = await app.files.page(id, path)
     if (shown.value.path === path) html.value = loaded
   } catch (error) {
+    if (shown.value.path !== path) return
     failed.value = `Couldn’t load the page: ${error instanceof Error ? error.message : String(error)}`
   }
 }, { immediate: true })
 
 /**
- * How often the frame has loaded. Its page loads once (from srcdoc); a second load means it went to
- * another address by itself, which nothing else stops, so it's taken down
+ * How often the frame has loaded. Its page loads once; a second load means it went to another address
+ * by itself, which nothing else stops, so it's taken down. A frame that's moved in the document loads
+ * again too, but in a new window, which a page can't give itself: that one starts over
  */
 let loads = 0
+let frameWindow: Window | null = null
 const stopped = ref(false)
 const onLoad = () => {
+  if (frame.value?.contentWindow !== frameWindow) {
+    mount()
+    return
+  }
   loads++
   if (loads <= 1) return
   stopped.value = true
   expanded.value = false
   offer.value = null
 }
+
+/** Lets go of what the frame's page was held in */
+let release = () => {}
 
 /**
  * Make the frame, here rather than in the template: its page has to be set before it's in the
@@ -198,8 +215,10 @@ const onLoad = () => {
  * theme changes are sent to it
  */
 const mount = () => {
+  release()
   frame.value?.remove()
   frame.value = null
+  frameWindow = null
   running = null
   loads = 0
   const id = threadId?.value
@@ -211,10 +230,12 @@ const mount = () => {
   created.setAttribute('allow', '')
   created.title = title.value
   created.className = 'block h-full w-full border-0'
-  created.srcdoc = pageDocument(html.value, readTheme(), app.messages.pageState(id, version.id, version.saved))
+  if (!expanded.value) created.style.height = `${UNSIZED_HEIGHT}px`
+  release = fillFrame(created, pageDocument(html.value, readTheme(), app.messages.pageState(id, version.id, version.saved)))
   created.addEventListener('load', onLoad)
   host.value.append(created)
   frame.value = created
+  frameWindow = created.contentWindow
   running = version.id
 }
 watch([host, html, generation], mount, { flush: 'post' })
@@ -278,6 +299,7 @@ const onMessage = (event: MessageEvent) => {
   if (!message || !id) return
   switch (message.type) {
     case 'patisserie:size':
+      frame.value.style.height = ''
       height.value = Math.min(MAX_HEIGHT, Math.max(48, Math.ceil(message.height)))
       break
     case 'patisserie:open':
@@ -317,6 +339,7 @@ onMounted(() => {
   themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] })
 })
 onBeforeUnmount(() => {
+  release()
   window.removeEventListener('message', onMessage)
   window.removeEventListener('keydown', onKeydown)
   themeWatcher.disconnect()
