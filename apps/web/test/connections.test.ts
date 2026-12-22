@@ -1,4 +1,6 @@
-import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { connect, createServer, type Socket } from 'node:net'
+
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import { ref, shallowRef } from 'vue'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
@@ -34,6 +36,39 @@ const view = (nodes: Keypair[]) => {
   return mesh
 }
 
+/** Connections to nodes made up to `dead` get no more answers, as if the device had been cut off from them */
+let [made, dead] = [0, 0]
+
+/** A way to the relay that can go quiet, as it does for a phone that's been asleep: open connections stay open and carry nothing */
+async function phoneNetwork() {
+  const sockets: Socket[] = []
+  let up = true
+  const proxy = createServer((client) => {
+    if (!up) return void client.destroy()
+    const upstream = connect(relay.port, 'localhost')
+    client.pipe(upstream)
+    upstream.pipe(client)
+    for (const socket of [client, upstream]) {
+      sockets.push(socket)
+      socket.on('error', () => {})
+    }
+  })
+  await new Promise<void>((resolve) => proxy.listen(0, resolve))
+  stops.push(() => {
+    sockets.forEach((socket) => socket.destroy())
+    proxy.close()
+  })
+  return {
+    url: `ws://localhost:${(proxy.address() as { port: number }).port}`,
+    quiet: () => sockets.splice(0).forEach((socket) => {
+      socket.unpipe()
+      socket.on('data', () => {})
+    }),
+    drop: () => sockets.splice(0).forEach((socket) => socket.destroy()),
+    set: (now: boolean) => (up = now),
+  }
+}
+
 /** A node that answers calls by its name, and sends what it's asked on a stream. `accepts`: who can reach it directly */
 function node(me: Keypair, name: string, mesh: MeshView, accepts: () => Pubkey[], slow = Promise.resolve()) {
   const peers = new Peers({
@@ -43,11 +78,14 @@ function node(me: Keypair, name: string, mesh: MeshView, accepts: () => Pubkey[]
     iceServers: () => [],
     accept: (pubkey) => accepts().includes(pubkey),
   })
-  const handlers = { 'peer.info': () => ({ name }), 'thread.list': async () => (await slow, []) } as unknown as Handlers<Api, unknown>
+  const handlers = { 'thread.list': async () => (await slow, []) } as unknown as Handlers<Api, unknown>
   const route = createChannelRouter({
     me, mesh: { view: mesh } as never, peers,
     serve: {
-      control: (channel) => serveRpc(channel, handlers, {}),
+      control: (channel) => {
+        const mine = ++made
+        serveRpc(channel, { ...handlers, 'peer.info': () => (mine > dead ? { name } : new Promise(() => {})) } as unknown as Handlers<Api, unknown>, {})
+      },
       events: (channel) => (channel.onmessage = (data) => void channel.send(data)),
       threads: (channel) => channel.close(),
       childThreads: (channel) => channel.close(),
@@ -59,9 +97,9 @@ function node(me: Keypair, name: string, mesh: MeshView, accepts: () => Pubkey[]
   return peers
 }
 
-function app(mesh: MeshView) {
+function app(mesh: MeshView, through = url) {
   const deps = {
-    relays: new RelayPool([url]),
+    relays: new RelayPool([through]),
     identity: { keys: shallowRef({ device, account: account.pubkey, meshKeys: [] }) },
     mesh: { view: shallowRef(mesh) },
   }
@@ -126,3 +164,57 @@ test('a server that restarts is reached again as soon as it’s up', async () =>
   expect(servers.get(near.pubkey)?.state).toBe('connected')
   expect(Date.now() - started).toBeLessThan(3_000)
 }, 40_000)
+
+/** The app on a phone, connected to a server through a network of its own */
+async function phone() {
+  const mesh = view([near])
+  const network = await phoneNetwork()
+  const connections = app(mesh, network.url)
+  const servers = new Servers({ mesh: { view: ref(mesh) } as never, connections })
+  node(near, 'near', mesh, () => [device.pubkey])
+  await listening(near, device)
+  await vi.waitFor(() => expect(servers.get(near.pubkey)?.info?.name).toBe('near'), { timeout: 15_000 })
+  /** On a connection made since the last one died */
+  const back = (timeout: number) => vi.waitFor(async () => {
+    expect(made).toBeGreaterThan(dead)
+    expect(servers.get(near.pubkey)?.state).toBe('connected')
+  }, { timeout, interval: 20 })
+  return { servers, network, back }
+}
+
+describe('back in the app after a phone was asleep', () => {
+  test('connections that died without a word are made again at once', async () => {
+    const { servers, network, back } = await phone()
+    network.quiet()
+    dead = made
+    void servers.recheck(true)
+    await back(3_000)
+  }, 30_000)
+
+  test('so are ones that died on the way from one network to another, which has to be found out first', async () => {
+    const { servers, network, back } = await phone()
+    network.quiet()
+    dead = made
+    void servers.recheck()
+    await back(5_000)
+  }, 30_000)
+
+  test('a network that takes a moment to come back is waited for, not given up on', async () => {
+    const { servers, network, back } = await phone()
+    network.set(false)
+    network.drop()
+    dead = made
+    void servers.recheck(true)
+    await new Promise((resolve) => setTimeout(resolve, 3_000))
+    network.set(true)
+    await back(6_000)
+  }, 30_000)
+
+  test('a connection that still works is left alone', async () => {
+    const { servers } = await phone()
+    const before = made
+    await servers.recheck()
+    expect(made).toBe(before)
+    expect(servers.get(near.pubkey)?.state).toBe('connected')
+  }, 30_000)
+})

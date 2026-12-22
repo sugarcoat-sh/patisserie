@@ -18,7 +18,15 @@ export type MeshSyncDeps = {
   parentFeed?: boolean
 }
 
+/**
+ * The records a peer holds, to start from next time (`MeshSync.restore`). `opened`: what's in them, by
+ * event id, and the key each opened with, as opening them again is what takes the time
+ */
+export type MeshRecords = { events: Event[]; opened: [string, { key: string; signed: Signed }][] }
+
 const REFOLD_DELAY_MS = 50
+/** The relays have sent all they hold by this long after the first one spoke */
+const REPLAYED_MS = 30_000
 /** Expiry is time-based, so the view is refolded now and then even when nothing new arrives */
 const REFOLD_INTERVAL_MS = 60_000
 /** Without the mesh key, how often to ask the relays again (the subscription should bring it, so this is a fallback) */
@@ -52,6 +60,17 @@ export class MeshSync {
    */
   private readonly opened = new Map<string, { key: string; signed: Signed }>()
   private readonly unwrapped = new Map<string, NonNullable<ReturnType<typeof unwrapKeys>>>()
+  /** The ids of `events`: another relay's copy needn't be verified again */
+  private readonly held = new Set<string>()
+  /**
+   * Restored records no relay has shown to hold yet. Were they passed on as if they were current, one
+   * deleted since would be back; so they aren't, and they go once the relays have had time to say
+   */
+  private readonly unconfirmed = new Set<string>()
+  /** When a relay first said anything (epoch ms) */
+  private heardAt = 0
+  /** Goes up whenever what's held changes, so whoever keeps it knows when to */
+  public revision = 0
   private refoldTimer: ReturnType<typeof setTimeout> | null = null
   private readonly followers = new Set<(events: Event[]) => void>()
   private unsubscribe?: () => void
@@ -66,7 +85,10 @@ export class MeshSync {
   }
 
   public start(): void {
-    const interval = setInterval(() => this.refold(), REFOLD_INTERVAL_MS)
+    const interval = setInterval(() => {
+      this.dropUnconfirmed()
+      this.refold()
+    }, REFOLD_INTERVAL_MS)
     // Without the mesh key we can't read anything yet, so ask now and then rather than trust the subscription alone
     const keyless = setInterval(() => {
       if (this.meshKeys.length === 0) void this.refresh().catch(() => {})
@@ -86,7 +108,7 @@ export class MeshSync {
 
   private listen(): void {
     // The subscription already replays stored records.
-    this.unsubscribe ??= this.deps.relays.subscribe(this.filter, (event) => this.receive(event))
+    this.unsubscribe ??= this.deps.relays.subscribe(this.filter, (event) => this.receive(event), (id) => this.confirm(id))
   }
 
   /** Fall back to the relays for an older or disconnected parent. */
@@ -141,8 +163,29 @@ export class MeshSync {
   /** Give each relay the records we hold that it lacks, apart from ones about nodes that are gone */
   public async fillRelays(): Promise<void> {
     if (this.deps.child) return
-    const events = [...this.events.values()].filter((event) => worthRepairing(event, this.view, this.meshKeys))
+    const events = [...this.events.values()].filter((event) => !this.unconfirmed.has(event.id) && worthRepairing(event, this.view, this.meshKeys))
     await this.deps.relays.fill?.(this.filter, events).catch(() => {})
+  }
+
+  /**
+   * Start from what was held last time, before the relays have said anything: whoever was in the mesh
+   * then can be reached now. The relays are still asked for everything, so what has changed since
+   * replaces it as it comes
+   */
+  public restore({ events, opened }: MeshRecords): void {
+    const signed = new Map(opened)
+    for (const event of events) {
+      if (!this.keep(event)) continue
+      this.unconfirmed.add(event.id)
+      const open = signed.get(event.id)
+      if (open) this.opened.set(event.id, open)
+    }
+    this.refold()
+  }
+
+  /** What `restore` takes */
+  public kept(): MeshRecords {
+    return { events: this.records(), opened: [...this.opened] }
   }
 
   /** Every record held, newest per slot */
@@ -156,7 +199,7 @@ export class MeshSync {
     for (const [key, event] of this.events) {
       if (!gone.has(event.id)) continue
       this.events.delete(key)
-      this.forgetOpened(event)
+      this.release(event)
     }
   }
 
@@ -196,13 +239,37 @@ export class MeshSync {
     return this.meshKeys
   }
 
-  private receive(event: Event): void {
+  /** A relay has this record: whether we do too */
+  private confirm(id: string): boolean {
+    if (!this.held.has(id)) return false
+    this.heardAt ||= Date.now()
+    this.unconfirmed.delete(id)
+    return true
+  }
+
+  private dropUnconfirmed(): void {
+    if (!this.unconfirmed.size || !this.heardAt || Date.now() - this.heardAt < REPLAYED_MS) return
+    this.forget(this.unconfirmed)
+    this.unconfirmed.clear()
+    this.revision++
+  }
+
+  /** Hold a record, unless there's one as new in its slot */
+  private keep(event: Event): boolean {
     const tag = event.tags.find(([name]) => name === 'd')?.[1] ?? ''
     const key = `${event.pubkey}:${tag}`
-    const held = this.events.get(key)
-    if (held && held.created_at >= event.created_at) return
-    if (held) this.forgetOpened(held)
+    const before = this.events.get(key)
+    if (before && before.created_at >= event.created_at) return false
+    if (before) this.release(before)
     this.events.set(key, event)
+    this.held.add(event.id)
+    return true
+  }
+
+  private receive(event: Event): void {
+    this.heardAt ||= Date.now()
+    if (!this.keep(event)) return
+    this.revision++
     for (const send of this.followers) send([event])
 
     this.refoldTimer ??= setTimeout(() => {
@@ -239,7 +306,9 @@ export class MeshSync {
     return held
   }
 
-  private forgetOpened(event: Event): void {
+  private release(event: Event): void {
+    this.held.delete(event.id)
+    this.unconfirmed.delete(event.id)
     this.opened.delete(event.id)
     this.unwrapped.delete(event.id)
   }

@@ -395,6 +395,10 @@ type Dial = {
   result: Promise<Peer>
   /** Both sides dialed at once and theirs won: finish with their connection instead */
   yieldTo: (incoming: Promise<Peer>) => void
+  /** Stop, as failed */
+  abandon: () => void
+  /** Nothing more is to come of it: it yielded, or was abandoned */
+  over: boolean
 }
 
 /** How long a connection the peer is making to us is waited for, before we dial it ourselves after all: it may have gone since */
@@ -524,6 +528,14 @@ export class Peers {
     return this.dial(pubkey)
   }
 
+  /**
+   * Give up on a connection to `pubkey` that's being made, if any, so the next `connect` starts over:
+   * for one from before this device was asleep, whose answer has come and gone
+   */
+  public abandon(pubkey: Pubkey): void {
+    this.dials.get(pubkey)?.abandon()
+  }
+
   /** Tell peers this one has just started, so those that were connected dial again now, rather than when they next try */
   public async announce(to: Pubkey[]): Promise<void> {
     await Promise.allSettled(to.map((pubkey) => this.signal(pubkey, { type: 'up' })))
@@ -542,16 +554,27 @@ export class Peers {
     let answer!: (sdp: string) => void
     let yieldTo!: (incoming: Promise<Peer>) => void
     const answered = new Promise<string>((resolve) => (answer = resolve))
-    const yielded = new Promise<Peer>((resolve) => (yieldTo = (incoming) => {
-      dial.repeat = () => {}
-      peer.close()
-      resolve(incoming)
-    }))
+    let abandon!: () => void
+    const yielded = new Promise<Peer>((resolve, reject) => {
+      yieldTo = (incoming) => {
+        dial.over = true
+        peer.close()
+        resolve(incoming)
+      }
+      abandon = () => {
+        dial.over = true
+        if (this.dials.get(pubkey) === dial) this.dials.delete(pubkey)
+        peer.close()
+        reject(new Error('Gave up connecting'))
+      }
+    })
 
-    const dial: Dial = { session, answer, yieldTo, repeat: () => {}, result: undefined! }
+    const dial: Dial = { session, answer, yieldTo, abandon, over: false, repeat: () => {}, result: undefined! }
     const ours = exchange ? this.offerLocal(peer, session, exchange) : this.offer(peer, dial, answered)
     ours.catch(() => peer.close())
-    dial.result = Promise.race([ours, yielded]).finally(() => this.dials.delete(pubkey))
+    dial.result = Promise.race([ours, yielded]).finally(() => {
+      if (this.dials.get(pubkey) === dial) this.dials.delete(pubkey)
+    })
     this.dials.set(pubkey, dial)
     return dial.result
   }
@@ -590,9 +613,12 @@ export class Peers {
 
   private async offer(peer: Peer, dial: Dial, answer: Promise<string>): Promise<Peer> {
     const offer: Offer = { type: 'offer', session: dial.session, sdp: await peer.createOffer(), ...(this.deps.instance ? { instance: this.deps.instance } : {}) }
+    if (dial.over) throw new Error('Gave up connecting')
     await this.signal(peer.pubkey, offer)
     // The same session, so a peer that has it already doesn't answer twice
-    dial.repeat = () => void this.signal(peer.pubkey, offer).catch(() => {})
+    dial.repeat = () => {
+      if (!dial.over) void this.signal(peer.pubkey, offer).catch(() => {})
+    }
     const repeats = REPEAT_OFFER_MS.map((ms) => setTimeout(() => dial.repeat(), ms))
     // A peer that won't have us never answers, so don't wait forever
     let timer: ReturnType<typeof setTimeout> | undefined

@@ -112,16 +112,17 @@ export class App {
     const identityStorage = new StorageLocalStorage('identity');
     const identity = await Identity.from({ storage: identityStorage, relays, settings, openRelays: (urls) => new RelayPool(urls) });
 
-    // What this device keeps of the account's threads: the list, conversations, drafts, messages not
-    // sent yet and what turns changed. Signed out, it's cleared before anything reads it, so whoever
+    // What this device keeps of the account's: its servers, the thread list, conversations, drafts,
+    // messages not sent yet and what turns changed. Signed out, it's cleared before anything reads it, so whoever
     // signs in next doesn't see it (cleared here, not as it signs out, when more may still be on its way in)
     const threadsStorage = new StorageLocalStorage('threads');
     const composerStorage = new StorageLocalStorage('composer');
     const eventsStorage = new StorageIndexedDB('events');
     const changesStorage = new StorageIndexedDB('changes');
-    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage].map((storage) => storage.clear()));
+    const meshStorage = new StorageIndexedDB('mesh');
+    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage, meshStorage].map((storage) => storage.clear()));
 
-    const mesh = new Mesh({ relays, identity });
+    const mesh = new Mesh({ relays, identity, storage: meshStorage });
     const connections = new Connections({ relays, identity, mesh });
     const servers = new Servers({ mesh, connections });
     const vault = new Vault({ relays, identity, mesh, servers, connections });

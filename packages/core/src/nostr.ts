@@ -2,6 +2,7 @@ import { finalizeEvent, generateSecretKey, verifyEvent, type Event } from 'nostr
 import { SimplePool, useWebSocketImplementation } from 'nostr-tools/pool'
 import type { Filter } from 'nostr-tools/filter'
 import * as nip44 from 'nostr-tools/nip44'
+import { normalizeURL } from 'nostr-tools/utils'
 
 import type { Keypair, Pubkey } from './keys'
 import { RelayWatch, type RelayStatus } from './relay-status'
@@ -26,7 +27,10 @@ export const now = (): number => Math.floor(Date.now() / 1000)
 /** The relays a peer reads and writes. An interface so tests and other runtimes can supply their own */
 export interface Relays {
   publish(event: Event): Promise<void>
-  subscribe(filter: Filter, onEvent: (event: Event) => void): () => void
+  /** `known`: events held already, by id, which needn't be read and verified again */
+  subscribe(filter: Filter, onEvent: (event: Event) => void, known?: (id: string) => boolean): () => void
+  /** The device was asleep, or changed networks: have connections that died meanwhile work again now */
+  wake?(suspended: boolean): Promise<void>
   query(filter: Filter): Promise<Event[]>
   /** Send each relay the events it lacks of those matching `filter` (replaceable ones: or holds an older version of) */
   fill?(filter: Filter, events: Event[]): Promise<void>
@@ -52,6 +56,17 @@ useWebSocketImplementation(SafeWebSocket)
 /** After a relay closes a subscription, how long before asking again: longer each time it does, up to the most */
 const RESUBSCRIBE_FIRST_MS = 10_000
 const RESUBSCRIBE_MOST_MS = 5 * 60_000
+/** After the device wakes up its network can take a moment: for this long, a relay that can't be connected to is tried again this soon */
+const WAKING_MS = 30_000
+const WAKING_RETRY_MS = 1_000
+/** How long a relay has to show its connection still works */
+const ANSWER_MS = 1_500
+/** A subscription this old has had all its relay held when it was made */
+const REPLAYED_MS = 30_000
+/** Asking a relay for what's new since its last event, how much earlier than that to start (seconds): clocks differ, and events can be a while on their way */
+const OVERLAP_SECONDS = 60 * 60
+/** Why the pool closed a subscription, when it's the connection that failed rather than the relay refusing */
+const NO_CONNECTION = /^(connection (failed|timed out)|websocket closed|relay connection )/
 /** How long a query waits on a relay */
 const QUERY_WAIT_MS = 10_000
 /** One bounded check for omissions per repair pass, then at most this many spaced writes */
@@ -82,11 +97,22 @@ export class RelayPool implements Relays {
   private readonly pool = new SimplePool({ enableReconnect: true })
   /** Events on their way out, by id */
   private readonly sending = new Map<string, Promise<void>>()
+  /** Every live subscription: has it give up what it has open on a relay, and returns what opens it there afresh */
+  private readonly subscriptions = new Set<(url: string) => () => void>()
+  /**
+   * Relays that couldn't be connected to. The pool then makes a new connection for the next thing sent,
+   * while subscriptions stay with the old one, which it tries again up to a minute later
+   */
+  private readonly unconnected = new Set<string>()
+  private wakingUntil = 0
 
   public constructor(urls: string[]) {
     this.urls = urls
     this.pool.onRelayConnectionSuccess = (url) => this.watch.connected(url)
-    this.pool.onRelayConnectionFailure = (url) => this.watch.failed(url, 'couldn’t connect')
+    this.pool.onRelayConnectionFailure = (url) => {
+      this.unconnected.add(normalizeURL(url))
+      this.watch.failed(url, 'couldn’t connect')
+    }
   }
 
   /**
@@ -119,43 +145,100 @@ export class RelayPool implements Relays {
    * relay rate-limiting, say) is asked again later without the others noticing: later each time,
    * so a relay that keeps refusing isn't pestered into a ban
    */
-  public subscribe(filter: Filter, onEvent: (event: Event) => void): () => void {
+  public subscribe(filter: Filter, onEvent: (event: Event) => void, known?: (id: string) => boolean): () => void {
     let stopped = false
-    const closers = new Map<string, { close: () => void }>()
-    const timers = new Set<ReturnType<typeof setTimeout>>()
+    /** What each relay is asked with now: closing one that has been replaced means nothing */
+    const current = new Map<string, { started: number; close: () => void }>()
+    const timers = new Map<string, ReturnType<typeof setTimeout>>()
     const delays = new Map<string, number>()
+    /** The newest event each relay sent, and up to when we have all it held */
+    const newest = new Map<string, number>()
+    const complete = new Map<string, number>()
     const open = (url: string) => {
       const started = Date.now()
-      closers.set(url, this.pool.subscribeMany([url], filter, {
+      const since = complete.get(url)
+      const asked = { started, close: () => {} }
+      current.set(url, asked)
+      const opened = this.pool.subscribeMany([url], since === undefined ? filter : { ...filter, since: Math.max(filter.since ?? 0, since) }, {
+        alreadyHaveEvent: known,
         onevent: (event) => {
+          newest.set(url, Math.max(newest.get(url) ?? 0, event.created_at))
           this.watch.received(url, event)
           onEvent(event)
         },
         onclose: (reasons) => {
-          if (stopped) return
+          if (stopped || current.get(url) !== asked) return
           const reason = reasons[0]?.reason
           if (reason) this.watch.failed(url, reason)
+          const waking = Date.now() < this.wakingUntil && NO_CONNECTION.test(reason ?? '')
           // The pool calls oneose even on CLOSED. Only a stable subscription resets the delay.
           if (Date.now() - started >= RESUBSCRIBE_MOST_MS) delays.delete(url)
-          const delay = Math.min((delays.get(url) ?? RESUBSCRIBE_FIRST_MS / 2) * 2, RESUBSCRIBE_MOST_MS)
-          delays.set(url, delay)
-          const timer = setTimeout(() => {
-            timers.delete(timer)
-            if (!stopped) {
-              this.watch.retries++
-              open(url)
-            }
-          }, delay)
-          timers.add(timer)
+          const delay = waking ? WAKING_RETRY_MS : Math.min((delays.get(url) ?? RESUBSCRIBE_FIRST_MS / 2) * 2, RESUBSCRIBE_MOST_MS)
+          if (!waking) delays.set(url, delay)
+          clearTimeout(timers.get(url))
+          timers.set(url, setTimeout(() => {
+            this.watch.retries++
+            open(url)
+          }, delay))
         },
-      }))
+      })
+      asked.close = () => opened.close()
+    }
+    const reopen = (url: string) => {
+      const before = current.get(url)
+      const last = newest.get(url)
+      if (before && last !== undefined && Date.now() - before.started >= REPLAYED_MS) complete.set(url, last - OVERLAP_SECONDS)
+      clearTimeout(timers.get(url))
+      delays.delete(url)
+      current.delete(url)
+      return () => {
+        open(url)
+        before?.close()
+      }
     }
     this.urls.forEach(open)
+    this.subscriptions.add(reopen)
     return () => {
       stopped = true
-      timers.forEach(clearTimeout)
-      closers.forEach((closer) => closer.close())
+      this.subscriptions.delete(reopen)
+      timers.forEach((timer) => clearTimeout(timer))
+      current.forEach((asked) => asked.close())
     }
+  }
+
+  /**
+   * The device was asleep, or changed networks. A connection that died meanwhile can look open for
+   * minutes, taking what it's given and passing nothing on, and one known to be gone isn't made again
+   * for ten seconds to a minute. So each is made again now. Only when it was `suspended`, long enough
+   * for them all to be gone, is that taken for granted; otherwise each is asked something first
+   */
+  public async wake(suspended: boolean): Promise<void> {
+    this.wakingUntil = Date.now() + WAKING_MS
+    await Promise.all(this.urls.map(async (url) => {
+      if (!suspended && await this.answers(url)) return
+      this.unconnected.delete(normalizeURL(url))
+      const opens = [...this.subscriptions].map((reopen) => reopen(url))
+      this.pool.close([url])
+      for (const open of opens) open()
+    }))
+  }
+
+  /** Whether the connection our subscriptions to a relay are on still works: any answer will do */
+  private async answers(url: string): Promise<boolean> {
+    const name = normalizeURL(url)
+    if (this.unconnected.has(name) || !this.pool.listConnectionStatus().get(name)) return false
+    const relay = await this.pool.ensureRelay(url)
+    return new Promise((resolve) => {
+      const probe = relay.subscribe([{ ids: ['0'.repeat(64)], limit: 1 }], {
+        eoseTimeout: ANSWER_MS * 2,
+        oneose: () => resolve(true),
+        onclose: () => resolve(true),
+      })
+      setTimeout(() => {
+        resolve(false)
+        probe.close()
+      }, ANSWER_MS)
+    })
   }
 
   /** Everything the relays hold that matches, merged */

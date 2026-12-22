@@ -172,13 +172,19 @@ export class Connections {
     }
   }
 
-  /** Forget a node's connection, so the next `rpc` dials afresh */
+  /** Have the relays, which carry what sets connections up, work again after the device was asleep or changed networks */
+  public async wake(suspended: boolean): Promise<void> {
+    await this.relays.wake?.(suspended);
+  }
+
+  /** Forget a node's connection, made or being made, so the next `rpc` dials afresh */
   public drop(node: Pubkey): void {
     const client = this.clients.get(node);
     this.clients.delete(node);
     this.states.value[node] = 'offline';
     delete this.relayedVia.value[node];
     this.peers?.get(node)?.close();
+    this.peers?.abandon(node);
     void client?.then((rpc) => rpc.close(), () => {});
   }
 

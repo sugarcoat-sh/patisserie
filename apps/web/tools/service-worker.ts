@@ -47,8 +47,8 @@ const CACHE = 'patisserie-${version}'
 const FILES = ${JSON.stringify(files)}
 /** Not the app's: the site's downloads, and version.json (always from the network: lib/app-update.ts) */
 const ELSEWHERE = /^\\/(desktop|environment)\\/|^\\/(install\\.sh|version\\.json)$/
-/** How long a page may take from the network before the cached app opens instead */
-const NETWORK_MS = 4000
+/** How long a page may take from the network before the cached app opens instead (which says so once there's a newer one) */
+const NETWORK_MS = 1000
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)).then(() => self.skipWaiting()))

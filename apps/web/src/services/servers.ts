@@ -1,6 +1,7 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import type { Capability, PeerInfo, Pubkey } from "@patisserie/core";
 
+import { onComeback } from "@/lib/comeback";
 import { withTimeout, type ConnectionState, type Connections } from "./connections";
 import type { Mesh } from "./mesh";
 
@@ -31,6 +32,13 @@ export const isBridge = (capabilities: Capability[]): boolean => !capabilities.s
 const RECONNECT_INTERVAL_MS = 15_000;
 /** A server that keeps failing is tried less often, up to this: every attempt sends signals through the relays, which limit how many they take */
 const RECONNECT_MOST_MS = 5 * 60_000;
+/** One that fails sooner than this sent nothing (no relay could be reached, say): it's tried again much sooner */
+const FAILED_AT_ONCE_MS = 3_000;
+const RECONNECT_SOON_MS = 1_000;
+/** Back in the app: how long a connection has to show it still works */
+const RECHECK_MS = 1_500;
+/** Back in the app: a connection being made for longer than this has likely missed its answer */
+const STALE_ATTEMPT_MS = 5_000;
 const INFO_TIMEOUT_MS = 10_000;
 /** A connection that was lost is dialed again after this: whatever ended it is likely over in a moment, or not for a while */
 const REDIAL_MS = 300;
@@ -66,7 +74,8 @@ export class Servers {
   private infos: Ref<Record<Pubkey, PeerInfo>> = ref({});
   /** Servers that failed to connect, and when to try again */
   private readonly backoff = new Map<Pubkey, { delay: number; next: number }>();
-  private readonly connecting = new Set<Pubkey>();
+  /** The attempt under way for each, and when it began */
+  private readonly connecting = new Map<Pubkey, { started: number }>();
 
   private relayedVia(node: Pubkey): Server['relayedVia'] {
     const relays = this.connections.relayedVia.value[node];
@@ -82,12 +91,7 @@ export class Servers {
     setInterval(() => this.connectAll(), RECONNECT_INTERVAL_MS);
 
     // Back from the background or offline: connections may have died quietly meanwhile, so check them all now
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') void this.recheck();
-      });
-      window.addEventListener('online', () => void this.recheck());
-    }
+    if (typeof document !== 'undefined') onComeback((suspended) => void this.recheck(suspended));
     // It has just started, so whatever we were waiting for from it won't come
     this.connections.onup = (node) => void this.cameUp(node);
     this.connections.onlost = (node) => void setTimeout(() => {
@@ -103,10 +107,21 @@ export class Servers {
     await this.connect(serverId);
   }
 
-  /** Check every connection, reconnecting the ones that turn out dead (and the ones already down) */
-  public async recheck(): Promise<void> {
+  /**
+   * Check every connection, reconnecting the ones that turn out dead (and the ones already down). When
+   * the app was `suspended` they all are, whatever they look like. The relays come first: servers are
+   * reached through them, and what's sent to one that's quietly gone is lost
+   */
+  public async recheck(suspended = false): Promise<void> {
+    const relays = this.connections.wake(suspended);
     await Promise.all(this.servers.value.map(async (server) => {
-      if (server.state === 'connected' && await this.connections.verify(server.id)) return;
+      this.backoff.delete(server.id);
+      if (!suspended && server.state === 'connected' && await this.connections.verify(server.id, RECHECK_MS)) return;
+      await relays;
+      const attempt = this.connecting.get(server.id);
+      if (attempt && !suspended && Date.now() - attempt.started < STALE_ATTEMPT_MS) return;
+      this.connections.drop(server.id);
+      this.connecting.delete(server.id);
       await this.connect(server.id);
     }));
   }
@@ -129,18 +144,24 @@ export class Servers {
 
   private async connect(serverId: Pubkey): Promise<void> {
     if (this.connecting.has(serverId)) return;
-    this.connecting.add(serverId);
+    const attempt = { started: Date.now() };
+    this.connecting.set(serverId, attempt);
     try {
       const rpc = await this.connections.rpc(serverId);
       this.infos.value[serverId] = await withTimeout(rpc.call('peer.info'), INFO_TIMEOUT_MS);
       this.backoff.delete(serverId);
     } catch {
+      // Given up for another attempt (see `recheck`), whose connection this mustn't drop
+      if (this.connecting.get(serverId) !== attempt) return;
       // Offline, or connected but not answering: drop it, and dial afresh later, a little later each time
       this.connections.drop(serverId);
-      const delay = Math.min((this.backoff.get(serverId)?.delay ?? RECONNECT_INTERVAL_MS / 2) * 2, RECONNECT_MOST_MS);
+      const least = Date.now() - attempt.started < FAILED_AT_ONCE_MS ? RECONNECT_SOON_MS : RECONNECT_INTERVAL_MS;
+      const delay = Math.min(Math.max((this.backoff.get(serverId)?.delay ?? 0) * 2, least), RECONNECT_MOST_MS);
       this.backoff.set(serverId, { delay, next: Date.now() + delay });
+      // A little later than `next`: timers can run early
+      setTimeout(() => this.connectAll(), delay + 20);
     } finally {
-      this.connecting.delete(serverId);
+      if (this.connecting.get(serverId) === attempt) this.connecting.delete(serverId);
     }
   }
 }

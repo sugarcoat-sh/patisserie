@@ -1,5 +1,5 @@
 import { createServer, type Socket } from 'node:net'
-import { afterAll, expect, test, vi } from 'vitest'
+import { afterAll, describe, expect, test, vi } from 'vitest'
 
 import { generateKeypair, MeshSync, randomKey, RelayPool, sealRecord, type NodeRecord } from '../src'
 import { startRelay } from '../tools/dev-relay'
@@ -171,4 +171,81 @@ test('synthetic EOSE before CLOSED does not reset subscription backoff', () => {
     vi.useRealTimers()
     pool.close()
   }
+})
+
+describe('when the device wakes up', () => {
+  /** A relay that notes what it's asked for, and can stop answering on the connections it has */
+  async function relay() {
+    const { WebSocketServer } = await import('ws')
+    const server = new WebSocketServer({ port: 0 })
+    await new Promise((resolve) => server.once('listening', resolve))
+    const asked: { connection: number; since?: number }[] = []
+    let [connections, deaf] = [0, 0]
+    const stored: unknown[] = []
+    server.on('connection', (socket) => {
+      const connection = ++connections
+      socket.on('message', (raw) => {
+        if (connection <= deaf) return
+        const [type, id, ask] = JSON.parse(String(raw))
+        if (type !== 'REQ') return
+        if (ask.kinds) {
+          asked.push({ connection, since: ask.since })
+          for (const event of stored) socket.send(JSON.stringify(['EVENT', id, event]))
+        }
+        socket.send(JSON.stringify(['EOSE', id]))
+      })
+    })
+    return { url: url(server.address() as { port: number }), asked, stored, silence: () => (deaf = connections), stop: () => server.close() }
+  }
+
+  test('a connection that still works stays; one that says nothing is made again', async () => {
+    const { url, asked, silence, stop } = await relay()
+    const pool = new RelayPool([url])
+    pool.subscribe(filter, () => {})
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    await pool.wake(false)
+    expect(asked).toHaveLength(1)
+
+    silence()
+    await pool.wake(false)
+    await vi.waitFor(() => expect(asked.map(({ connection }) => connection)).toEqual([1, 2]))
+    expect(pool.status()[0]!.state).not.toBe('unreachable')
+    pool.close()
+    stop()
+  }, 20_000)
+
+  test('after a long sleep it’s made again at once, and asked only for what may be new', async () => {
+    const { url, asked, stored, stop } = await relay()
+    const event = sealRecord(record, admin, account.pubkey, [randomKey()])
+    stored.push(event)
+    const pool = new RelayPool([url])
+    const heard = vi.fn()
+    pool.subscribe(filter, heard)
+    await vi.waitFor(() => expect(heard).toHaveBeenCalledOnce())
+    // Not yet sure it had sent all it holds: asked for everything
+    await pool.wake(true)
+    await vi.waitFor(() => expect(asked).toEqual([{ connection: 1, since: undefined }, { connection: 2, since: undefined }]))
+    await vi.waitFor(() => expect(heard).toHaveBeenCalledTimes(2))
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000)
+    await pool.wake(true)
+    vi.restoreAllMocks()
+    await vi.waitFor(() => expect(asked).toHaveLength(3))
+    expect(asked[2]!.since).toBe(event.created_at - 60 * 60)
+    pool.close()
+    stop()
+  }, 20_000)
+
+  test('events held already aren’t passed on again', async () => {
+    const { url, stored, asked, stop } = await relay()
+    const [held, fresh] = [sealRecord(record, admin, account.pubkey, [randomKey()]), sealRecord({ ...record, name: 'new' }, admin, account.pubkey, [randomKey()])]
+    stored.push(held, fresh)
+    const pool = new RelayPool([url])
+    const heard: string[] = []
+    pool.subscribe(filter, (event) => heard.push(event.id), (id) => id === held.id)
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    await vi.waitFor(() => expect(heard).toEqual([fresh.id]))
+    pool.close()
+    stop()
+  }, 20_000)
 })

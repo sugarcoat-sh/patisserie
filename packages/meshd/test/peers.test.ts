@@ -180,3 +180,29 @@ test('a peer removed from the mesh while it was connecting is turned away once i
   node.stop()
   device.stop()
 }, 15_000)
+
+test('a connection given up on fails at once, and the next try starts over rather than joining it', async () => {
+  const [nodeKey, dialerKey] = [generateKeypair(), generateKeypair()]
+  const dialer = peers(dialerKey, () => false)
+  dialer.start()
+  await vi.waitFor(() => expect(relay.subscribed(KIND.sealed, dialerKey.pubkey)).toBe(true))
+  // Nobody's there to answer
+  const first = dialer.connect(nodeKey.pubkey)
+  first.catch(() => {})
+  await sleep(500)
+  dialer.abandon(nodeKey.pubkey)
+  await expect(first).rejects.toThrow('Gave up connecting')
+
+  const node = peers(nodeKey, () => true)
+  node.start()
+  await vi.waitFor(() => expect(relay.subscribed(KIND.sealed, nodeKey.pubkey)).toBe(true))
+  const started = Date.now()
+  expect((await dialer.connect(nodeKey.pubkey)).pubkey).toBe(nodeKey.pubkey)
+  // Sooner than the first one's offer would have gone again
+  expect(Date.now() - started).toBeLessThan(3_000)
+  // Nothing of the first is left to get in the way of the second
+  dialer.abandon(nodeKey.pubkey)
+  expect(dialer.get(nodeKey.pubkey)).toBeDefined()
+  node.stop()
+  dialer.stop()
+}, 10_000)

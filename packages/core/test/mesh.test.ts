@@ -368,3 +368,90 @@ describe('MeshSync, folding again', () => {
     }
   })
 })
+
+describe('MeshSync, starting from what was held last time', () => {
+  /** Relays that say what they're told to, when they're told to */
+  function relays() {
+    let subscriber: { onEvent: (event: Event) => void; known?: (id: string) => boolean } | undefined
+    const filled: Event[] = []
+    const all: Relays = {
+      publish: async () => {},
+      query: async () => [],
+      fill: async (_, events) => void filled.push(...events),
+      subscribe: (_, onEvent, known) => {
+        subscriber = { onEvent, known }
+        return () => {}
+      },
+    }
+    // As the pool does: an event known already is neither verified nor passed on
+    return { all, filled, send: (...events: Event[]) => events.forEach((event) => subscriber!.known?.(event.id) || subscriber!.onEvent(event)) }
+  }
+  const key = randomKey()
+  const record = (record: MeshRecord, at: number) => sealRecord(record, account, account.pubkey, [key], at)
+  const appointed = record({ type: 'delegation', subject: admin.pubkey, role: 'admin' }, T)
+  const [first, second] = [record(node(spawner), T), record(node(other), T)]
+  const syncOn = (on: Relays) => new MeshSync({ relays: on, me: admin, account: account.pubkey, meshKeys: [key] })
+
+  /** What a device held when it was last used, as it comes back from its storage */
+  function held() {
+    vi.useFakeTimers()
+    const { all, send } = relays()
+    const sync = syncOn(all)
+    sync.start()
+    send(appointed, first, second)
+    vi.advanceTimersByTime(100)
+    sync.stop()
+    return structuredClone(sync.kept())
+  }
+
+  test('has the mesh at once, without opening its records again, and what the relays say since replaces it', () => {
+    try {
+      const kept = held()
+      const { all, send } = relays()
+      const sync = syncOn(all)
+      const seen = vi.fn()
+      sync.onchange = seen
+      sync.start()
+      const parsed = vi.spyOn(JSON, 'parse')
+      sync.restore(kept)
+      expect([...sync.view.nodes.keys()].sort()).toEqual([spawner.pubkey, other.pubkey].sort())
+      expect(seen).toHaveBeenCalledOnce()
+      expect(parsed).not.toHaveBeenCalled()
+      parsed.mockRestore()
+
+      // Removed on another device meanwhile
+      const before = sync.revision
+      send(appointed, first)
+      expect(sync.revision).toBe(before)
+      send(record({ type: 'revocation', subject: other.pubkey, at: now() }, now()))
+      vi.advanceTimersByTime(100)
+      expect([...sync.view.nodes.keys()]).toEqual([spawner.pubkey])
+      expect(sync.revision).toBe(before + 1)
+      sync.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a record no relay holds any more goes, and isn’t passed on to them; with no relay in reach, all stay', async () => {
+    try {
+      const kept = held()
+      const { all, filled, send } = relays()
+      const sync = syncOn(all)
+      sync.start()
+      sync.restore(kept)
+      vi.advanceTimersByTime(10 * 60_000)
+      expect(sync.view.nodes.size).toBe(2)
+
+      send(appointed, first)
+      await sync.fillRelays()
+      expect(filled.map(({ id }) => id).sort()).toEqual([appointed.id, first.id].sort())
+      vi.advanceTimersByTime(2 * 60_000)
+      expect([...sync.view.nodes.keys()]).toEqual([spawner.pubkey])
+      expect(sync.kept().events.map(({ id }) => id).sort()).toEqual([appointed.id, first.id].sort())
+      sync.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

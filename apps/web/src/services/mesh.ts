@@ -1,18 +1,23 @@
 import { computed, shallowRef, watch, type ComputedRef, type ShallowRef } from "vue";
 import {
   ADVERT_INTERVAL_SECONDS, advertFilter, fingerprint, MeshSync, now, readAdvert,
-  type Keypair, type LinkRequest, type MeshView, type NodeRecord, type Pubkey, type Relays, type Scope, type SeenAdvert, type Signed,
+  type Keypair, type LinkRequest, type MeshRecords, type MeshView, type NodeRecord, type Pubkey, type Relays, type Scope, type SeenAdvert, type Signed,
 } from "@patisserie/core";
 
+import type { BaseStorage } from "@/utils/base-storage";
 import { thisDeviceName, type Device, type DeviceKeys, type Identity } from "./identity";
 
 export type MeshDeps = {
   relays: Relays;
   identity: Identity;
+  /** Where the mesh's records are kept between starts, so servers can be reached before the relays have answered */
+  storage?: BaseStorage;
 }
 
 /** An advert this old means the node has gone quiet */
 const ADVERT_STALE_SECONDS = 3 * ADVERT_INTERVAL_SECONDS;
+/** Records come in a burst: they're kept this long after the first */
+const KEEP_DELAY_MS = 2_000;
 
 export type MeshLink = { from: NodeRecord; to: NodeRecord };
 
@@ -54,12 +59,15 @@ export class Mesh {
   public linkRequests: ComputedRef<Signed<LinkRequest>[]> = computed(() => this.view.value?.linkRequests ?? []);
 
   private adverts: ShallowRef<Map<Pubkey, SeenAdvert>> = shallowRef(new Map());
+  private readonly storage?: BaseStorage;
   private sync: MeshSync | null = null;
+  private keeping: ReturnType<typeof setTimeout> | undefined;
   private stopAdverts: (() => void) | null = null;
 
   public constructor(deps: MeshDeps) {
     this.relays = deps.relays;
     this.identity = deps.identity;
+    this.storage = deps.storage;
 
     // Follow whoever is signed in
     watch(this.identity.keys, (keys) => {
@@ -146,9 +154,22 @@ export class Mesh {
   }
 
   private start(keys: DeviceKeys): void {
-    this.sync = new MeshSync({ relays: this.relays, me: keys.device, account: keys.account, meshKeys: keys.meshKeys });
-    this.sync.onchange = (view) => (this.view.value = view);
+    const sync = this.sync = new MeshSync({ relays: this.relays, me: keys.device, account: keys.account, meshKeys: keys.meshKeys });
+    let kept = 0;
+    this.sync.onchange = (view) => {
+      this.view.value = view;
+      if (!this.storage || sync.revision === kept || this.keeping !== undefined) return;
+      this.keeping = setTimeout(() => {
+        this.keeping = undefined;
+        kept = sync.revision;
+        // Not kept (no room, say): the next start waits for the relays
+        this.storage!.set(keys.device.pubkey, sync.kept()).catch(() => {});
+      }, KEEP_DELAY_MS);
+    };
     this.sync.start();
+    void this.storage?.get(keys.device.pubkey).then((records: MeshRecords | null) => {
+      if (records && this.sync === sync) sync.restore(records);
+    }, () => {});
 
     const filter = { ...advertFilter(keys.account), since: now() - ADVERT_STALE_SECONDS };
     this.stopAdverts = this.relays.subscribe(filter, (event) => {
@@ -161,6 +182,8 @@ export class Mesh {
 
   private stop(): void {
     this.sync?.stop();
+    clearTimeout(this.keeping);
+    this.keeping = undefined;
     this.stopAdverts?.();
     this.sync = null;
     this.view.value = null;
