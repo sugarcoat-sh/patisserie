@@ -152,7 +152,7 @@
         class="grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition hover:bg-primary/85 disabled:bg-muted disabled:text-muted-foreground"
         :disabled="!canSend"
         aria-label="Send"
-        :title="serverOffline ? `${server?.name} is offline` : noAgent ? 'No agent is signed in' : 'Send'"
+        :title="serverOffline ? `${server?.name} is offline${waits ? ': sends once it’s back' : ''}` : noAgent ? 'No agent is signed in' : 'Send'"
         @click="send"
       >
         <RiArrowUpLine size="18" />
@@ -166,7 +166,7 @@
       <span class="text-destructive">{{ skipError }}</span>
     </template>
     <template v-else-if="serverOffline">
-      {{ server?.name }} is offline. Switch server, or wait for it to reconnect.
+      {{ server?.name }} is offline. {{ waits ? 'What you send now goes once it’s back.' : 'Switch server, or wait for it to reconnect.' }}
     </template>
     <template v-else-if="noAgent">
       No agent is signed in on {{ server?.name }}. Sign in under Settings → Credentials.
@@ -199,7 +199,7 @@ import { cn } from '@/lib/utils'
 import { useAppService } from '@/services/app'
 import { HARNESS_NAMES } from '@/services/composer'
 import type { MessagePart } from '@/services/messages'
-import type { Thread } from '@/services/threads'
+import { isDraft, type Thread } from '@/services/threads'
 
 import ComposerOptions from '@/components/chat/ComposerOptions.vue'
 
@@ -212,6 +212,8 @@ const app = useAppService()
 const state = computed(() => app.composer.for(props.thread.id))
 const server = computed(() => app.servers.get(props.thread.serverId))
 const serverOffline = computed(() => server.value?.state === 'offline')
+/** A message to a thread that has started waits in the outbox for its server; a new one may do better on another */
+const waits = computed(() => !isDraft(props.thread))
 /** Connected, but none of its harnesses can run: nothing is signed in */
 const noAgent = computed(() => {
   const info = server.value?.state === 'connected' ? server.value.info : null
@@ -220,7 +222,7 @@ const noAgent = computed(() => {
 const running = computed(() => props.thread.status === 'running')
 
 const canSend = computed(() =>
-  !serverOffline.value && !noAgent.value && (state.value.draft.trim().length > 0 || state.value.attachments.length > 0),
+  (!serverOffline.value || waits.value) && !noAgent.value && (state.value.draft.trim().length > 0 || state.value.attachments.length > 0),
 )
 
 // The conversation about to be compacted. What's said of times to come counts down

@@ -1,5 +1,5 @@
 import { BaseStorage } from "@/utils/base-storage";
-import { ref, watch, type Ref } from "vue";
+import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import {
   eventsChannel, fileInput, RpcError, turnTimings, turnUsage,
   type Channel, type CompactionResult, type Envelope, type FileChange, type Item, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type TurnStatus, type TurnUsage, type Usage, type UserInput,
@@ -8,6 +8,7 @@ import {
 import { projectMessages, type PendingApprovals } from "@/lib/thread-projection";
 import type { ComposerOptions } from "./composer";
 import { withTimeout, type Connections } from "./connections";
+import { Outbox, type Outgoing, type Refusal } from "./outbox";
 import type { Servers } from "./servers";
 import { isDraft, type Thread, type Threads } from "./threads";
 
@@ -158,7 +159,7 @@ export type Message = {
   woken?: boolean;
   /** Of a turn that only compacted the conversation (`origin: 'compact'`): it shows as the compaction alone */
   compaction?: boolean;
-  /** A message of the user's in the outbox: written while the server couldn't be reached, sent once it can */
+  /** A message of the user's waiting in the outbox: the server can't be reached, and it's sent once it can */
   queued?: boolean;
 }
 
@@ -171,33 +172,19 @@ type Stream = {
   channel: Channel | null;
   /** Where the channel is open to: when the thread is to be reached elsewhere, it's opened again there */
   route: string | null;
-  connecting: boolean;
+  /** The channel being opened */
+  opening: Promise<void> | null;
+  /** Everything that had happened when the channel opened is here */
+  synced: boolean;
+  /** Called once it is */
+  onsynced: Set<() => void>;
 }
 
 /** A message that didn't make it into the thread: the node turned it down, or sending failed */
-export type Unsent = {
-  options?: ComposerOptions;
-  parts: MessagePart[];
-  /**
-   * `stale`: something happened first. `turn_ended`: it was meant to steer a turn that has finished.
-   * `failed`: it never reached the node (see `failures` for why)
-   */
-  reason: 'stale' | 'turn_ended' | 'failed';
-}
+export type Unsent = { id: string; parts: MessagePart[]; reason: Refusal };
 
 /** One finished turn and what it used, and the server it was on (see `usageRecords`, and the Usage service) */
 export type UsageRecord = TurnUsage & { serverId: string };
-
-/** A message on its way: shown straight away, until the node echoes it back as part of the thread */
-/** `first`: the message that starts the thread. Kept on this device until the thread shows it, so a reload while its environment is set up still shows what was asked */
-type Pending = { parts: MessagePart[]; sentAt: number; afterSeq: number; first?: boolean };
-
-/**
- * A message written while its server couldn't be reached (offline, or the server is): kept, on this
- * device, and sent in order once it can be. `parts` are for showing it (images inline, so they
- * outlast a reload); `input` is what's sent; `options` start the thread, for a new one
- */
-export type Queued = { id: string; parts: MessagePart[]; input: UserInput[]; options: ComposerOptions; queuedAt: number };
 
 /** How long after a page last saved its state it's recorded in the thread, and how long that may take before a message goes without it */
 const PAGE_STATE_DELAY_MS = 1_000;
@@ -205,6 +192,18 @@ const PAGE_STATE_TIMEOUT_MS = 5_000;
 
 /** Sending failed before reaching the node: it can't be reached now, so the message waits in the outbox */
 class Unreachable extends Error {}
+
+/** The connection dropped after a call went out and before its answer came: the node may have had it, or not */
+class Unanswered extends Error {}
+
+/** A call's answer, or its failure: the node's own (an RpcError), or `Unanswered` */
+async function answer<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (error) {
+    throw error instanceof RpcError ? error : new Unanswered(error instanceof Error ? error.message : 'The connection dropped');
+  }
+}
 
 /**
  * Where the agent is with the current turn, for the line under the conversation: setting up its
@@ -230,11 +229,12 @@ const RESUBSCRIBE_INTERVAL_MS = 5_000;
 const SAVE_DELAY_MS = 1_000;
 /** How long reaching a node may take before a message goes to the outbox instead */
 const REACH_TIMEOUT_MS = 20_000;
-/** Where the outbox is kept, beside the threads' events */
-const OUTBOX_KEY = 'outbox';
+/** How long a message waits for its thread to catch up with the node before it goes anyway */
+const CATCH_UP_TIMEOUT_MS = 3_000;
+/** How soon after a message went its thread should have it, whatever is slow on the way */
+const SETTLE_MS = 15_000;
 /** How much of an attachment goes in one `fs.upload`: well within what one message may carry, as base64 */
 const UPLOAD_PIECE = 4 * 1024 * 1024;
-const FIRST_MESSAGES_KEY = 'first-messages';
 
 /**
  * Every live thread's event stream, and the conversation it adds up to. Subscribing to all of them
@@ -248,12 +248,14 @@ export class Messages {
 
   /** Why the last send on a thread failed, until the next one */
   public failures: Ref<Record<string, string>> = ref({});
-  /** Messages waiting for the user to resend, edit or discard */
-  public unsent: Ref<Record<string, Unsent>> = ref({});
-  /** Messages sent but not yet back from the node */
-  public pending: Ref<Record<string, Pending>> = ref({});
-  /** Each thread's outbox: messages waiting for its server to be reachable, oldest first */
-  public queued: Ref<Record<string, Queued[]>> = ref({});
+  /** Every message on its way, from when it's sent until its thread has it */
+  public readonly outbox: Outbox;
+  /** Messages waiting for the user to resend, edit or discard: each thread's first */
+  public readonly unsent: ComputedRef<Record<string, Unsent>> = computed(() =>
+    Object.fromEntries(Object.entries(this.outbox.entries.value).flatMap(([threadId, entries]): [string, Unsent][] => {
+      const entry = entries.find(({ refused }) => refused);
+      return entry ? [[threadId, { id: entry.id, parts: entry.parts, reason: entry.refused! }]] : [];
+    })));
   /**
    * Files uploaded from here, by thread and where they went: still on this device as blob: URLs, so
    * the message they went with plays them from here rather than reading them back (see Files.video)
@@ -266,9 +268,10 @@ export class Messages {
   /** Bumped on every change to a stream, so views of them recompute */
   private readonly revision = ref(0);
   private readonly saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private flushing = false;
-  /** The outbox message being sent now: kept in the outbox until it's gone, but shown as sending */
-  private readonly sending = new Set<string>();
+  /** Threads whose outbox is being sent, in order */
+  private readonly pumping = new Map<string, Promise<void>>();
+  /** Nodes being reached for a message, so threads on one server share the wait, and give up on it together */
+  private readonly reaching = new Map<string, ReturnType<Connections['rpc']>>();
   /**
    * What pages saved here (`window.patisserie.setState`), by thread and page: what they come back to
    * on this device, recorded in the thread a moment after the user stops (`dirty` until it is). A
@@ -278,6 +281,7 @@ export class Messages {
 
   public constructor(deps: MessagesDeps) {
     this.storage = deps.storage;
+    this.outbox = new Outbox(deps.storage);
     this.threads = deps.threads;
     this.servers = deps.servers;
     this.connections = deps.connections;
@@ -300,18 +304,19 @@ export class Messages {
       // What the agent was waiting on is among them, and won't be sent again: only what came after is
       for (const event of events) noteApproval(stream.approvals, event);
     }
-    this.queued.value = (await this.storage.get(OUTBOX_KEY)) ?? {};
-    // A thread's first message, sent before a reload and not yet back from its node: still shown
-    const firsts: Record<string, Pending> = (await this.storage.get(FIRST_MESSAGES_KEY)) ?? {};
-    for (const [threadId, pending] of Object.entries(firsts)) {
-      const echoed = this.streams.get(threadId)?.events.some((event) => 'item' in event && event.item.kind === 'user_message');
-      if (this.threads.get(threadId) && !echoed) this.pending.value[threadId] = pending;
+    await this.outbox.load();
+    for (const threadId of Object.keys(this.outbox.entries.value)) {
+      const thread = this.threads.get(threadId);
+      if (!thread) this.outbox.drop(threadId);
+      // The thread has it, and the app was closed before it noticed
+      else for (const event of this.streams.get(threadId)?.events ?? []) this.settle(threadId, event);
+      for (const { id, first, input, accepted, refused } of thread ? this.outbox.of(threadId) : []) {
+        if (first && !isDraft(thread!)) this.outbox.change(threadId, id, { accepted: true, waiting: false });
+        // Kept by a version of the app that had only what to show of it
+        else if (first && !input?.length) this.outbox.remove(threadId, id);
+        else if (!accepted && !refused) this.outbox.change(threadId, id, { waiting: true });
+      }
     }
-    watch(
-      () => Object.fromEntries(Object.entries(this.pending.value).filter(([, pending]) => pending.first)),
-      (next) => void this.storage.set(FIRST_MESSAGES_KEY, JSON.parse(JSON.stringify(next))),
-      { deep: true },
-    );
     this.revision.value++;
 
     // A thread deleted (here, or on another device): everything kept of it here goes too
@@ -327,11 +332,11 @@ export class Messages {
     watch(() => this.liveThreads().map((thread) => thread.id + thread.nodeId).join(), () => this.subscribeAll(), { immediate: true });
     setInterval(() => {
       this.subscribeAll();
-      void this.flush();
+      this.pumpAll();
     }, RESUBSCRIBE_INTERVAL_MS);
     // Back online: the outbox goes now, not at the next round
-    if (typeof window !== 'undefined') window.addEventListener('online', () => void this.flush());
-    void this.flush();
+    if (typeof window !== 'undefined') window.addEventListener('online', () => this.pumpAll());
+    this.pumpAll();
   }
 
   /** The conversation for a thread, oldest first, ending with any message still on its way */
@@ -339,15 +344,19 @@ export class Messages {
     void this.revision.value;
     const stream = this.streams.get(threadId);
     const messages = stream ? projectMessages(threadId, stream.events, stream.live, stream.approvals) : [];
-    const pending = this.pending.value[threadId];
-    if (pending) {
-      messages.push({ id: `pending:${threadId}`, threadId, parentId: messages.at(-1)?.id ?? null, role: 'user', parts: pending.parts, createdAt: pending.sentAt });
-    }
-    for (const queued of this.queued.value[threadId] ?? []) {
-      if (this.sending.has(queued.id)) continue;
-      messages.push({ id: `queued:${queued.id}`, threadId, parentId: messages.at(-1)?.id ?? null, role: 'user', parts: queued.parts, createdAt: queued.queuedAt, queued: true });
+    for (const { id, parts, queuedAt, waiting } of this.outgoing(threadId)) {
+      messages.push({ id, threadId, parentId: messages.at(-1)?.id ?? null, role: 'user', parts, createdAt: queuedAt, ...(waiting ? { queued: true } : {}) });
     }
     return messages;
+  }
+
+  /** A thread's messages on their way, as they show: one behind another that's waiting waits too */
+  private outgoing(threadId: string): Outgoing[] {
+    let waiting = false;
+    return this.outbox.of(threadId).filter(({ refused }) => !refused).map((entry) => {
+      waiting ||= Boolean(entry.waiting);
+      return waiting ? { ...entry, waiting } : entry;
+    });
   }
 
   /** What the agent is doing about the latest message, or null when it's done */
@@ -355,19 +364,20 @@ export class Messages {
     void this.revision.value;
     const thread = this.threads.get(threadId);
     if (!thread) return null;
-    const pending = this.pending.value[threadId];
+    const pending = this.outgoing(threadId).find(({ waiting }) => !waiting);
+    const sentAt = pending?.sentAt ?? pending?.queuedAt ?? Date.now();
     const stream = this.streams.get(threadId);
     const activity = thread.meta?.activity ?? 'idle';
     if (!pending && activity === 'idle') return null;
     const upload = this.uploads.value[threadId];
-    if (pending && upload) return { stage: 'uploading', since: pending.sentAt, ...upload };
+    if (pending && upload) return { stage: 'uploading', since: sentAt, ...upload };
 
     // Until the node is reachable and has said anything, it's still being set up (a container starting, say)
     const heardFrom = Boolean(stream?.channel) || Boolean(stream?.events.length);
-    if (pending && (isDraft(thread) || !heardFrom)) return { stage: 'setup', since: pending.sentAt };
+    if (pending && (isDraft(thread) || !heardFrom)) return { stage: 'setup', since: sentAt };
 
     const running = [...turnTimings(stream?.events ?? []).values()].filter((turn) => !turn.ended).at(-1);
-    const since = running ? running.startedAt + running.waitedMs : pending?.sentAt ?? Date.now();
+    const since = running ? running.startedAt + running.waitedMs : sentAt;
     if (running?.waitingSince !== undefined) return { stage: 'approval', since: running.waitingSince };
     // Compacting the conversation (by itself, or asked to): since it began
     const compacting = [...(stream?.live.values() ?? [])].find((item) => item.kind === 'notice' && item.code === 'compacted' && item.status === 'in_progress');
@@ -387,39 +397,30 @@ export class Messages {
   /**
    * Send a message. The first one creates the thread: in its own container when the server can
    * spawn them, otherwise on the server itself. Later ones steer a running turn or start the next.
+   * It's in the outbox from here until the thread has it, so nothing that happens on the way loses it
    */
   public async send(threadId: string, parts: MessagePart[], options: ComposerOptions): Promise<void> {
-    const thread = this.threads.get(threadId);
-    if (!thread) return;
+    if (!this.threads.get(threadId)) return;
     delete this.failures.value[threadId];
-    delete this.unsent.value[threadId];
-    // Files to upload go to the server now: they can't wait in the outbox, which a reload empties of them
+    const unsent = this.unsent.value[threadId];
+    if (unsent) this.outbox.remove(threadId, unsent.id);
+
+    const id = crypto.randomUUID();
+    // Behind what's waiting already, in order
+    const waiting = !navigator.onLine || this.outbox.of(threadId).some((entry) => entry.waiting);
+    this.outbox.add(threadId, { id, parts, options: JSON.parse(JSON.stringify(options)) as ComposerOptions, queuedAt: Date.now(), ...(waiting ? { waiting } : {}) });
     if (parts.some(needsUpload)) {
-      if (!navigator.onLine || this.queued.value[threadId]?.length) {
-        this.unsent.value[threadId] = { parts, options, reason: 'failed' };
-        this.failures.value[threadId] = 'Attachments other than images go straight to the server: send this once it can be reached.';
-        return;
+      // Files to upload go to the server now: they can't wait in the outbox, which a reload empties of them
+      if (waiting) return void this.refuse(threadId, id, 'failed', 'Attachments other than images go straight to the server: send this once it can be reached.');
+    } else {
+      try {
+        this.outbox.change(threadId, id, { input: await Promise.all(parts.map(toInput)) });
+      } catch (error) {
+        return void this.refuse(threadId, id, 'failed', error instanceof Error ? error.message : 'Couldn’t send that.');
       }
-      await this.deliver(thread.id, parts, null, options, () => {
-        this.unsent.value[threadId] = { parts, options, reason: 'failed' };
-        this.failures.value[threadId] = 'Couldn’t reach the server to upload the attachments.';
-      });
-      return;
+      await this.outbox.keep(threadId, id);
     }
-    let input: UserInput[];
-    try {
-      input = await Promise.all(parts.map(toInput));
-    } catch (error) {
-      this.unsent.value[threadId] = { parts, options, reason: 'failed' };
-      this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
-      return;
-    }
-    // Offline, or earlier messages still waiting: this one waits behind them, in order
-    if (!navigator.onLine || this.queued.value[threadId]?.length) {
-      this.enqueue(threadId, parts, input, options);
-      return;
-    }
-    await this.deliver(thread.id, parts, input, options, () => this.enqueue(threadId, parts, input, options));
+    await this.pump(threadId);
   }
 
   /** A file uploaded from this device to the thread's folder (`path`, as it went), if it's still here */
@@ -429,10 +430,11 @@ export class Messages {
 
   /** Drop a message from the outbox, handing back its parts (to edit them, say) */
   public unqueue(threadId: string, id: string): MessagePart[] {
-    const queue = this.queued.value[threadId] ?? [];
-    const queued = queue.find((entry) => entry.id === id);
-    this.setQueue(threadId, queue.filter((entry) => entry !== queued));
-    return queued?.parts ?? [];
+    const parts = this.outbox.find(threadId, id)?.parts ?? [];
+    this.outbox.remove(threadId, id);
+    // What it was holding up may go
+    void this.pump(threadId);
+    return parts;
   }
 
   /** What a page comes back to: what it saved here, else what the thread has of it (`saved`) */
@@ -473,42 +475,135 @@ export class Messages {
     }
   }
 
+  private pumpAll(): void {
+    for (const threadId of Object.keys(this.outbox.entries.value)) void this.pump(threadId);
+  }
+
+  /** Send a thread's messages on their way, oldest first, as far as they go now. Never fails: what can't go stays */
+  private pump(threadId: string): Promise<void> {
+    const already = this.pumping.get(threadId);
+    if (already) return already;
+    const pumping = (async () => {
+      // So it's among `pumping` before anything here can end it
+      await Promise.resolve();
+      try {
+        for (let next = this.nextFor(threadId); next; next = this.nextFor(threadId)) {
+          if (!(await this.deliver(threadId, next.id))) return;
+        }
+      } finally {
+        this.pumping.delete(threadId);
+      }
+    })();
+    this.pumping.set(threadId, pumping);
+    return pumping;
+  }
+
+  /** The thread's message to send next, if it can go now */
+  private nextFor(threadId: string): Outgoing | undefined {
+    const thread = this.threads.get(threadId);
+    if (!thread || !navigator.onLine) return undefined;
+    const entries = this.outbox.of(threadId);
+    const next = entries.find(({ accepted }) => !accepted);
+    // One turned down holds up what's behind it until the user has decided. One still being read goes once it is
+    if (!next || next.refused || (!next.input && !next.parts.some(needsUpload))) return undefined;
+    const ahead = entries.slice(0, entries.indexOf(next));
+    // The thread may still be on its way to existing. And from a node that doesn't keep ids, only one at a time can be told when it's back
+    if (ahead.some(({ first }) => first) || (ahead.length > 0 && !this.takesOnce(thread))) return undefined;
+    return next;
+  }
+
+  /**
+   * Whether the node takes a message once however often it's sent, so that one whose answer was lost
+   * can go again. Creating a thread that exists has always given it back; starting its container hasn't
+   */
+  private takesOnce(thread: Thread, draft = isDraft(thread)): boolean {
+    if (!draft) return Boolean(thread.meta?.messageIds);
+    const server = this.servers.get(thread.serverId);
+    return Boolean(server && (!server.capabilities.includes('spawn') || server.info?.capabilities.includes('resend')));
+  }
+
   /**
    * Send one message: create the thread with it, or steer or follow its turn. If the node can't be
-   * reached, `unreachable` decides what becomes of it; any other failure leaves it unsent. No `input`:
-   * it has files to upload first, which become its input once they're there
+   * reached, or its answer is lost, it stays to be sent again; anything else wrong with it, the user
+   * decides. Whether the one behind it may go
    */
-  private async deliver(threadId: string, parts: MessagePart[], input: UserInput[] | null, options: ComposerOptions, unreachable: () => void): Promise<void> {
+  private async deliver(threadId: string, id: string): Promise<boolean> {
     const thread = this.threads.get(threadId);
-    if (!thread) return;
-    const first = isDraft(thread);
-    this.pending.value[threadId] = {
-      // The first is kept, so its images go inline (a blob: URL doesn't outlast a reload)
-      parts: first && input ? inlineImages(parts, input) : parts,
-      sentAt: Date.now(),
-      afterSeq: this.streams.get(threadId)?.events.at(-1)?.seq ?? 0,
-      ...(first ? { first } : {}),
-    };
+    let entry = this.outbox.find(threadId, id);
+    if (!thread || !entry) return false;
+    const wasUnsure = entry.unsure;
     try {
+      await this.reachThread(thread);
+      // Asked once: the server may list the thread at any moment from here
+      const first = isDraft(thread);
+      // It started the thread after all, and only the answer was lost
+      if (entry.first && !first) {
+        this.outbox.change(threadId, id, { accepted: true, waiting: false, unsure: false });
+        return true;
+      }
+      // It may have been there all along; and how the thread is now decides whether this steers or follows
+      if (!first) await this.catchUp(thread);
+      if (entry.waiting && await this.outbox.goneElsewhere(threadId, id)) this.outbox.remove(threadId, id);
+      const once = this.takesOnce(thread, first);
+      entry = this.outbox.find(threadId, id);
+      if (!entry) return true;
+      if (entry.unsure && !once) return this.refuse(threadId, id, 'failed', 'The connection dropped while this was being sent, so it may not have arrived.');
+
+      let { parts, input } = entry;
       if (!input) {
         parts = await this.upload(thread, parts);
         input = await Promise.all(parts.map(toInput));
-        const pending = this.pending.value[threadId];
-        if (pending) pending.parts = first ? inlineImages(parts, input) : parts;
+        this.outbox.change(threadId, id, { parts, input });
+        await this.outbox.keep(threadId, id);
       }
-      if (isDraft(thread)) await this.create(thread, input, options);
-      else {
-        // What the user left its pages in goes first, so the agent hears of it with this message
-        await this.flushPageStates(threadId);
-        await this.continue(thread, input, parts, options);
-      }
+      // What the user left its pages in goes first, so the agent hears of it with this message
+      if (!first) await this.flushPageStates(threadId);
+      const ahead = this.outbox.of(threadId).some((other) => other.accepted);
+      const sending = this.outbox.change(threadId, id, {
+        waiting: false, unsure: true, afterSeq: this.streams.get(threadId)?.events.at(-1)?.seq ?? 0,
+        ...(entry.waiting ? { sentAt: Date.now() } : {}), ...(first ? { first } : {}),
+      });
+      if (!sending) return true;
+      // What a reload has to know: it can't just send it again
+      if (first || !once) await this.outbox.keep(threadId, id);
+      const result = first
+        ? await this.create(thread, input, entry.options)
+        : await this.sendTurn(thread, id, input, ahead || thread.meta?.activity !== 'idle' ? 'steer' : 'queue', entry.options);
+      if (result && 'error' in result) return this.refuse(threadId, id, result.error);
+      if (this.outbox.change(threadId, id, { accepted: true, unsure: false }) && (first || !once)) await this.outbox.keep(threadId, id);
+      return true;
     } catch (error) {
-      delete this.pending.value[threadId];
-      // The server is there, but the thread's container isn't, and the message never reached it: it waits too
-      if (error instanceof Unreachable || (error instanceof RpcError && error.code === RpcError.UNREACHABLE)) return unreachable();
-      this.unsent.value[threadId] = { parts, options, reason: 'failed' };
-      this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
+      entry = this.outbox.find(threadId, id);
+      // Back in the thread before the answer came
+      if (!entry) return true;
+      // The server may be there, but the thread's container isn't, and the message never reached it: it waits too
+      const unreached = error instanceof Unreachable || (error instanceof RpcError && error.code === RpcError.UNREACHABLE);
+      if (!unreached && !(error instanceof Unanswered)) return this.refuse(threadId, id, 'failed', error instanceof Error ? error.message : 'Couldn’t send that.');
+      if (!entry.input) return this.refuse(threadId, id, 'failed', 'Couldn’t reach the server to upload the attachments.');
+      this.outbox.change(threadId, id, { waiting: true, ...(unreached ? { unsure: wasUnsure } : {}) });
+      return false;
     }
+  }
+
+  /** Leave a message for the user to resend, edit or discard */
+  private refuse(threadId: string, id: string, refused: Refusal, failure?: string): false {
+    this.outbox.change(threadId, id, { refused, waiting: false, unsure: false });
+    void this.outbox.keep(threadId, id);
+    if (failure) this.failures.value[threadId] = failure;
+    return false;
+  }
+
+  /** Wait until the thread is here as its node has it: a moment at most, as a message can go without */
+  private async catchUp(thread: Thread): Promise<void> {
+    const stream = this.stream(thread.id);
+    if (stream.synced) return;
+    await this.subscribe(thread);
+    if (!stream.channel || stream.synced) return;
+    let done = () => {};
+    await withTimeout(new Promise<void>((resolve) => stream.onsynced.add(done = resolve)), CATCH_UP_TIMEOUT_MS).catch(() => {});
+    stream.onsynced.delete(done);
+    // It had its chance: what's behind this message doesn't wait as well
+    if (stream.channel) stream.synced = true;
   }
 
   /**
@@ -548,7 +643,7 @@ export class Messages {
         do {
           const piece = blob.slice(offset, offset + UPLOAD_PIECE);
           try {
-            ({ path } = await rpc.call('fs.upload', { ...target, id, name, offset, base64: await base64Of(piece) }));
+            ({ path } = await answer(rpc.call('fs.upload', { ...target, id, name, offset, base64: await base64Of(piece) })));
           } catch (error) {
             if (error instanceof RpcError && error.code === RpcError.METHOD_NOT_FOUND) {
               throw new Error('This server can’t take attachments other than images yet: update it to send them.');
@@ -567,73 +662,22 @@ export class Messages {
     return parts.map((part) => uploaded.get(part) ?? part);
   }
 
-  private enqueue(threadId: string, parts: MessagePart[], input: UserInput[], options: ComposerOptions): void {
-    // Images inline, so they're still there after a reload (a blob: URL isn't)
-    const queued: Queued = { id: crypto.randomUUID(), parts: inlineImages(parts, input), input, options: { ...options }, queuedAt: Date.now() };
-    this.setQueue(threadId, [...this.queued.value[threadId] ?? [], queued]);
-  }
-
-  private setQueue(threadId: string, queue: Queued[]): void {
-    const next = { ...this.queued.value };
-    if (queue.length) next[threadId] = queue;
-    else delete next[threadId];
-    this.queued.value = next;
-    void this.storage.set(OUTBOX_KEY, JSON.parse(JSON.stringify(next)));
-  }
-
-  /**
-   * Send what's waiting in the outbox, oldest first: one message per thread at a time, once the one
-   * before is back from the node (so each starts its own turn, rather than steering the last)
-   */
-  private async flush(): Promise<void> {
-    if (this.flushing || !navigator.onLine) return;
-    this.flushing = true;
-    try {
-      for (const [threadId, queue] of Object.entries(this.queued.value)) {
-        const next = queue[0];
-        if (!next || this.pending.value[threadId] || this.unsent.value[threadId]) continue;
-        if (!this.threads.get(threadId)) {
-          this.setQueue(threadId, []);
-          continue;
-        }
-        // It stays in the outbox (and on disk) until it's sent, or turned down: a reload mid-send keeps it
-        let stillUnreachable = false;
-        this.sending.add(next.id);
-        try {
-          await this.deliver(threadId, next.parts, next.input, next.options, () => (stillUnreachable = true));
-        } finally {
-          this.sending.delete(next.id);
-        }
-        if (!stillUnreachable) this.setQueue(threadId, (this.queued.value[threadId] ?? []).filter((entry) => entry.id !== next.id));
-        else this.revision.value++;
-      }
-    } finally {
-      this.flushing = false;
-    }
-  }
-
   /** Send an unsent message again, after whatever happened in the meantime */
   public async resend(threadId: string): Promise<void> {
-    const thread = this.threads.get(threadId);
     const unsent = this.unsent.value[threadId];
-    if (!thread || !unsent || isDraft(thread)) return;
-    delete this.unsent.value[threadId];
+    if (!unsent) return;
     delete this.failures.value[threadId];
-    try {
-      const parts = await this.upload(thread, unsent.parts);
-      const result = await this.sendTurn(thread, await Promise.all(parts.map(toInput)), 'queue', thread.meta?.headSeq ?? 0, unsent.options);
-      if ('error' in result) this.unsent.value[threadId] = { ...unsent, parts, reason: result.error };
-    } catch (error) {
-      this.unsent.value[threadId] = { ...unsent, reason: 'failed' };
-      this.failures.value[threadId] = error instanceof Error ? error.message : 'Couldn’t send that.';
-    }
+    this.outbox.change(threadId, unsent.id, { refused: undefined, sentAt: Date.now() });
+    await this.outbox.keep(threadId, unsent.id);
+    await this.pump(threadId);
   }
 
   /** Drop an unsent message, handing back its parts (to edit them, say) */
   public takeUnsent(threadId: string): MessagePart[] {
-    const parts = this.unsent.value[threadId]?.parts ?? [];
-    delete this.unsent.value[threadId];
-    return parts;
+    const unsent = this.unsent.value[threadId];
+    if (!unsent) return [];
+    delete this.failures.value[threadId];
+    return this.unqueue(threadId, unsent.id);
   }
 
   /** Stop the agent's current turn */
@@ -660,55 +704,57 @@ export class Messages {
     const rpc = await this.reach(server.id);
     // What the server runs now, as it says itself: its record in the mesh is as it was when adopted
     if (thread.scratch) {
-      const info = this.servers.get(server.id)?.info ?? await rpc.call('peer.info');
+      const info = this.servers.get(server.id)?.info ?? await answer(rpc.call('peer.info'));
       if (!info.capabilities.includes('scratch')) throw new Error(`${server.name} runs a version from before threads without a folder: update it, or pick a folder.`);
     }
     if (server.capabilities.includes('spawn')) {
-      const child = await rpc.call('spawn.thread', request);
+      const child = await answer(rpc.call('spawn.thread', request));
       this.threads.created(thread.id, child.node, draftMeta(thread, request, child.node));
     } else {
-      this.threads.created(thread.id, server.id, await rpc.call('thread.create', request));
+      this.threads.created(thread.id, server.id, await answer(rpc.call('thread.create', request)));
     }
   }
 
-  /** Steer the running turn, or start the next. If the thread moved on meanwhile, the user decides what to do */
-  private async continue(thread: Thread, input: UserInput[], parts: MessagePart[], options: ComposerOptions): Promise<void> {
-    const running = thread.meta?.activity !== 'idle';
-    const result = await this.sendTurn(thread, input, running ? 'steer' : 'queue', thread.meta?.headSeq ?? 0, options);
-    if ('error' in result) {
-      delete this.pending.value[thread.id];
-      this.unsent.value[thread.id] = { parts, options, reason: result.error };
-    }
-  }
-
-  private async sendTurn(thread: Thread, input: UserInput[], mode: 'steer' | 'queue', basedOn: number, options?: ComposerOptions) {
+  /** Steer the running turn, or start the next. If the thread moved on meanwhile, it isn't taken, and the user decides what to do */
+  private async sendTurn(thread: Thread, id: string, input: UserInput[], mode: 'steer' | 'queue', options: ComposerOptions) {
     const meta = thread.meta;
-    if (options?.selection && options.harness !== meta?.harness && !meta?.switchableHarnesses?.includes(options.harness)) {
+    if (options.selection && options.harness !== meta?.harness && !meta?.switchableHarnesses?.includes(options.harness)) {
       throw new Error('This thread’s node cannot switch to the selected harness.');
     }
-    const selection = meta?.modelRevision && options?.selection
+    const selection = meta?.modelRevision && options.selection
       ? { ...options.selection, harness: options.harness }
       : undefined;
     const { node, via } = this.threads.route(thread);
     const rpc = await this.reach(node, via);
     // Not compacting is for a turn this starts: steering joins one whose say is had
-    const compact = options?.autoCompact === false && mode === 'queue' ? { autoCompact: false } : {};
-    return rpc.call('turn.send', { threadId: thread.id, turnId: crypto.randomUUID(), input, basedOn, mode, ...(selection ? { selection } : {}), ...compact });
+    const compact = options.autoCompact === false && mode === 'queue' ? { autoCompact: false } : {};
+    return answer(rpc.call('turn.send', { threadId: thread.id, turnId: id, input, basedOn: meta?.headSeq ?? 0, mode, ...(selection ? { selection } : {}), ...compact }));
   }
 
-  /**
-   * The node's RPC client, or Unreachable when there's no getting to it now. Only reaching it counts:
-   * once a call is under way, a failure may have been after the node got it, so it isn't retried
-   */
-  private async reach(node: string, via?: string) {
-    if (!navigator.onLine) throw new Unreachable('Offline');
-    try {
-      return await withTimeout(this.connections.rpc(node, via), REACH_TIMEOUT_MS);
-    } catch (error) {
-      if (error instanceof Error && error.message === 'Not signed in') throw error;
-      this.connections.drop(node);
-      throw new Unreachable(error instanceof Error ? error.message : 'Unreachable');
+  /** Reach where the thread's next message goes: its node, or for one that hasn't started, its server */
+  private async reachThread(thread: Thread): Promise<void> {
+    if (!isDraft(thread)) {
+      const { node, via } = this.threads.route(thread);
+      await this.reach(node, via);
+    } else if (this.servers.get(thread.serverId)) await this.reach(thread.serverId);
+    // Picked when the message was written, but this device hasn't heard of it since it was opened
+    else if (thread.serverId) throw new Unreachable('The server isn’t known yet');
+  }
+
+  /** The node's RPC client, or Unreachable when there's no getting to it now */
+  private reach(node: string, via?: string): ReturnType<Connections['rpc']> {
+    if (!navigator.onLine) return Promise.reject(new Unreachable('Offline'));
+    let reaching = this.reaching.get(node);
+    if (!reaching) {
+      reaching = withTimeout(this.connections.rpc(node, via), REACH_TIMEOUT_MS)
+        .catch((error: unknown) => {
+          this.connections.drop(node);
+          throw new Unreachable(error instanceof Error ? error.message : 'Unreachable');
+        })
+        .finally(() => this.reaching.delete(node));
+      this.reaching.set(node, reaching);
     }
+    return reaching;
   }
 
   private async respond(messageId: string, partIndex: number, decision: 'allow' | 'deny'): Promise<void> {
@@ -762,9 +808,12 @@ export class Messages {
    * Open the thread's events channel, picking up after the last event we hold. It's the server's: it
    * keeps its containers' threads, so this needs no container to be up, and wakes none
    */
-  private async subscribe(thread: Thread): Promise<void> {
+  private subscribe(thread: Thread): Promise<void> {
     const stream = this.stream(thread.id);
-    if (stream.connecting) return;
+    return stream.opening ??= this.open(thread, stream).finally(() => (stream.opening = null));
+  }
+
+  private async open(thread: Thread, stream: Stream): Promise<void> {
     const { node, via } = this.threads.route(thread);
     const route = `${node}/${via ?? ''}`;
     if (stream.channel) {
@@ -772,8 +821,8 @@ export class Messages {
       // Subscribed where the thread was reached before (its container, through a server that has since updated)
       stream.channel.close();
       stream.channel = null;
+      stream.synced = false;
     }
-    stream.connecting = true;
     try {
       const channel = await this.connections.channel(node, eventsChannel(thread.id), via);
       stream.channel = channel;
@@ -782,13 +831,12 @@ export class Messages {
       void channel.closed.then(() => {
         if (stream.channel !== channel) return;
         stream.channel = null;
+        stream.synced = false;
         this.revision.value++;
       });
       await channel.send(JSON.stringify({ sinceSeq: stream.events.at(-1)?.seq ?? 0 }));
     } catch {
       // The node isn't reachable yet (a container may still be starting); the next round retries
-    } finally {
-      stream.connecting = false;
     }
   }
 
@@ -799,6 +847,9 @@ export class Messages {
       case 'snapshot':
         stream.live = new Map(message.items.map((item) => [item.id, item]));
         this.threads.applyActivity(threadId, message.activity);
+        stream.synced = true;
+        for (const done of stream.onsynced) done();
+        if (message.activity === 'idle') this.missed(threadId);
         break;
       case 'item.delta': {
         const item = stream.live.get(message.itemId);
@@ -813,17 +864,51 @@ export class Messages {
         stream.events.push(message);
         this.save(threadId, stream);
         if (message.type === 'item.started') stream.live.set(message.item.id, message.item);
-        // Our message is back from the node, in its place in the thread (user messages arrive already
-        // complete). A turn ending after it was sent settles it too, so it can never be left hanging
-        const echoed = 'item' in message && message.item.kind === 'user_message';
-        if ((echoed || message.type === 'turn.completed') && message.seq > (this.pending.value[threadId]?.afterSeq ?? Infinity)) {
-          delete this.pending.value[threadId];
-        }
         if (message.type === 'item.completed') stream.live.delete(message.item.id);
         noteApproval(stream.approvals, message);
         this.threads.applyEvent(threadId, message);
+        // The next may have been waiting for it
+        if (this.settle(threadId, message)) void this.pump(threadId);
     }
     this.revision.value++;
+  }
+
+  /** An event may be a message of ours, back from the node in its place in the thread: it's on its way no more. Whether it was */
+  private settle(threadId: string, event: Envelope): boolean {
+    const entries = this.outbox.of(threadId);
+    if (!entries.length) return false;
+    const ids = this.threads.get(threadId)?.meta?.messageIds;
+    // One turned down isn't there, unless it started the thread: then the thread wouldn't be either
+    const went = (entry: Outgoing) => entry.afterSeq !== undefined && event.seq > entry.afterSeq && (entry.first || !entry.refused);
+    let back: Outgoing | undefined;
+    if ('item' in event && event.item.kind === 'user_message') {
+      const { id, content } = event.item;
+      // Without ids, the first message since it went is it; while it isn't known to have arrived, only one that says the same
+      back = entries.find((entry) => entry.id === id)
+        ?? entries.find((entry) => went(entry) && (entry.first || (!ids && (!entry.unsure || JSON.stringify(entry.input) === JSON.stringify(content)))));
+    } else if (event.type === 'turn.completed' && !ids) {
+      // A turn ending after it was sent settles it too, so it can never be left hanging
+      back = entries.find((entry) => entry.accepted && !entry.first && went(entry));
+    }
+    if (!back) return false;
+    if (back.refused) delete this.failures.value[threadId];
+    this.outbox.remove(threadId, back.id);
+    return true;
+  }
+
+  /**
+   * The node has nothing under way in a thread that's caught up here, so a message it took that isn't in
+   * the thread was lost with the node (its container, say). It's sent again: a node that has it after all
+   * only says so. From one that would take it twice, the user decides, unless it only just went
+   */
+  private missed(threadId: string): void {
+    const once = Boolean(this.threads.get(threadId)?.meta?.messageIds);
+    for (const { id, accepted, first, sentAt, queuedAt } of this.outbox.of(threadId)) {
+      if (!accepted || first) continue;
+      if (once) this.outbox.change(threadId, id, { accepted: false });
+      else if (Date.now() - (sentAt ?? queuedAt) > SETTLE_MS) this.refuse(threadId, id, 'failed', 'The server took this, but the agent never got it.');
+    }
+    void this.pump(threadId);
   }
 
   /**
@@ -851,8 +936,7 @@ export class Messages {
       events: stream?.events ?? [],
       live: [...stream?.live.values() ?? []],
       approvals: Object.fromEntries(stream?.approvals ?? []),
-      pending: this.pending.value[threadId] ?? null,
-      unsent: this.unsent.value[threadId] ?? null,
+      outbox: this.outbox.of(threadId),
       failure: this.failures.value[threadId] ?? null,
       progress: this.progress(threadId),
       messages: this.activePath(threadId),
@@ -875,17 +959,15 @@ export class Messages {
     clearTimeout(this.saveTimers.get(threadId));
     this.saveTimers.delete(threadId);
     void this.storage.delete(threadId);
-    delete this.pending.value[threadId];
-    delete this.unsent.value[threadId];
     delete this.failures.value[threadId];
-    if (this.queued.value[threadId]) this.setQueue(threadId, []);
+    this.outbox.drop(threadId);
     this.revision.value++;
   }
 
   private stream(threadId: string): Stream {
     let stream = this.streams.get(threadId);
     if (!stream) {
-      stream = { events: [], live: new Map(), approvals: new Map(), channel: null, route: null, connecting: false };
+      stream = { events: [], live: new Map(), approvals: new Map(), channel: null, route: null, opening: null, synced: false, onsynced: new Set() };
       this.streams.set(threadId, stream);
     }
     return stream;
@@ -933,17 +1015,6 @@ async function toInput(part: MessagePart): Promise<UserInput> {
     return { type: 'image', mimeType: part.mimeType, data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
   }
   throw new Error(`Attaching ${part.type === 'media' ? part.alt ?? 'files' : 'this'} isn’t supported yet; images are.`);
-}
-
-/** A message's images as data: URLs, from the input they became, so they outlast a reload */
-function inlineImages(parts: MessagePart[], input: UserInput[]): MessagePart[] {
-  let image = 0;
-  const images = input.filter((entry) => entry.type === 'image');
-  return parts.map((part): MessagePart => {
-    if (part.type !== 'media' || !part.mimeType.startsWith('image/')) return part;
-    const data = images[image++];
-    return data ? { ...part, url: `data:${data.mimeType};base64,${data.data}` } : part;
-  });
 }
 
 /** What a freshly spawned thread looks like until its container reports in */

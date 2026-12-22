@@ -4,24 +4,15 @@ import { ref } from 'vue'
 import { now, RelayPool, sealWithKey, VAULT_TAG, type PeerInfo } from '@patisserie/core'
 import { startRelay } from '@patisserie/core/dev-relay'
 
-import { BaseStorage } from '@/utils/base-storage'
 import type { Connections } from '@/services/connections'
 import { Identity } from '@/services/identity'
 import { Mesh } from '@/services/mesh'
 import type { Server, Servers } from '@/services/servers'
 import { Settings } from '@/services/settings'
 import { Vault } from '@/services/vault'
+import { MemoryStorage } from './memory-storage'
 
 /* Which servers a device pushes its vault to, against a relay in this process and a server that only takes pushes */
-
-class MemoryStorage extends BaseStorage {
-  private readonly values = new Map<string, string>()
-  public async get(key: string) { return this.values.has(key) ? JSON.parse(this.values.get(key)!) : null }
-  public async set(key: string, value: unknown) { this.values.set(key, JSON.stringify(value)) }
-  public async delete(key: string) { this.values.delete(key) }
-  public async clear() { this.values.clear() }
-  public async has(key: string) { return this.values.has(key) }
-}
 
 const relay = await startRelay(0)
 const url = `ws://localhost:${relay.port}`

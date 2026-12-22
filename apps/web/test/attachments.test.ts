@@ -6,21 +6,12 @@ import { RpcError } from '@patisserie/core'
 import { projectMessages } from '../src/lib/thread-projection'
 import { Messages } from '../src/services/messages'
 import type { Thread } from '../src/services/threads'
-import { BaseStorage } from '../src/utils/base-storage'
+import { MemoryDatabase } from './memory-storage'
 
 /*
  * A video (anything but an image) attached to a message is uploaded to the thread's folder in pieces
  * before the message goes, which then tells the agent where it is, and shows as the video
  */
-
-class MemoryStorage extends BaseStorage {
-  public data = new Map<string, unknown>()
-  public async get(key: string) { return this.data.get(key) ?? null }
-  public async set(key: string, value: unknown) { this.data.set(key, value) }
-  public async delete(key: string) { this.data.delete(key) }
-  public async clear() { this.data.clear() }
-  public async has(key: string) { return this.data.has(key) }
-}
 
 const options = { model: 'm', harness: 'claude', effort: 'medium', approval: 'auto' } as never
 
@@ -48,7 +39,7 @@ function setup({ uploads = true } = {}) {
     threads: ref([thread]), get: (id: string) => (id === thread.id ? thread : undefined), applyEvent: vi.fn(), applyActivity: vi.fn(), created: vi.fn(),
     route: (of: Thread) => ({ node: of.serverId }), deleted: ref({}),
   }
-  const messages = new Messages({ storage: new MemoryStorage(), threads: threads as never, servers: {} as never, connections: connections as never })
+  const messages = new Messages({ storage: new MemoryDatabase(), threads: threads as never, servers: {} as never, connections: connections as never })
   return { messages, calls }
 }
 

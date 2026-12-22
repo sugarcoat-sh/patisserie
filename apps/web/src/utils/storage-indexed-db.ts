@@ -35,6 +35,10 @@ export class StorageIndexedDB extends BaseStorage {
     return (await this.request('readonly', (store) => store.count(key))) > 0;
   }
 
+  public async keys(prefix: string): Promise<string[]> {
+    return (await this.request('readonly', (store) => store.getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`)))) as string[];
+  }
+
   private async request<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const db = await this.db;
     return new Promise((resolve, reject) => {

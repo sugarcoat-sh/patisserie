@@ -38,6 +38,11 @@ export class StorageLocalStorage extends BaseStorage {
     return localStorage.getItem(fullKey) !== null;
   }
 
+  public async keys(prefix: string): Promise<string[]> {
+    const own = `${this.prefix}:`;
+    return Object.keys(localStorage).filter((key) => key.startsWith(own + prefix)).map((key) => key.slice(own.length));
+  }
+
   public async getOrSet(key: string, setter: () => Promise<any>): Promise<any> {
     const stored = await this.get(key);
     if (!StorageLocalStorage.isUndefined(stored)) return stored;

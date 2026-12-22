@@ -2,7 +2,6 @@ import { afterAll, expect, test } from 'vitest'
 
 import { RelayPool } from '@patisserie/core'
 
-import { BaseStorage } from '@/utils/base-storage'
 import { Connections } from '@/services/connections'
 import { Identity } from '@/services/identity'
 import { Mesh } from '@/services/mesh'
@@ -10,22 +9,13 @@ import { Pairing } from '@/services/pairing'
 import { Servers } from '@/services/servers'
 import { Settings } from '@/services/settings'
 import { Vault } from '@/services/vault'
+import { MemoryStorage } from './memory-storage'
 import { startRelay } from '@patisserie/core/dev-relay'
 
 /*
  * Two devices, as the app composes them, against a relay in this process: one creates the account
  * and saves a credential, pairs the other by QR, and later removes it again.
  */
-
-/** Stores JSON, as localStorage does */
-class MemoryStorage extends BaseStorage {
-  private readonly values = new Map<string, string>()
-  public async get(key: string) { return this.values.has(key) ? JSON.parse(this.values.get(key)!) : null }
-  public async set(key: string, value: unknown) { this.values.set(key, JSON.stringify(value)) }
-  public async delete(key: string) { this.values.delete(key) }
-  public async clear() { this.values.clear() }
-  public async has(key: string) { return this.values.has(key) }
-}
 
 const relay = await startRelay(0)
 const url = `ws://localhost:${relay.port}`

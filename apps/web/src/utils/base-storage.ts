@@ -10,4 +10,7 @@ export abstract class BaseStorage {
   public abstract clear(): Promise<void>;
 
   public abstract has(key: string): Promise<boolean>;
+
+  /** Every key that starts with `prefix` */
+  public abstract keys(prefix: string): Promise<string[]>;
 }

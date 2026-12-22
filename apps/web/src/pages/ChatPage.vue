@@ -118,7 +118,7 @@
                     <RiTimeLine size="13" />
                     {{ online ? 'Waiting for the server' : 'Offline' }} · sends when it can
                     <button type="button" class="ml-1 font-medium hover:text-foreground" @click="editQueued(message.id)">Edit</button>
-                    <button type="button" class="font-medium hover:text-foreground" @click="app.messages.unqueue(message.threadId, message.id.slice('queued:'.length))">Remove</button>
+                    <button type="button" class="font-medium hover:text-foreground" @click="app.messages.unqueue(message.threadId, message.id)">Remove</button>
                   </span>
                 </template>
 
@@ -168,7 +168,7 @@
           </span>
           <Button variant="ghost" size="sm" @click="app.messages.takeUnsent(thread.id)">Discard</Button>
           <Button variant="ghost" size="sm" @click="editUnsent">Edit</Button>
-          <Button v-if="unsent.reason !== 'failed'" size="sm" @click="app.messages.resend(thread.id)">{{ unsent.reason === 'stale' ? 'Resend' : 'Send as new turn' }}</Button>
+          <Button size="sm" @click="app.messages.resend(thread.id)">{{ resendLabels[unsent.reason] }}</Button>
         </div>
         <MessageComposer :thread="thread" />
       </div>
@@ -226,6 +226,7 @@ const unsentReasons = {
   turn_ended: 'The turn ended before your message could steer it.',
   failed: 'Your message wasn’t sent.',
 } as const
+const resendLabels = { stale: 'Resend', turn_ended: 'Send as new turn', failed: 'Try again' } as const
 const unsentText = computed(() => unsent.value?.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(' ') ?? '')
 
 /** Back into the composer, to change before sending */
@@ -238,7 +239,7 @@ const editUnsent = () => {
 /** A queued message back into the composer, out of the outbox */
 const editQueued = (messageId: string) => {
   const threadId = thread.value!.id
-  const text = app.messages.unqueue(threadId, messageId.slice('queued:'.length)).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n\n')
+  const text = app.messages.unqueue(threadId, messageId).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n\n')
   app.composer.for(threadId).draft = text
 }
 

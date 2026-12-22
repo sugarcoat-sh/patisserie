@@ -19,6 +19,12 @@ Threads, conversations, drafts, unsent messages and what turns changed are kept 
 and IndexedDB), so the app opens with them. Signing out reloads the app, which clears them all when it
 starts signed out; settings stay.
 
+A message is in the outbox (`src/services/outbox.ts`) from when it's sent until its thread shows it, so a
+lost connection, a reload or a server that's away loses none. Each has an id it's always sent with, and a
+server that keeps ids takes it once, so it's sent again whenever its answer was lost. To an older server
+it isn't: the app looks for it in the thread once it's back, and otherwise asks the user. A message the
+thread turned down (something happened first) waits for the user too, and holds up what's behind it.
+
 Pages agents show run in a sandboxed frame (`src/lib/page-frame.ts`), filled with `srcdoc`, or a `blob:`
 URL in the desktop app, whose releases up to 0.1.3 refuse `about:srcdoc` as a place to go.
 
