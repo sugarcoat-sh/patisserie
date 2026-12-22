@@ -208,6 +208,11 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   })
   expect((await rpc.call('peer.info')).name).toBe('orchestrator')
 
+  // It notifies devices, once they've said where: this one hasn't
+  expect(advert.capabilities).toContain('push')
+  await rpc.call('push.presence', { window: 'w', active: true })
+  await expect(rpc.call('push.test')).rejects.toThrow('hasn’t turned notifications on')
+
   // It keeps its harness CLIs up to date, and says which versions it runs; only its containers may ask to run the same
   expect(advert.capabilities).toContain('harness-updates')
   expect(status).toMatchObject({ auto: true, state: 'idle', harnesses: [{ harness: 'claude', current: '2.0.0', available: false }] })

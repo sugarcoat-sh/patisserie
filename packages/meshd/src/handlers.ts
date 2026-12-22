@@ -17,6 +17,7 @@ import type { Threads } from './threads/threads'
 import type { UsageLog } from './threads/usage-log'
 import type { Updater } from './updates'
 import type { HarnessUpdates } from './harness/harness-updates'
+import type { Notifications } from './push/notifications'
 import type { Recovery } from './recovery'
 import type { NostrCleaner } from './nostr-cleanup'
 import { giveToThreadUser } from './thread-user'
@@ -55,6 +56,8 @@ export type HandlersDeps = {
   cleaner?: NostrCleaner
   /** Takes up a child's thread in a new container when its own is gone, on the next message sent to it */
   recovery?: Recovery
+  /** Notifies the user's devices of the threads here, on a server */
+  notifications?: Notifications
 }
 
 export type CallChild = <M extends keyof Api & string>(child: Pubkey, caller: Pubkey, method: M, params: Parameters<Api[M]>[0]) => Promise<ReturnType<Api[M]>>
@@ -75,7 +78,7 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, harnessUpdates, children, callChild, recovery, cleaner }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, harnessUpdates, children, callChild, recovery, cleaner, notifications }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
@@ -87,6 +90,10 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
   const harnessUpdating = () => {
     if (!harnessUpdates) throw RpcError.invalid('This server doesn’t keep its harnesses up to date itself: update it the way it was installed')
     return harnessUpdates
+  }
+  const notifying = () => {
+    if (!notifications) throw RpcError.invalid('This node doesn’t send notifications: its server does')
+    return notifications
   }
   /** The child a thread runs on, when it's one of our children's rather than ours: calls about it go there */
   const childOf = (threadId: string | undefined): Pubkey | undefined =>
@@ -210,6 +217,9 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       'harness.limits': (params) => limits?.read(params ?? {}) ?? [],
       'usage.turns': ({ after } = {}) => usage?.read(after) ?? { turns: [], cursor: 0 },
       'mesh.refresh': () => mesh.refresh(),
+      'push.subscribe': ({ target }, caller) => notifying().subscribe(caller.pubkey, target),
+      'push.presence': (presence, caller) => notifying().presence(caller.pubkey, presence),
+      'push.test': (_, caller) => notifying().test(caller.pubkey),
       'nostr.cleanup': ({ dryRun = true } = {}) => {
         if (!cleaner) throw RpcError.invalid('This node doesn’t clean up relay records: its server does')
         return cleaner.run({ dryRun })

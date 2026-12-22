@@ -20,8 +20,11 @@ import { Desktop } from "./desktop";
 import { Dev } from "./dev";
 import { Perf } from "./perf";
 import { Nostr } from "./nostr";
+import { Notifications } from "./notifications";
+import { watchInUse } from "@/lib/in-use";
+import { pushBrowser } from "@/lib/push-browser";
 import type { PageName } from "@/scene";
-import { inject, watch } from "vue";
+import { computed, inject, watch } from "vue";
 
 export type AppDeps = {
   settings: Settings;
@@ -43,6 +46,7 @@ export type AppDeps = {
   perf: Perf;
   desktop: Desktop;
   nostr: Nostr;
+  notifications: Notifications;
 }
 
 export class App {
@@ -71,6 +75,8 @@ export class App {
   public desktop: Desktop;
   /** How the relays are treating this device, and what went to and from them */
   public nostr: Nostr;
+  /** Notifications on this device when a thread is done or needs the user */
+  public notifications: Notifications;
 
   public constructor(deps: AppDeps) {
     this.settings = deps.settings;
@@ -92,10 +98,12 @@ export class App {
     this.perf = deps.perf;
     this.desktop = deps.desktop;
     this.nostr = deps.nostr;
+    this.notifications = deps.notifications;
   }
 
   /** Sign this device out, and start the app over: that clears what it kept of the account (see `from`), and what's in memory */
   public async signOut(): Promise<void> {
+    await this.notifications.signOut();
     await this.identity.signOut();
     window.location.reload();
   }
@@ -120,7 +128,8 @@ export class App {
     const eventsStorage = new StorageIndexedDB('events');
     const changesStorage = new StorageIndexedDB('changes');
     const meshStorage = new StorageIndexedDB('mesh');
-    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage, meshStorage].map((storage) => storage.clear()));
+    const notificationsStorage = new StorageLocalStorage('notifications');
+    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage, meshStorage, notificationsStorage].map((storage) => storage.clear()));
 
     const mesh = new Mesh({ relays, identity, storage: meshStorage });
     const connections = new Connections({ relays, identity, mesh });
@@ -148,7 +157,14 @@ export class App {
 
     const nostr = new Nostr({ relays, identity, mesh, connections });
 
-    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, navigation, dev, perf, desktop, nostr });
+    const notifications = await Notifications.from({
+      storage: notificationsStorage, browser: pushBrowser(), mesh, servers, connections, threads,
+      inUse: watchInUse(),
+      inChat: computed(() => navigation.current.value === 'chat'),
+      showChat: () => navigation.home(),
+    });
+
+    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, navigation, dev, perf, desktop, nostr, notifications });
   }
 }
 

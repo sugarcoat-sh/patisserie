@@ -2,6 +2,7 @@
  Settings → General: how the app looks and behaves on this device.
   - Appearance: theme
   - Thread list: composable grouping, archive panel height
+  - Notifications: on this device, when a thread is done or needs the user
   - Chat: fold finished work, the files each turn changed, whether the agents card opens by itself
 -->
 <template>
@@ -20,6 +21,8 @@
         />
       </div>
     </SettingsSection>
+
+    <NotificationsSection />
 
     <SettingsSection title="Thread list" :icon="RiListUnordered">
       <ThreadGroupingEditor />
@@ -94,6 +97,7 @@ import { RiChat3Line, RiComputerLine, RiListUnordered, RiMoonLine, RiPaletteLine
 
 import { useAppService } from '@/services/app'
 
+import NotificationsSection from '@/components/settings/NotificationsSection.vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import ThreadGroupingEditor from '@/components/settings/ThreadGroupingEditor.vue'
 import SegmentedControl from '@/components/ui/segmented/SegmentedControl.vue'

@@ -7,6 +7,9 @@
  *   pages (navigations)   the network first, so a deploy shows at once; offline, the cached app
  *   the rest              the cache first: built files never change under the same name
  *
+ * It also shows the notifications this device's servers send it (services/notifications.ts), and opens
+ * the app on the thread of one that's tapped.
+ *
  * Offline the app opens and shows what this device has (threads, messages); what's sent waits in
  * the outbox (services/messages.ts) until the server can be reached.
  */
@@ -42,7 +45,8 @@ function walk(dir: string): string[] {
   })
 }
 
-const worker = (version: string, files: string[]) => `// The app, for offline use: built by tools/service-worker.ts
+/** Its source */
+export const worker = (version: string, files: string[]) => `// The app, for offline use: built by tools/service-worker.ts
 const CACHE = 'patisserie-${version}'
 const FILES = ${JSON.stringify(files)}
 /** Not the app's: the site's downloads, and version.json (always from the network: lib/app-update.ts) */
@@ -79,6 +83,29 @@ self.addEventListener('fetch', (event) => {
     return response
   })))
 })
+
+/** From one of the user's servers, encrypted for this device: { title, body, threadId? } (core's PushMessage) */
+self.addEventListener('push', (event) => {
+  const { title, body, threadId } = event.data.json()
+  // One per thread: its latest takes the place of the one before
+  event.waitUntil(self.registration.showNotification(title, {
+    body, tag: threadId ?? 'patisserie', renotify: true, icon: '/icons/icon-192.png', data: { threadId },
+  }))
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  event.waitUntil(open(event.notification.data?.threadId))
+})
+
+/** The app, on a thread: the window that's open already if there is one (lib/notification-tap.ts takes it from here) */
+async function open(threadId) {
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  const window = windows.find((client) => client.focused) ?? windows.find((client) => client.visibilityState === 'visible') ?? windows[0]
+  if (!window) return self.clients.openWindow(threadId ? '/?thread=' + encodeURIComponent(threadId) : '/')
+  if (threadId) window.postMessage({ type: 'open-thread', threadId })
+  await window.focus()
+}
 
 /** The page from the network (and kept, as the app), or the kept app when that fails or is slow */
 async function page(request) {

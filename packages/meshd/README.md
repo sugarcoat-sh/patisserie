@@ -185,6 +185,22 @@ State lives in `$XDG_DATA_HOME/meshd` (node key, event log, harness installs); r
 
 As a library, `startMeshd` takes the config and an optional container runtime; the orchestrator is meshd with one (Docker, Apple's containers, or plain processes). After upgrading Codex, regenerate its protocol types with `npm run codex-types`.
 
+## Notifications
+
+A server notifies the user's devices when a thread is done or needs them, its own threads and its
+children's (`src/push/notifications.ts`, the `push` capability). A device that wants them gives each
+server its browser's push subscription and the VAPID keys it made for it (`push.subscribe`), kept in
+`<state>/push.json`. The server encrypts each message for the device (RFC 8291, `src/push/web-push.ts`)
+and posts it to the browser's push service, which can see which device it's for, when, and how big it
+is, but not what it says.
+
+What's worth saying is an approval, a question or a request for a secret, and the end of a turn,
+unless the user stopped it, it only compacted the conversation, another agent started the thread, or
+a monitor or subagent is still running and will wake the agent. It waits three seconds first, in case
+the user answers or the next turn starts. Apps say when the user is at them and which thread is in
+front (`push.presence`, repeated every 20 seconds): nobody is notified of that thread, and of others
+only the devices in use are, if they take any.
+
 ## Nostr traffic
 
 Run `meshd nostr-stats` on a node to see its sent and received event counts, event JSON sizes in

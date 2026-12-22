@@ -8,7 +8,7 @@ import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import {
   ADVERT_INTERVAL_SECONDS, createAdvert, eventsChannel, fingerprint, forwardedLabel, relayLabel, fromHex, MeshSync, Peers, pipe, RelayPool, relayNodes, Routes,
   RpcClient, RpcError, serveRpc, toNpub,
-  type Api, type ToChild, type Capability, type Channel, type PeerInfo, type Pubkey,
+  type Api, type ToChild, type Capability, type Channel, type Envelope, type PeerInfo, type Pubkey, type ThreadMeta,
 } from '@patisserie/core'
 
 import { Directory, PARENT_VIEW, parentView } from './directory'
@@ -33,6 +33,7 @@ import { Neighbors } from './neighbors'
 import { Logins } from './logins'
 import { serveLocal } from './local'
 import { nodeCommand, sleep, which } from './platform'
+import { Notifications } from './push/notifications'
 import { Spawner, type ContainerRuntime } from './spawn'
 import { Recovery } from './recovery'
 import { SshBridge } from './ssh'
@@ -281,6 +282,22 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   // What every turn here used, its own threads' and its children's, kept so every device sees the same
   const usage = new UsageLog(join(config.stateDir, 'meshd.db'))
 
+  // A thread container's server does this for it
+  const notifications: Notifications | undefined = config.parent || config.bridge ? undefined : new Notifications({
+    file: join(config.stateDir, 'push.json'),
+    meta: (threadId) => (threads.has(threadId) ? threads.meta(threadId) : children.meta(threadId)),
+    isAdmin: (device) => mesh.view.isAdmin(device),
+    warn: (message) => console.warn(message),
+  })
+  /** What's done with every event kept here, of our own threads and our children's */
+  const recorded = (store: Parameters<UsageLog['recorder']>[0]): ((meta: ThreadMeta, event: Envelope) => void) => {
+    const record = usage.recorder(store)
+    return (meta, event) => {
+      record(meta, event)
+      notifications?.heard(meta, event)
+    }
+  }
+
   const threads = Threads.open({
     log: eventLog,
     checkpoints: new Checkpoints(),
@@ -290,7 +307,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     awaited: config.bootThread?.threadId ?? config.restoreThreadFromParent ?? config.bootThreadFromParent,
     context,
     onTurnEnded: (meta, status, turnId) => delegation?.turnEnded(meta, status, turnId),
-    onRecorded: usage.recorder(eventLog),
+    onRecorded: recorded(eventLog),
     imageDir: join(config.stateDir, 'images'),
     pageDir: join(config.stateDir, 'pages'),
     askContext: askContext(cli),
@@ -361,7 +378,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     },
     folderOf: async (child): Promise<string | undefined> => spawner?.folderOf(child),
     archive: (child, by, threadId, archived) => callChild(child, by, 'thread.update', { threadId, archived }),
-    onRecorded: usage.recorder(childLog),
+    onRecorded: recorded(childLog),
     warn: (message) => console.warn(message),
   })
   // Threads from before usage was kept here: recorded from their history, once
@@ -390,6 +407,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(harnesses.some((harness) => harness.limits) ? ['limits' as const] : []),
     ...(config.bridge ? [] : ['usage' as const, 'scratch' as const, 'resend' as const]),
     ...(cleaner ? ['nostr-cleanup' as const] : []),
+    ...(notifications ? ['push' as const] : []),
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,
@@ -409,7 +427,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const handlers = createHandlers({
     hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits: new PlanLimits({ harnesses, env: () => credentials.env }), usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
     harnessUpdates: updatesHarnesses ? harnessUpdates : undefined,
-    children, callChild, cleaner,
+    children, callChild, cleaner, notifications,
     recovery: spawner && new Recovery({ spawner, children, connected: (node) => peers.get(node) !== undefined }),
   })
   const route = createChannelRouter({
@@ -592,6 +610,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       harnessUpdates.stop()
       neighbors?.stop()
       cleaner?.stop()
+      notifications?.stop()
       stopReporting()
       spawner?.stopSweeping()
       feed.stop()

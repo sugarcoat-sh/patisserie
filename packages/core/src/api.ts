@@ -267,6 +267,23 @@ export type FileContent = {
 
 export type SendResult = { ok: true } | { error: 'stale'; headSeq: number } | { error: 'turn_ended' }
 
+/**
+ * Where a device takes notifications: its browser's push subscription (Web Push). Each device makes a
+ * key pair of its own to be sent them with, so whoever has this can notify that device and no other.
+ * Everything is base64url: the keys as raw bytes (a P-256 point is 65, its private key 32)
+ */
+export type PushTarget = {
+  endpoint: string
+  /** What messages are encrypted for the device with */
+  p256dh: string
+  auth: string
+  /** What shows its push service that they're from someone it gave this to */
+  vapid: { publicKey: string; privateKey: string }
+}
+
+/** A notification, as the app's service worker gets it. `threadId`: the thread it's of, which it opens */
+export type PushMessage = { title: string; body: string; threadId?: string }
+
 export type Api = {
   /** Any member: who are you, and what are you allowed to do? */
   'peer.hello': (params: Hello) => Hello & { grants: Delegation[] }
@@ -401,6 +418,18 @@ export type Api = {
   'usage.turns': (params: { after?: number }) => UsageTurns
   /** Admins only: re-read the mesh from the relays */
   'mesh.refresh': () => void
+  /**
+   * Notify the calling device there when a thread is done or needs the user, instead of anywhere it said
+   * before; or, null, no more. For servers with the `push` capability, as are the two below
+   */
+  'push.subscribe': (params: { target: PushTarget | null }) => void
+  /**
+   * The user is using the app in this window of the calling device (`active`), with this thread in front
+   * of them: they aren't notified of that one. Said again every 20 seconds while it's so
+   */
+  'push.presence': (params: { window: string; active: boolean; threadId?: string }) => void
+  /** Send the calling device a notification now. Fails with why its push service wouldn't take it */
+  'push.test': () => void
   /**
    * Admins only, on a server with the `nostr-cleanup` capability: find the records it signed that
    * nothing uses any more (a gone thread container's node, links and keys), and unless `dryRun`,
