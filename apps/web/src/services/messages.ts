@@ -232,7 +232,7 @@ const REACH_TIMEOUT_MS = 20_000;
 /** How long a message waits for its thread to catch up with the node before it goes anyway */
 const CATCH_UP_TIMEOUT_MS = 3_000;
 /** How soon after a message went its thread should have it, whatever is slow on the way */
-const SETTLE_MS = 15_000;
+const SETTLE_MS = 5_000;
 /** How much of an attachment goes in one `fs.upload`: well within what one message may carry, as base64 */
 const UPLOAD_PIECE = 4 * 1024 * 1024;
 
@@ -587,7 +587,7 @@ export class Messages {
 
   /** Leave a message for the user to resend, edit or discard */
   private refuse(threadId: string, id: string, refused: Refusal, failure?: string): false {
-    this.outbox.change(threadId, id, { refused, waiting: false, unsure: false });
+    this.outbox.change(threadId, id, { refused, waiting: false, unsure: false, accepted: false });
     void this.outbox.keep(threadId, id);
     if (failure) this.failures.value[threadId] = failure;
     return false;
@@ -869,6 +869,12 @@ export class Messages {
         this.threads.applyEvent(threadId, message);
         // The next may have been waiting for it
         if (this.settle(threadId, message)) void this.pump(threadId);
+        // An older node forgets what waited for this turn if it was stopped, or the node was: what waited is either in the thread in a moment, or lost
+        if (message.type === 'turn.completed' && !this.threads.get(threadId)?.meta?.messageIds && this.outbox.of(threadId).some(({ accepted }) => accepted)) {
+          setTimeout(() => {
+            if (this.threads.get(threadId)?.meta?.activity === 'idle') this.missed(threadId);
+          }, SETTLE_MS + 100);
+        }
     }
     this.revision.value++;
   }
@@ -880,16 +886,11 @@ export class Messages {
     const ids = this.threads.get(threadId)?.meta?.messageIds;
     // One turned down isn't there, unless it started the thread: then the thread wouldn't be either
     const went = (entry: Outgoing) => entry.afterSeq !== undefined && event.seq > entry.afterSeq && (entry.first || !entry.refused);
-    let back: Outgoing | undefined;
-    if ('item' in event && event.item.kind === 'user_message') {
-      const { id, content } = event.item;
-      // Without ids, the first message since it went is it; while it isn't known to have arrived, only one that says the same
-      back = entries.find((entry) => entry.id === id)
-        ?? entries.find((entry) => went(entry) && (entry.first || (!ids && (!entry.unsure || JSON.stringify(entry.input) === JSON.stringify(content)))));
-    } else if (event.type === 'turn.completed' && !ids) {
-      // A turn ending after it was sent settles it too, so it can never be left hanging
-      back = entries.find((entry) => entry.accepted && !entry.first && went(entry));
-    }
+    if (!('item' in event) || event.item.kind !== 'user_message') return false;
+    const { id, content } = event.item;
+    // Without ids, the first message since it went is it; while it isn't known to have arrived, only one that says the same
+    const back = entries.find((entry) => entry.id === id)
+      ?? entries.find((entry) => went(entry) && (entry.first || (!ids && (!entry.unsure || JSON.stringify(entry.input) === JSON.stringify(content)))));
     if (!back) return false;
     if (back.refused) delete this.failures.value[threadId];
     this.outbox.remove(threadId, back.id);

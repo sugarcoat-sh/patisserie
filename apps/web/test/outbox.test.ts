@@ -175,6 +175,24 @@ describe('the outbox', () => {
     expect(requests.map(({ turnId }) => turnId)).toEqual([requests[0]!.turnId, requests[0]!.turnId])
   })
 
+  it('says so when an older node took a message for the next turn, and forgot it', async () => {
+    const { messages, server, sent, stream, caughtUp } = setup(undefined, { ids: false })
+    server.up = true
+    await messages.start()
+    caughtUp('thinking')
+    await messages.send('t1', text('then the docs'), options)
+    // Stopped, or restarted: the turn ends, and the next one never comes
+    stream({ type: 'turn.completed', status: 'interrupted' })
+    caughtUp('idle')
+    expect(messages.outbox.of('t1')).toHaveLength(1)
+    expect(messages.unsent.value.t1).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(messages.unsent.value.t1).toMatchObject({ reason: 'failed', parts: text('then the docs') })
+    expect(messages.failures.value.t1).toMatch(/never got it/)
+    await messages.resend('t1')
+    expect(sent).toEqual(['then the docs', 'then the docs'])
+  })
+
   it('what the thread turned down waits for the user, across a reload, and holds up what’s behind it', async () => {
     const storage = new MemoryDatabase()
     const first = setup(storage)
