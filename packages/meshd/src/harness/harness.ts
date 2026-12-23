@@ -25,6 +25,11 @@ export type HarnessEvent =
    * and often during one: Threads decides what's worth recording
    */
   | { type: 'context'; context: ContextUsage }
+  /**
+   * How much of the plan is used, as the provider said with a request the agent just made. Costs
+   * nothing to know, unlike `limits`. May have only one of the windows, and doesn't say whose plan it is
+   */
+  | { type: 'limits'; limits: LimitsReading }
   | LiveEvent
 
 export type StartOptions = {

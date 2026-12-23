@@ -3,7 +3,7 @@ import { basename, join } from 'node:path'
 
 import {
   PAGE_STATE_MAX, RpcError, SECRET_NAME, pageCall, pageOf, summarize,
-  type BackgroundTask, type Channel, type ChildMessage, type Compaction, type ContextUsage, type Decision, type DeletedThread, type Envelope, type FileChange, type Item, type LiveEvent, type NewThread, type Pubkey,
+  type BackgroundTask, type Channel, type ChildMessage, type Compaction, type ContextUsage, type Decision, type DeletedThread, type Envelope, type FileChange, type HarnessLimits, type Item, type LiveEvent, type NewThread, type Pubkey,
   type Question, type QuestionAnswers, type RestoredThread, type SendResult, type ThreadChild, type ThreadEvent, type ThreadMeta, type TurnModel, type TurnStatus, type UserInput,
 } from '@patisserie/core'
 
@@ -35,6 +35,8 @@ export type ThreadsDeps = {
   onTurnEnded?: (meta: ThreadMeta, status: TurnStatus, turnId: string) => void
   /** Every durable event, once it's recorded, with the thread's summary after it */
   onRecorded?: (meta: ThreadMeta, event: Envelope) => void
+  /** What the provider said of the plan's limits, with a request an agent here just made */
+  onLimits?: (limits: HarnessLimits) => void
   /** Where images a harness passed inline are saved, one folder per thread, so the log holds their path */
   imageDir?: string
   /**
@@ -1081,6 +1083,13 @@ export class Threads {
       }
       if (event.type === 'context') {
         this.noteContext(thread, event.context)
+        continue
+      }
+      // The account's, not the thread's: for this node, and the server it's a container of
+      if (event.type === 'limits') {
+        const limits: HarnessLimits = { ...event.limits, harness: thread.meta.harness, at: Date.now() }
+        this.deps.onLimits?.(limits)
+        for (const follower of this.followers) follower({ type: 'limits', limits })
         continue
       }
       // A turn the harness started itself; while one of ours runs, what it does belongs to that one

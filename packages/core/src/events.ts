@@ -200,7 +200,16 @@ export type Usage = {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   costUsd?: number
+  /**
+   * The same, by the id of the model that used it: a turn's subagents may run on others than the
+   * thread's. Absent when the harness doesn't say, and from nodes from before it was recorded. One of
+   * those also gave Claude's `costUsd` as what the whole session had cost so far, rather than the turn
+   */
+  models?: Record<string, ModelUsage>
 }
+
+/** What one model used of a turn */
+export type ModelUsage = Omit<Usage, 'models'>
 
 /** Two usages added up */
 export function addUsage(a: Usage | undefined, b: Usage): Usage {
@@ -212,6 +221,10 @@ export function addUsage(a: Usage | undefined, b: Usage): Usage {
   if (cacheReadTokens !== undefined) total.cacheReadTokens = cacheReadTokens
   if (cacheWriteTokens !== undefined) total.cacheWriteTokens = cacheWriteTokens
   if (costUsd !== undefined) total.costUsd = costUsd
+  if (a?.models || b.models) {
+    total.models = { ...a?.models }
+    for (const [model, usage] of Object.entries(b.models ?? {})) total.models[model] = addUsage(total.models[model], usage)
+  }
   return total
 }
 
@@ -510,4 +523,6 @@ export type ChildMessage =
   | { type: 'event'; event: Envelope }
   | { type: 'live'; threadId: string; event: LiveEvent }
   | { type: 'snapshot'; threadId: string; items: Item[]; activity: Activity }
+  /** What the provider said of the plan's limits, with a request the child just made. A parent from before it ignores it */
+  | { type: 'limits'; limits: import('./api').HarnessLimits }
   | { type: 'synced' }

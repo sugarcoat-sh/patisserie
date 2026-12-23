@@ -154,9 +154,16 @@ container of its own does this (`MESHD_ISOLATED=1`, set by a server whose runtim
 anywhere else the home folder is the user's. See `src/home-files.ts`.
 
 The app shows how much of each subscription is used, its 5-hour and weekly windows, by asking a server
-(`harness.limits`, the `limits` capability). The server reads it with the credentials it holds,
-starting each harness just to ask: Claude Code's `/usage` through the SDK, or Codex's
-`account/rateLimits/read`. Neither calls the model, and readings are kept a minute (`src/limits.ts`).
+(`harness.limits`, the `limits` capability), which answers at once with the latest it has
+(`src/limits.ts`). Providers say how much is used with every request an agent makes, and Claude Code
+(`rate_limit_event`) and Codex (`account/rateLimits/updated`) pass that on, so the server's reading
+follows its agents at no cost: a thread's container sends it up its `child-threads` channel (`limits`).
+When the app asks and the reading is over a minute old, or on Refresh, the server also reads it with the
+credentials it holds, starting each harness just to ask: Claude Code's `/usage` through the SDK, or
+Codex's `account/rateLimits/read`. Neither calls the model. It does the same as agents work, once a
+minute at most, for a harness whose requests don't say.
+How the windows filled up is kept for 30 days in `meshd.db`, a point per change (`src/limits-log.ts`),
+for the page's chart and forecast (`harness.limits.history`, the `limits-history` capability).
 A Claude token from `claude setup-token` can run Claude but not read usage, so a server can be signed
 in just for that from the Usage page (`harness.login` with `purpose: 'limits'`): an ordinary `claude
 auth login`, kept in `<state>/claude-limits` (its own `CLAUDE_CONFIG_DIR`, so on macOS its own
@@ -169,6 +176,12 @@ for used, its own and its children's, as the turn ends, in `meshd.db` beside the
 (`src/threads/usage-log.ts`), and keeps it when the thread is deleted. Threads from before it did are
 recorded from their history once, in the background. The app asks each server for what it has recorded
 since it last asked, and adds them up; for a server from before this, it counts the turns it has seen.
+
+What a turn used is also split by model (`Usage.models`), as its subagents may run others. Claude Code's
+results carry the session's running total rather than the turn's, going on from where it was when a
+session is resumed, so a turn's is what was added since the last (`ClaudeSpending` in
+`src/harness/claude.ts`). Nodes from before `models` recorded that total as each turn's cost; the app
+works out from them what each turn cost by itself (`withOwnCosts` in `apps/web/src/lib/usage.ts`).
 
 Needs Node 22.13 or later (it uses `node:sqlite`; Alpine is fine); `sshd` and `socat` for the SSH bridge; `script` (util-linux, or BSD's on macOS) for signing Claude Code in from the app.
 

@@ -1,10 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { describe, expect, it, vi } from 'vitest'
 
 import { claudeAccount, claudeLimits } from '../src/harness/claude'
-import { codexLimits } from '../src/harness/codex/codex'
+import { codexLimits, codexRequestLimits } from '../src/harness/codex/codex'
 import type { GetAccountRateLimitsResponse } from '../src/harness/codex/protocol/v2/GetAccountRateLimitsResponse'
 import type { HarnessAdapter, LimitsReading } from '../src/harness/harness'
 import { PlanLimits } from '../src/limits'
+import { LimitsLog } from '../src/limits-log'
 
 type ClaudeReport = Parameters<typeof claudeLimits>[0]
 
@@ -65,6 +70,13 @@ describe('codexLimits', () => {
   it('says why when there are no windows', () => {
     expect(codexLimits(response(null, null)).unavailable).toBeTruthy()
   })
+
+  it('reads what comes with a request, but not another quota’s, or nothing', () => {
+    expect(codexRequestLimits(response(window(12, 300, null), null))).toEqual({ plan: 'plus', session: { usedPercent: 12, windowMinutes: 300 } })
+    expect(codexRequestLimits(response(null, null))).toBeUndefined()
+    const other = response(window(12, 300, null), null)
+    expect(codexRequestLimits({ rateLimits: { ...other.rateLimits, limitId: 'some-model' } })).toBeUndefined()
+  })
 })
 
 describe('PlanLimits', () => {
@@ -108,6 +120,96 @@ describe('PlanLimits', () => {
   it('leaves out harnesses that can’t say', async () => {
     const limits = new PlanLimits({ harnesses: [{ id: 'pi' } as unknown as HarnessAdapter], env: () => ({}) })
     expect(await limits.read()).toEqual([])
+  })
+})
+
+describe('limits kept up by agents’ own requests', () => {
+  const HOUR = 60 * 60_000
+  const start = 1_000 * HOUR
+  const window = (usedPercent: number, resetsAt = start + 3 * HOUR) => ({ usedPercent, windowMinutes: 300, resetsAt })
+  const weekly = { usedPercent: 20, windowMinutes: 10_080, resetsAt: start + 90 * HOUR }
+
+  async function setUp(read: () => Promise<LimitsReading> = async () => ({ plan: 'max', account: 'a', session: window(10), weekly })) {
+    const path = join(await mkdtemp(join(tmpdir(), 'limits-')), 'meshd.db')
+    const calls = { count: 0 }
+    const clock = { now: start }
+    const harness = { id: 'claude', limits: () => (calls.count++, read()) } as unknown as HarnessAdapter
+    const open = () => new PlanLimits({ harnesses: [harness], env: () => ({}), log: new LimitsLog(path, clock.now), now: () => clock.now })
+    return { limits: open(), open, calls, clock }
+  }
+
+  it('answers with what a request said, without starting the harness, still knowing whose plan it is', async () => {
+    const { limits, calls, clock } = await setUp()
+    await limits.read()
+    clock.now += 30 * 60_000
+    limits.heard({ harness: 'claude', at: clock.now, session: window(14) })
+    expect(await limits.read()).toEqual([{ harness: 'claude', at: clock.now, plan: 'max', account: 'a', session: window(14), weekly }])
+    expect(calls.count).toBe(1)
+  })
+
+  it('answers at once with an old reading, and reads again behind it', async () => {
+    let used = 10
+    const { limits, calls, clock } = await setUp(async () => ({ session: window(used) }))
+    await limits.read()
+    used = 25
+    clock.now += 5 * 60_000
+    expect((await limits.read())[0]?.session?.usedPercent).toBe(10)
+    expect(calls.count).toBe(2)
+    await vi.waitFor(async () => expect((await limits.read())[0]?.session?.usedPercent).toBe(25))
+    expect(calls.count).toBe(2)
+  })
+
+  it('shows what requests say when the sign-in can only run the model, and why not once that’s past', async () => {
+    const { limits, clock } = await setUp(async () => ({ unavailable: 'can’t', canSignIn: true }))
+    expect(await limits.read()).toEqual([{ harness: 'claude', at: start, unavailable: 'can’t', canSignIn: true }])
+    limits.heard({ harness: 'claude', at: start, session: window(14) })
+    expect(await limits.read({ fresh: true })).toEqual([{ harness: 'claude', at: start, session: window(14) }])
+    clock.now += 4 * HOUR
+    expect((await limits.read())[0]?.unavailable).toBe('can’t')
+  })
+
+  it('asks a harness whose requests don’t say as its agents work, once a minute at most', async () => {
+    const { limits, calls, clock } = await setUp()
+    limits.worked('claude')
+    limits.worked('claude')
+    expect(calls.count).toBe(1)
+    await limits.read()
+    clock.now += 61_000
+    limits.worked('claude')
+    expect(calls.count).toBe(2)
+    await limits.read()
+    // From now on its requests do
+    limits.heard({ harness: 'claude', at: clock.now, session: window(14) })
+    clock.now += 61_000
+    limits.worked('claude')
+    expect(calls.count).toBe(2)
+  })
+
+  it('keeps how each window filled up, a point per change, for the next start too', async () => {
+    const { limits, open, clock } = await setUp()
+    // Before anyone said whose plan it is
+    limits.heard({ harness: 'claude', at: start - 60_000, session: window(9) })
+    await limits.read({ fresh: true })
+    const minute = (at: number, session: ReturnType<typeof window>) => {
+      clock.now = start + at * 60_000
+      limits.heard({ harness: 'claude', at: clock.now, session })
+    }
+    minute(1, window(10))
+    minute(2, window(12))
+    // The same number, rounded
+    minute(3, window(11.6))
+    minute(200, window(1, start + 8 * HOUR))
+    const at = (minutes: number) => start + minutes * 60_000
+    const session = [
+      { at: at(-1), until: at(-1), usedPercent: 9, resetsAt: start + 3 * HOUR },
+      { at: at(0), until: at(1), usedPercent: 10, resetsAt: start + 3 * HOUR },
+      { at: at(2), until: at(3), usedPercent: 12, resetsAt: start + 3 * HOUR },
+      { at: at(200), until: at(200), usedPercent: 1, resetsAt: start + 8 * HOUR },
+    ]
+    const again = open()
+    expect(again.history()).toMatchObject([{ harness: 'claude', account: 'a', session }])
+    expect(again.history(at(3))[0]?.session).toEqual(session.slice(2))
+    expect((await again.read())[0]).toMatchObject({ account: 'a', session: window(1, start + 8 * HOUR), weekly })
   })
 })
 

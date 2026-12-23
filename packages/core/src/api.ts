@@ -108,6 +108,15 @@ export type HarnessLimits = {
 }
 
 /**
+ * How much of a window was used, as it was seen from `at` until `until` (the last time it was still so).
+ * `resetsAt` says which window: a later one is the next
+ */
+export type LimitPoint = { at: number; until: number; usedPercent: number; resetsAt?: number }
+
+/** How a subscription's windows filled up over time, oldest first (`harness.limits.history`). `account` as in HarnessLimits */
+export type LimitsHistory = { harness: HarnessId; account?: string; session: LimitPoint[]; weekly: LimitPoint[] }
+
+/**
  * Turns a node has recorded, oldest first, from `usage.turns`. `cursor` is where the next call picks up;
  * one lower than the `after` asked for means the node started over (its state was reset), and
  * everything is to be asked for again
@@ -408,10 +417,18 @@ export type Api = {
   'harness.login.cancel': (params: { loginId: string }) => void
   /**
    * Admins only, on a node with the `limits` capability: how much of each signed-in harness's
-   * subscription is used, read with the credentials it holds. Answers from a short cache unless
-   * `fresh`; `harness` narrows it to one
+   * subscription is used. Answers at once with the latest it has, which its agents' own requests keep
+   * up, and reads it again behind that when it's a while old (`fresh` waits for that). Nodes from
+   * before the `limits-history` capability start the harness to ask, at most once a minute.
+   * `harness` narrows it to one
    */
   'harness.limits': (params: { harness?: HarnessId; fresh?: boolean }) => HarnessLimits[]
+  /**
+   * Admins only, on a node with the `limits-history` capability: how those windows filled up over the
+   * last weeks. With `since` (epoch ms), only what was seen from then on: a point still going then
+   * comes again, with its new `until`
+   */
+  'harness.limits.history': (params: { since?: number }) => LimitsHistory[]
   /**
    * Admins only, on a node with the `usage` capability: what every turn of the threads it answers for
    * (its own and its children's) used, kept by the node so every device sees the same, and kept after

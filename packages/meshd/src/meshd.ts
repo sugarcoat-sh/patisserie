@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
 import {
-  ADVERT_INTERVAL_SECONDS, createAdvert, eventsChannel, fingerprint, forwardedLabel, relayLabel, fromHex, MeshSync, Peers, pipe, RelayPool, relayNodes, Routes,
+  ADVERT_INTERVAL_SECONDS, createAdvert, eventsChannel, fingerprint, forwardedLabel, relayLabel, fromHex, isToolCall, MeshSync, Peers, pipe, RelayPool, relayNodes, Routes,
   RpcClient, RpcError, serveRpc, toNpub,
   type Api, type ToChild, type Capability, type Channel, type Envelope, type PeerInfo, type Pubkey, type ThreadMeta,
 } from '@patisserie/core'
@@ -50,6 +50,7 @@ import { adoptThreadUser, agentHome, claudeDir, giveToThreadUser, giveTreeToThre
 import type { Updater } from './updates'
 import { Threads } from './threads/threads'
 import { UsageLog } from './threads/usage-log'
+import { LimitsLog } from './limits-log'
 
 export type MeshdOptions = {
   /** Gives this node the `spawn` capability: one container per thread */
@@ -283,6 +284,9 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   // What every turn here used, its own threads' and its children's, kept so every device sees the same
   const usage = new UsageLog(join(config.stateDir, 'meshd.db'))
 
+  // How much of each harness's plan is used, kept up by what the agents' own requests say of it
+  const limits = new PlanLimits({ harnesses, env: () => credentials.env, log: new LimitsLog(join(config.stateDir, 'meshd.db')) })
+
   // A thread container holds one thread, and goes with it
   const clearData = config.parent || config.bridge ? undefined : () => shrinkDatabase(join(config.stateDir, 'meshd.db')) + (options.runtime?.trimLogs?.() ?? 0)
 
@@ -299,6 +303,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     return (meta, event) => {
       record(meta, event)
       notifications?.heard(meta, event)
+      // A thread container's server asks for it, with credentials that can
+      if (!config.parent && (event.type === 'turn.completed' || (event.type === 'item.completed' && isToolCall(event.item)))) limits.worked(meta.harness)
     }
   }
 
@@ -312,6 +318,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     context,
     onTurnEnded: (meta, status, turnId) => delegation?.turnEnded(meta, status, turnId),
     onRecorded: recorded(eventLog),
+    onLimits: (said) => limits.heard(said),
     imageDir: join(config.stateDir, 'images'),
     pageDir: join(config.stateDir, 'pages'),
     askContext: askContext(cli),
@@ -383,6 +390,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     folderOf: async (child): Promise<string | undefined> => spawner?.folderOf(child),
     archive: (child, by, threadId, archived) => callChild(child, by, 'thread.update', { threadId, archived }),
     onRecorded: recorded(childLog),
+    onLimits: (said) => limits.heard(said),
     warn: (message) => console.warn(message),
   })
   // Threads from before usage was kept here: recorded from their history, once
@@ -408,7 +416,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(updater ? ['update' as const] : []),
     ...(updatesHarnesses ? ['harness-updates' as const] : []),
     ...(secrets ? ['secrets' as const, 'files' as const] : []),
-    ...(harnesses.some((harness) => harness.limits) ? ['limits' as const] : []),
+    ...(harnesses.some((harness) => harness.limits) ? ['limits' as const, 'limits-history' as const] : []),
     ...(config.bridge ? [] : ['usage' as const, 'scratch' as const, 'resend' as const]),
     ...(cleaner ? ['nostr-cleanup' as const] : []),
     ...(notifications ? ['push' as const] : []),
@@ -431,7 +439,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
 
   const feed = new ThreadFeed(me.pubkey, threads, children)
   const handlers = createHandlers({
-    hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits: new PlanLimits({ harnesses, env: () => credentials.env }), usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
+    hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits, usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
     harnessUpdates: updatesHarnesses ? harnessUpdates : undefined,
     children, callChild, cleaner, notifications, clearData,
     recovery: spawner && new Recovery({ spawner, children, connected: (node) => peers.get(node) !== undefined }),

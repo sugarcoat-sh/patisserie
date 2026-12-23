@@ -219,3 +219,14 @@ test('a child removed for good has its threads deleted with it', async () => {
   expect(listed!.deleted?.map((deleted) => deleted.id)).toEqual(['t1'])
   expect(reopen().list()).toEqual(children.list())
 })
+
+test('what a child hears of the plan’s limits goes to its server', async () => {
+  const heard: unknown[] = []
+  const { children } = await setUp({ onLimits: (limits) => heard.push(limits) })
+  const link = channel()
+  children.attach(link, 'child')
+  const limits = { harness: 'claude' as const, at: 1, session: { usedPercent: 12, windowMinutes: 300 } }
+  tell(link, { type: 'limits', limits })
+  await tick()
+  expect(heard).toEqual([limits])
+})

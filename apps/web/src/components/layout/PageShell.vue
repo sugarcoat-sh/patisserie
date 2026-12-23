@@ -24,7 +24,7 @@
       <slot />
     </div>
     <div v-else class="min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto select-text">
-      <div class="mx-auto flex max-w-2xl flex-col gap-8 px-4 pt-4 pb-[calc(2.5rem+env(safe-area-inset-bottom))] md:px-8 md:pt-6">
+      <div :class="cn('mx-auto flex flex-col gap-8 px-4 pt-4 pb-[calc(2.5rem+env(safe-area-inset-bottom))] md:px-8 md:pt-6', wide ? 'max-w-4xl' : 'max-w-2xl')">
         <slot />
       </div>
     </div>
@@ -36,6 +36,7 @@ import { computed, provide } from 'vue'
 import { OriginGesture, back, gesture, slideRight, useOrigin } from '@native-vue-router/core'
 import { RiArrowLeftLine } from '@remixicon/vue'
 
+import { cn } from '@/lib/utils'
 import { pageActiveKey } from '@/lib/page'
 import { useAppService } from '@/services/app'
 
@@ -45,6 +46,8 @@ defineProps<{
   title: string
   /** The body fills the space under the header without the scrolling column */
   fill?: boolean
+  /** A wider column, for a page of charts and tables */
+  wide?: boolean
 }>()
 
 const origin = useOrigin()

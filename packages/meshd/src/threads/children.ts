@@ -2,7 +2,7 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite'
 
 import {
   summarize,
-  type Channel, type ChildMessage, type DeletedThread, type Envelope, type Item, type NewThread, type Pubkey,
+  type Channel, type ChildMessage, type DeletedThread, type Envelope, type HarnessLimits, type Item, type NewThread, type Pubkey,
   type ThreadMeta, type ThreadsMessage, type ToChild,
 } from '@patisserie/core'
 
@@ -176,6 +176,8 @@ export type ChildThreadsDeps = {
   archive?: (child: Pubkey, by: Pubkey, threadId: string, archived: boolean) => Promise<ThreadMeta>
   /** A child's event, once it's kept here (and the thread's summary taken from it) */
   onRecorded?: (meta: ThreadMeta, event: Envelope) => void
+  /** What the provider said of the plan's limits, with a request a child's agent made */
+  onLimits?: (limits: HarnessLimits) => void
   warn?: (message: string) => void
 }
 
@@ -421,6 +423,9 @@ export class ChildThreads {
         held.subscribers.send({ type: 'snapshot', items: message.items, activity: message.activity })
         break
       }
+      case 'limits':
+        this.deps.onLimits?.(message.limits)
+        break
       case 'synced':
         if (!this.mirrored(child)) this.child(child, { mirrored: true })
         break

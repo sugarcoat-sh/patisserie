@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 
 import type { AgentSessionEvent, RpcCommand, RpcResponse } from '@mariozechner/pi-coding-agent'
 
-import type { Decision, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@patisserie/core'
+import { addUsage, type Decision, type HarnessInfo, type Item, type ModelInfo, type ModelUsage, type Usage, type UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
 import { agentHome, giveToThreadUser } from '../thread-user'
@@ -226,13 +226,14 @@ class PiSession implements HarnessSession {
 
   private turnEnded(messages: AgentMessage[]): HarnessEvent {
     const replies = messages.flatMap((message) => (message.role === 'assistant' ? [message] : []))
-    const usage: Usage = {
-      inputTokens: replies.reduce((sum, reply) => sum + reply.usage.input, 0),
-      outputTokens: replies.reduce((sum, reply) => sum + reply.usage.output, 0),
-      cacheReadTokens: replies.reduce((sum, reply) => sum + (reply.usage.cacheRead ?? 0), 0),
-      cacheWriteTokens: replies.reduce((sum, reply) => sum + (reply.usage.cacheWrite ?? 0), 0),
-      costUsd: replies.reduce((sum, reply) => sum + reply.usage.cost.total, 0),
-    }
+    const usage = replies.reduce<Usage>((sum, reply) => {
+      const used: ModelUsage = {
+        inputTokens: reply.usage.input, outputTokens: reply.usage.output,
+        cacheReadTokens: reply.usage.cacheRead ?? 0, cacheWriteTokens: reply.usage.cacheWrite ?? 0,
+        costUsd: reply.usage.cost.total,
+      }
+      return addUsage(sum, reply.model ? { ...used, models: { [reply.model]: used } } : used)
+    }, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 })
     const last = replies.at(-1)
     if (this.interrupting || last?.stopReason === 'aborted') return { type: 'turn.ended', status: 'interrupted', usage }
     if (last?.stopReason === 'error') return { type: 'turn.ended', status: 'failed', usage, error: last.errorMessage }

@@ -1,4 +1,4 @@
-import type { Envelope, TurnStatus, Usage } from './events'
+import type { Envelope, Item, TurnStatus, Usage } from './events'
 import type { HarnessId } from './mesh'
 
 /*
@@ -109,6 +109,7 @@ export type TurnUsage = {
 
 /** Items that are the agent doing something, rather than saying or thinking it */
 const NOT_TOOLS = new Set(['user_message', 'assistant_message', 'reasoning', 'notice'])
+export const isToolCall = (item: Item): boolean => !NOT_TOOLS.has(item.kind)
 
 /**
  * Every finished turn and what it used. For partial histories, the supplied thread provides the
@@ -118,7 +119,7 @@ export function turnUsage(events: Envelope[], thread: { title: string; harness?:
   const timings = turnTimings(events)
   const tools = new Map<string, number>()
   for (const event of events) {
-    if (event.type === 'item.started' && !NOT_TOOLS.has(event.item.kind)) tools.set(event.turnId, (tools.get(event.turnId) ?? 0) + 1)
+    if (event.type === 'item.started' && isToolCall(event.item)) tools.set(event.turnId, (tools.get(event.turnId) ?? 0) + 1)
   }
   let harness = thread.harness
   let model = thread.model

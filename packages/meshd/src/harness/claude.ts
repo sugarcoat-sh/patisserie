@@ -7,12 +7,12 @@ import { pathToFileURL } from 'node:url'
 
 import type {
   AccountInfo, CanUseTool, ModelInfo as SdkModelInfo, Options, PermissionMode, Query,
-  SDKAssistantMessage, SDKMessage, SDKPartialAssistantMessage, SDKResultMessage, SDKUserMessage,
+  SDKAssistantMessage, SDKMessage, SDKPartialAssistantMessage, SDKRateLimitInfo, SDKResultMessage, SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
 import {
   addUsage,
-  type Activity, type ApprovalPolicy, type BackgroundTask, type CompactionResult, type ContextUsage, type Decision, type HarnessInfo, type Item, type LimitWindow, type ModelInfo, type Question, type QuestionAnswers, type UserInput,
+  type Activity, type ApprovalPolicy, type BackgroundTask, type CompactionResult, type ContextUsage, type Decision, type HarnessInfo, type Item, type LimitWindow, type ModelInfo, type ModelUsage, type Question, type QuestionAnswers, type Usage, type UserInput,
 } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
@@ -184,20 +184,87 @@ async function askModels(sdk: ClaudeSdk, env: Record<string, string | undefined>
  * How a turn ended, from Claude Code's result message. An API error (not signed in, out of credit,
  * overloaded) still comes as subtype "success", with `is_error` set and the error text in `result`
  */
-export function turnEnded(message: SDKResultMessage, interrupting: boolean): Extract<HarnessEvent, { type: 'turn.ended' }> {
-  const usage = {
-    inputTokens: message.usage.input_tokens,
-    outputTokens: message.usage.output_tokens,
-    cacheReadTokens: message.usage.cache_read_input_tokens ?? 0,
-    cacheWriteTokens: message.usage.cache_creation_input_tokens ?? 0,
-    costUsd: message.total_cost_usd,
-  }
+export function turnEnded(message: SDKResultMessage, interrupting: boolean, usage: Usage): Extract<HarnessEvent, { type: 'turn.ended' }> {
   if (interrupting) return { type: 'turn.ended', status: 'interrupted', usage }
   if (message.subtype !== 'success') {
     return { type: 'turn.ended', status: 'failed', usage, error: message.errors.join('\n') || message.subtype.replace(/^error_/, '').replaceAll('_', ' ') }
   }
   if (message.is_error) return { type: 'turn.ended', status: 'failed', usage, error: message.result || 'Claude reported an error' }
   return { type: 'turn.ended', status: 'completed', usage }
+}
+
+/** What a session has used so far, by model, as Claude Code counts it */
+type SessionModels = SDKResultMessage['modelUsage']
+
+/** `claude-opus-5-6[1m]` is the same model, with a longer context */
+const modelId = (key: string, { canonicalModel }: SessionModels[string]) => canonicalModel || key.replace(/\[[^\]]*\]$/, '')
+
+/**
+ * What each turn used, from Claude Code's results. They carry what the whole session has used by then
+ * (`total_cost_usd`, `modelUsage`), which goes on from where it was when a session is resumed, so a
+ * turn's is what was added since the one before. Its subagents are in there too, by the model they ran
+ */
+export class ClaudeSpending {
+  /** As of the last result. Undefined: the session was resumed, and what it had used by then isn't known */
+  private before: SessionModels | undefined
+
+  public constructor(resumed: boolean) {
+    this.before = resumed ? undefined : {}
+  }
+
+  /** What a resumed session had used already */
+  public resumedAt(models: SessionModels): void {
+    this.before ??= models
+  }
+
+  public turn(message: SDKResultMessage): Usage {
+    // The conversation's own requests in this turn: without its subagents, but never more than the turn's
+    const own: Usage = {
+      inputTokens: message.usage.input_tokens,
+      outputTokens: message.usage.output_tokens,
+      cacheReadTokens: message.usage.cache_read_input_tokens ?? 0,
+      cacheWriteTokens: message.usage.cache_creation_input_tokens ?? 0,
+    }
+    const now = message.modelUsage
+    // It ended before it could count (Claude Code crashed, say)
+    if (!now || Object.keys(now).length === 0) return own
+    const known = this.before
+    this.before = now
+    // What it cost can't be told from what the turns before it did
+    if (!known) return own
+    // Less than before: the session started over (`/clear`), and counts from nothing again
+    const startedOver = Object.entries(known).some(([key, { costUSD }]) => costUSD > (now[key]?.costUSD ?? 0) + 1e-9)
+    let turn: Usage | undefined
+    for (const [key, model] of Object.entries(now)) {
+      const then = startedOver ? undefined : known[key]
+      const used: ModelUsage = {
+        inputTokens: Math.max(0, model.inputTokens - (then?.inputTokens ?? 0)),
+        outputTokens: Math.max(0, model.outputTokens - (then?.outputTokens ?? 0)),
+        cacheReadTokens: Math.max(0, model.cacheReadInputTokens - (then?.cacheReadInputTokens ?? 0)),
+        cacheWriteTokens: Math.max(0, model.cacheCreationInputTokens - (then?.cacheCreationInputTokens ?? 0)),
+        costUsd: Math.max(0, model.costUSD - (then?.costUSD ?? 0)),
+      }
+      if (Object.values(used).some((amount) => amount > 0)) turn = addUsage(turn, { ...used, models: { [modelId(key, model)]: used } })
+    }
+    return turn ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, models: {} }
+  }
+}
+
+/**
+ * The plan's windows as they are after a request, which Claude Code passes on when they've changed
+ * (it has them from the response). Newer Claude Code says both; its types don't have that yet. Older
+ * says only the one that matters most, and only when it's running out
+ */
+export function claudeRequestLimits(info: SDKRateLimitInfo & { unifiedWindows?: Partial<Record<string, { utilization: number; resetsAt: number }>> }): LimitsReading | undefined {
+  const window = (name: 'five_hour' | 'seven_day', windowMinutes: number): LimitWindow | undefined => {
+    const said = info.unifiedWindows?.[name] ?? (info.rateLimitType === name ? info : undefined)
+    if (typeof said?.utilization !== 'number') return undefined
+    // Shares of one, and epoch seconds
+    return { usedPercent: Math.round(said.utilization * 1000) / 10, windowMinutes, ...(said.resetsAt ? { resetsAt: said.resetsAt * 1000 } : {}) }
+  }
+  const session = window('five_hour', 5 * 60)
+  const weekly = window('seven_day', 7 * 24 * 60)
+  return session || weekly ? { ...(session ? { session } : {}), ...(weekly ? { weekly } : {}) } : undefined
 }
 
 type UsageReport = Awaited<ReturnType<Query['usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET']>>
@@ -209,7 +276,9 @@ const LIMITS_TIMEOUT_MS = 30_000
 function limitWindow(window: UsageWindow | null | undefined, windowMinutes: number): LimitWindow | undefined {
   if (typeof window?.utilization !== 'number') return undefined
   const resetsAt = window.resets_at ? Date.parse(window.resets_at) : NaN
-  return { usedPercent: window.utilization, windowMinutes, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) }
+  // The finer number is only for show: at the limit, it can be a little under
+  const usedPercent = window.utilization >= 100 ? window.utilization : window.utilization_precise ?? window.utilization
+  return { usedPercent, windowMinutes, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) }
 }
 
 /** What Claude Code's `/usage` says of the plan's five-hour and weekly windows */
@@ -482,6 +551,8 @@ class ClaudeSession implements HarnessSession {
    * with it in force
    */
   private settled: Promise<unknown> = Promise.resolve()
+  /** What a resumed session had used already is known, or won't be */
+  private readonly counted: Promise<void>
 
   public constructor(sdk: Promise<ClaudeSdk>, options: StartOptions) {
     this.resumeToken = options.resume
@@ -489,7 +560,9 @@ class ClaudeSession implements HarnessSession {
     this.cwd = options.cwd
     this.sdk = sdk
     this.turns.cacheTtlMs = cacheTtlFor(options.env)
+    this.turns.spending = new ClaudeSpending(Boolean(options.resume))
     this.query = sdk.then((loaded) => loaded.query({ prompt: this.input, options: this.queryOptions(options) }))
+    this.counted = options.resume ? this.countBefore() : Promise.resolve()
     void this.pump()
   }
 
@@ -569,9 +642,31 @@ class ClaudeSession implements HarnessSession {
     }
   }
 
+  /**
+   * Ask Claude Code what the session it resumes had used so far, as its results go on counting from
+   * there (see ClaudeSpending). Asked before its first turn, and not waited for until that ends
+   */
+  private async countBefore(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const query = await this.query
+      if (typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== 'function') return
+      const late = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), LIMITS_TIMEOUT_MS)
+      })
+      const report = await Promise.race([query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), late])
+      if (report) this.turns.spending.resumedAt(report.session.model_usage)
+    } catch {
+      // It can't say: the next turn goes without its cost, rather than with every earlier turn's in it
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   private async pump(): Promise<void> {
     try {
       for await (const message of await this.query) {
+        if (message.type === 'result') await this.counted
         if (message.type === 'system' && message.subtype === 'init') {
           this.resumeToken = message.session_id
           // The CLI is up and has the prompt; nothing back from the model yet
@@ -718,6 +813,8 @@ export class ClaudeTurns {
   private ending: TurnEnded | undefined
   /** Notices that came while no turn ran, for the turn they start (or the next) */
   private held: HarnessEvent[] = []
+  /** Tells what each turn used from Claude Code's running count */
+  public spending = new ClaudeSpending(false)
   /** Tasks that have run in the background: their ends are worth a notice; a foreground subagent's aren't */
   private readonly backgrounded = new Set<string>()
   /**
@@ -754,7 +851,7 @@ export class ClaudeTurns {
   public handle(message: SDKMessage): HarnessEvent[] {
     if (message.type === 'system') return this.fromSystem(message)
     if (message.type === 'result') {
-      const ended = turnEnded(message, this.interrupting)
+      const ended = turnEnded(message, this.interrupting, this.spending.turn(message))
       this.interrupting = false
       if (!this.reportsState) {
         this.ended()
@@ -763,6 +860,10 @@ export class ClaudeTurns {
       // More than one result in a turn (background agents reporting in): it ends as the last one did, having used all of them
       this.ending = this.ending?.usage && ended.usage ? { ...ended, usage: addUsage(this.ending.usage, ended.usage) } : ended
       return []
+    }
+    if (message.type === 'rate_limit_event') {
+      const limits = claudeRequestLimits(message.rate_limit_info)
+      return limits ? [{ type: 'limits', limits }] : []
     }
     // The conversation's own requests (not its subagents') say how full its context is
     const context = message.type === 'assistant' && message.parent_tool_use_id === null ? this.fromRequest(message.message) : undefined

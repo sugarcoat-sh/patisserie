@@ -41,6 +41,7 @@ import type { ThreadResumeParams } from './protocol/v2/ThreadResumeParams'
 import type { ThreadResumeResponse } from './protocol/v2/ThreadResumeResponse'
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams'
 import type { ThreadStartResponse } from './protocol/v2/ThreadStartResponse'
+import type { AccountRateLimitsUpdatedNotification } from './protocol/v2/AccountRateLimitsUpdatedNotification'
 import type { ThreadTokenUsageUpdatedNotification } from './protocol/v2/ThreadTokenUsageUpdatedNotification'
 import type { ToolRequestUserInputParams } from './protocol/v2/ToolRequestUserInputParams'
 import type { ToolRequestUserInputResponse } from './protocol/v2/ToolRequestUserInputResponse'
@@ -84,6 +85,7 @@ type Notifications = {
   'item/commandExecution/outputDelta': CommandExecutionOutputDeltaNotification
   'thread/tokenUsage/updated': ThreadTokenUsageUpdatedNotification
   'thread/name/updated': ThreadNameUpdatedNotification
+  'account/rateLimits/updated': AccountRateLimitsUpdatedNotification
 }
 
 type ServerRequests = {
@@ -106,7 +108,7 @@ const POLICIES: Record<ApprovalPolicy, { approvalPolicy: AskForApproval; sandbox
 const SESSION_WINDOW_MOST_MINS = 24 * 60
 
 /** Codex's usage windows, sorted into the short and the weekly one by how long each is */
-export function codexLimits({ rateLimits, rateLimitsByLimitId }: GetAccountRateLimitsResponse): LimitsReading {
+export function codexLimits({ rateLimits, rateLimitsByLimitId }: Pick<GetAccountRateLimitsResponse, 'rateLimits' | 'rateLimitsByLimitId'>): LimitsReading {
   const snapshot = rateLimitsByLimitId?.codex ?? rateLimits
   const reading: LimitsReading = snapshot.planType ? { plan: snapshot.planType } : {}
   for (const [window, fallback] of [[snapshot.primary, 'session'], [snapshot.secondary, 'weekly']] as const) {
@@ -116,6 +118,16 @@ export function codexLimits({ rateLimits, rateLimitsByLimitId }: GetAccountRateL
   }
   if (!reading.session && !reading.weekly) reading.unavailable = 'Only a ChatGPT plan has usage limits, and Codex didn’t report any'
   return reading
+}
+
+/**
+ * What Codex says of the plan with its requests: the windows it has, and nothing when it has none (a
+ * model with a quota of its own is told of too, which isn't the plan's)
+ */
+export function codexRequestLimits({ rateLimits }: AccountRateLimitsUpdatedNotification): LimitsReading | undefined {
+  if (rateLimits.limitId && rateLimits.limitId !== 'codex') return undefined
+  const { plan, session, weekly } = codexLimits({ rateLimits, rateLimitsByLimitId: null })
+  return session || weekly ? { ...(plan ? { plan } : {}), ...(session ? { session } : {}), ...(weekly ? { weekly } : {}) } : undefined
 }
 
 /** `resetsAt` comes in epoch seconds */
@@ -343,6 +355,8 @@ class CodexSession implements HarnessSession {
   private total: TokenUsageBreakdown | null = null
   /** What the thread's model costs on OpenAI's API, to price its turns; undefined for another provider's model, or one we don't know */
   private price: Price | undefined
+  /** The model the thread runs, as Codex says: its default when none was chosen */
+  private model: string | undefined
   private plan: Item | null = null
   /** How full the context is, as last reported */
   private context: ContextUsage | undefined
@@ -421,6 +435,7 @@ class CodexSession implements HarnessSession {
     // Priced by the model it actually runs (Codex's default when none was chosen), and only when it's
     // OpenAI's: another provider's model of the same name may cost something else. Older Codex may not say
     if (!modelProvider || modelProvider === 'openai') this.price = priceOf(running || model)
+    this.model = running || model
     return { server, threadId: thread.id }
   }
 
@@ -469,10 +484,16 @@ class CodexSession implements HarnessSession {
         if (threadName) this.events.push({ type: 'title', title: threadName })
         return
       }
+      case 'account/rateLimits/updated': {
+        const limits = codexRequestLimits(notification.params)
+        if (limits) this.events.push({ type: 'limits', limits })
+        return
+      }
       case 'thread/tokenUsage/updated': {
         const { total, last, modelContextWindow } = notification.params.tokenUsage
         this.total = total
-        this.usage = turnUsage(total, this.totalAtTurnStart, this.price)
+        const usage = turnUsage(total, this.totalAtTurnStart, this.price)
+        this.usage = this.model ? { ...usage, models: { [this.model]: usage } } : usage
         // Its latest request: everything it sent, and what came back
         this.context = { tokens: last.totalTokens, ...(modelContextWindow ? { window: modelContextWindow } : {}) }
         this.events.push({ type: 'context', context: this.context })

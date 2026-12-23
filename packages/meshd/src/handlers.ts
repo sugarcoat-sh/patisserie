@@ -218,6 +218,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       'harness.login.finish': ({ loginId, code }) => logins.finish(loginId, code),
       'harness.login.cancel': ({ loginId }) => logins.cancel(loginId),
       'harness.limits': (params) => limits?.read(params ?? {}) ?? [],
+      'harness.limits.history': ({ since } = {}) => limits?.history(since) ?? [],
       'usage.turns': ({ after } = {}) => usage?.read(after) ?? { turns: [], cursor: 0 },
       'mesh.refresh': () => mesh.refresh(),
       'push.subscribe': ({ target }, caller) => notifying().subscribe(caller.pubkey, target),

@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef, type ComputedRef, type Ref, type ShallowRef } from "vue";
 import type { TurnUsage } from "@patisserie/core";
 
+import { withOwnCosts } from "@/lib/usage";
 import type { Connections } from "./connections";
 import type { Messages, UsageRecord } from "./messages";
 import type { Server, Servers } from "./servers";
@@ -39,14 +40,14 @@ export class UsageStats {
   /** Servers whose usage is only what this device has seen: they can't say, or haven't yet */
   public fromDevice: ComputedRef<Server[]> = computed(() => this.servers.workspaces.value.filter((server) => !this.readings.value[server.id]));
 
-  /** Every turn: from each server that said, and from this device for the rest. Oldest first */
+  /** Every turn: from each server that said, and from this device for the rest. Oldest first, each with what it cost by itself */
   public records: ComputedRef<UsageRecord[]> = computed(() => {
     const readings = this.readings.value;
     const fromServers = Object.entries(readings)
       .filter(([serverId]) => this.servers.get(serverId))
       .flatMap(([serverId, reading]) => reading.turns.map((turn) => ({ ...turn, serverId })));
     const fromDevice = this.messages.usageRecords((serverId) => !(readings[serverId] && this.servers.get(serverId)));
-    return [...fromServers, ...fromDevice].sort((a, b) => a.at - b.at);
+    return withOwnCosts([...fromServers, ...fromDevice].sort((a, b) => a.at - b.at));
   });
 
   public constructor(deps: UsageStatsDeps) {
