@@ -1,3 +1,5 @@
+import { deflateSync } from 'node:zlib'
+
 import { describe, expect, test, vi } from 'vitest'
 import { computed, ref } from 'vue'
 import { RpcError, type ThreadMeta, type ThreadsMessage } from '@patisserie/core'
@@ -426,5 +428,58 @@ describe('Threads started by a thread', () => {
     await vi.waitFor(() => expect(calls.filter(([method]) => method === 'thread.delete').map(([, params]) => params)).toEqual(
       [{ threadId: 'parent' }, { threadId: 'sub' }, { threadId: 'subsub' }],
     ))
+  })
+})
+
+describe('a server that can say what has changed since', () => {
+  /** Its channels by label, each opened anew */
+  function connect(capabilities: string[] | null, data = new Map<string, unknown>()) {
+    const { deps } = setUp(async () => [], data)
+    const open: { label: string; sent: string[]; push: (data: unknown) => void; close: () => void }[] = []
+    const server = deps.servers.get('server')!
+    Object.assign(server, { info: capabilities && { capabilities } })
+    deps.connections.channel = (async (_: string, label: string) => {
+      let close!: () => void
+      const channel = { onmessage: null as ((data: unknown) => void) | null, sent: [] as string[], closed: new Promise<void>((resolve) => (close = resolve)), send: async (text: string) => void channel.sent.push(text), close: () => close() }
+      open.push({ label, sent: channel.sent, push: (data) => channel.onmessage!(data), close })
+      return channel
+    }) as never
+    return { deps, open, server, data }
+  }
+  const news = (cursor: string, ...ids: string[]) => JSON.stringify({ messages: [{ type: 'threads', node: 'server', threads: ids.map((id) => meta(id, 100)) }], cursor })
+
+  test('is told how far this got, and the first of it can come compressed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    try {
+      const { deps, open } = connect(['threads-since'])
+      const threads = await Threads.from(deps)
+      await vi.waitFor(() => expect(open.map(({ label, sent }) => [label, ...sent])).toEqual([['threads-since', '{}']]))
+      open[0]!.push(new Uint8Array(deflateSync(news('run:5', 'a', 'b'))))
+      // Straight behind it, and not before it
+      open[0]!.push(news('run:6', 'c'))
+      await vi.waitFor(() => expect(threads.threads.value.map(({ id }) => id)).toEqual(['a', 'b', 'c']))
+      open[0]!.close()
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+        expect(open).toHaveLength(2)
+      })
+      expect(open[1]!.sent).toEqual(['{"cursor":"run:6"}'])
+      expect(threads.quiet.value.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('is asked so from the start the next time the app opens; one that no longer can is asked for them all', async () => {
+    const first = connect(['threads-since'])
+    await Threads.from(first.deps)
+    const { deps, open } = connect(null, first.data)
+    const threads = await Threads.from(deps)
+    await vi.waitFor(() => expect(open.map(({ label }) => label)).toEqual(['threads-since']))
+    // An older version doesn't know the channel
+    open[0]!.close()
+    await vi.waitFor(() => expect(open.map(({ label }) => label)).toEqual(['threads-since', 'threads']))
+    open[1]!.push(JSON.stringify({ type: 'threads', node: 'server', threads: [meta('a', 100)] }))
+    expect(threads.get('a')).toBeDefined()
   })
 })

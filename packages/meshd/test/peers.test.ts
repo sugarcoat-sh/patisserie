@@ -1,3 +1,5 @@
+import { connect, createServer, type Socket } from 'node:net'
+
 import { afterAll, expect, test, vi } from 'vitest'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
@@ -206,3 +208,96 @@ test('a connection given up on fails at once, and the next try starts over rathe
   node.stop()
   dialer.stop()
 }, 10_000)
+
+/** Network links to the relay that can go quiet: open connections stay open, and carry nothing */
+async function network() {
+  const sockets: Socket[] = []
+  const proxy = createServer((client) => {
+    const upstream = connect(relay.port, 'localhost')
+    client.pipe(upstream)
+    upstream.pipe(client)
+    for (const socket of [client, upstream]) sockets.push(socket.on('error', () => {}))
+  })
+  await new Promise<void>((resolve) => proxy.listen(0, resolve))
+  return {
+    url: `ws://localhost:${(proxy.address() as { port: number }).port}`,
+    quiet: () => sockets.splice(0).forEach((socket) => {
+      socket.unpipe()
+      socket.on('data', () => {})
+    }),
+    close: () => {
+      sockets.forEach((socket) => socket.destroy())
+      proxy.close()
+    },
+  }
+}
+
+test('a node whose connection to the relay died without a word finds out, says it’s back, and can be reached', async () => {
+  const [nodeKey, deviceKey] = [generateKeypair(), generateKeypair()]
+  const home = await network()
+  const pool = new RelayPool([home.url])
+  const node = peers(nodeKey, () => true, undefined, pool)
+  const device = peers(deviceKey, () => false)
+  const [back, up] = [vi.fn(() => void node.announce([deviceKey.pubkey])), vi.fn()]
+  device.onup = up
+  device.start()
+  node.start()
+  const stop = pool.keepAlive({ onback: back, everyMs: 400, answerMs: 300 })
+  await sleep(1_500)
+  // As long as the relay answers, nothing is made of it
+  expect(back).not.toHaveBeenCalled()
+
+  home.quiet()
+  await vi.waitFor(() => expect(up).toHaveBeenCalledWith(nodeKey.pubkey), { timeout: 5_000 })
+  expect(back).toHaveBeenCalledOnce()
+  expect((await device.connect(nodeKey.pubkey)).pubkey).toBe(nodeKey.pubkey)
+
+  stop()
+  node.stop()
+  device.stop()
+  pool.close()
+  home.close()
+}, 20_000)
+
+test('an answer that got lost goes again when the offer does', async () => {
+  const [nodeKey, deviceKey] = [generateKeypair(), generateKeypair()]
+  const url = `ws://localhost:${relay.port}`
+  const [pool, sent] = [new RelayPool([url]), vi.fn()]
+  const node = peers(nodeKey, () => true, undefined, {
+    subscribe: (...args) => pool.subscribe(...args),
+    query: (filter) => pool.query(filter),
+    // The first never arrives
+    publish: async (event) => {
+      sent()
+      if (sent.mock.calls.length > 1) await pool.publish(event)
+    },
+  })
+  const device = peers(deviceKey, () => false)
+  node.start()
+  device.start()
+  await vi.waitFor(() => expect([nodeKey, deviceKey].every(({ pubkey }) => relay.subscribed(KIND.sealed, pubkey))).toBe(true))
+  const started = Date.now()
+  expect((await device.connect(nodeKey.pubkey)).pubkey).toBe(nodeKey.pubkey)
+  expect(sent).toHaveBeenCalledTimes(2)
+  // Not after giving up on it, which takes half a minute
+  expect(Date.now() - started).toBeLessThan(8_000)
+  node.stop()
+  device.stop()
+}, 20_000)
+
+test('a connection that was closed is never given out again, not even at once', async () => {
+  const [nodeKey, deviceKey] = [generateKeypair(), generateKeypair()]
+  const [node, device] = [peers(nodeKey, () => true), peers(deviceKey, () => false)]
+  node.start()
+  device.start()
+  await vi.waitFor(() => expect([nodeKey, deviceKey].every(({ pubkey }) => relay.subscribed(KIND.sealed, pubkey))).toBe(true))
+  const first = await device.connect(nodeKey.pubkey)
+  first.close()
+  expect(device.get(nodeKey.pubkey)).toBeUndefined()
+  expect(device.connected()).toEqual([])
+  const second = await device.connect(nodeKey.pubkey)
+  expect(second).not.toBe(first)
+  expect((await second.open('control')).label).toBe('control')
+  node.stop()
+  device.stop()
+}, 20_000)

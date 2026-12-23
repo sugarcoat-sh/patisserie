@@ -1,6 +1,7 @@
 import { ref, watch, type Ref } from "vue";
-import { Peers, relayNodes, Routes, RpcClient, type Api, type Channel, type Pubkey, type Relays } from "@patisserie/core";
+import { Peers, relayNodes, Routes, RpcClient, RpcError, type Api, type Channel, type Pubkey, type Relays } from "@patisserie/core";
 
+import type { BaseStorage } from "@/utils/base-storage";
 import type { DeviceKeys, Identity } from "./identity";
 import type { Mesh } from "./mesh";
 
@@ -10,16 +11,24 @@ export type ConnectionsDeps = {
   relays: Relays;
   identity: Identity;
   mesh: Mesh;
+  /** Where the servers that took another to reach are remembered between starts */
+  storage?: BaseStorage;
 }
 
 const DEFAULT_STUN = ['stun:stun.l.google.com:19302'];
 /** How long a live connection may take to answer a check */
 const VERIFY_TIMEOUT_MS = 3_000;
+/** The same with someone waiting: a few times what the server usually takes, within these */
+const QUICK_VERIFY_LEAST_MS = 600;
+const QUICK_VERIFY_MOST_MS = 1_500;
 /**
  * How long a direct connection is tried before one through another server is as well. Short, as going
  * through another costs little: it moves to a direct one as soon as there is one
  */
 const DIRECT_HEAD_START_MS = 2_000;
+/** The same for a server that took another to reach the last time: enough for one that's on this network again */
+const DETOURED_HEAD_START_MS = 200;
+const DETOURED_KEY = 'detoured';
 /** A server reached through another is tried directly again after this, doubling to the most: the device may have changed networks */
 const DIRECT_RETRY_FIRST_MS = 60_000;
 const DIRECT_RETRY_MOST_MS = 30 * 60_000;
@@ -52,6 +61,13 @@ export class Connections {
   private readonly detours = new Map<Pubkey, Set<Channel>>();
   /** When each node reached through another server is next tried directly */
   private readonly directRetries = new Map<Pubkey, ReturnType<typeof setTimeout>>();
+  /** Servers that took another to reach the last time */
+  private readonly detoured = new Set<Pubkey>();
+  /** Once those have been read */
+  private readonly remembered: Promise<void>;
+  /** How long each node last took to answer a check */
+  private readonly roundTrips = new Map<Pubkey, number>();
+  private readonly storage?: BaseStorage;
 
   /** Called when a server says it has just started: it's there now, and a connection from before is dead */
   public onup: ((node: Pubkey) => void) | null = null;
@@ -62,6 +78,8 @@ export class Connections {
     this.relays = deps.relays;
     this.identity = deps.identity;
     this.mesh = deps.mesh;
+    this.storage = deps.storage;
+    this.remembered = (deps.storage?.get(DETOURED_KEY) ?? Promise.resolve(null)).then((nodes: Pubkey[] | null) => nodes?.forEach((node) => this.detoured.add(node)), () => {});
 
     watch(this.identity.keys, (keys) => {
       this.peers?.stop();
@@ -99,9 +117,18 @@ export class Connections {
         this.relayedVia.value[node] = relays;
         this.retryDirect(reached);
       } else delete this.relayedVia.value[node];
+      this.remember(reached, Boolean(relays));
       void rpc.closed.then(() => this.lost(node, client, true));
     }, () => this.lost(node, client, false));
     return client;
+  }
+
+  /** Note whether a server took another to reach, for the next time */
+  private remember(node: Pubkey, detoured: boolean): void {
+    if (this.detoured.has(node) === detoured) return;
+    if (detoured) this.detoured.add(node);
+    else this.detoured.delete(node);
+    this.storage?.set(DETOURED_KEY, [...this.detoured]).catch(() => {});
   }
 
   /** The channel calls went over is gone, unless another has taken its place */
@@ -146,6 +173,7 @@ export class Connections {
       if (this.clients.get(node) !== before) return rpc.close();
       this.clients.set(node, direct);
       delete this.relayedVia.value[node];
+      this.remember(node, false);
       void rpc.closed.then(() => this.lost(node, direct, true));
       old.retire();
       for (const channel of this.detours.get(node) ?? []) channel.close();
@@ -157,14 +185,23 @@ export class Connections {
 
   /**
    * Is the connection to a node still alive? Asks it something small; if it doesn't answer in time,
-   * the connection is dropped (and its peer closed), so the next `rpc` dials afresh
+   * the connection is dropped (and its peer closed), so the next `rpc` dials afresh. `quick`: someone is
+   * waiting, so no longer than the node can be expected to need
    */
-  public async verify(node: Pubkey, ms = VERIFY_TIMEOUT_MS): Promise<boolean> {
+  public async verify(node: Pubkey, limit: number | 'quick' = VERIFY_TIMEOUT_MS): Promise<boolean> {
     const client = this.clients.get(node);
     if (!client) return false;
+    const usual = this.roundTrips.get(node);
+    const ms = limit !== 'quick' ? limit
+      : usual === undefined ? QUICK_VERIFY_MOST_MS : Math.min(Math.max(usual * 4, QUICK_VERIFY_LEAST_MS), QUICK_VERIFY_MOST_MS);
     try {
       const rpc = await withTimeout(client, ms);
-      await withTimeout(rpc.call('peer.info'), ms);
+      const asked = Date.now();
+      // A server from before pings says it doesn't know of them: it's there
+      await withTimeout(rpc.call('peer.ping').catch((error: unknown) => {
+        if (!(error instanceof RpcError)) throw error;
+      }), ms);
+      this.roundTrips.set(node, Date.now() - asked);
       return true;
     } catch {
       this.drop(node);
@@ -194,6 +231,7 @@ export class Connections {
    * Either way, through another server if this device can't connect directly
    */
   public async channel(node: Pubkey, label: string, via = this.mesh.view.value?.nodes.get(node)?.parent): Promise<Channel> {
+    await this.remembered;
     const { routes } = this;
     if (!routes) throw new Error('Not signed in');
     const channel = await routes.open(node, label, via);
@@ -211,7 +249,7 @@ export class Connections {
       peers,
       relays: () => relayNodes(this.mesh.view.value),
       neighbors: () => this.mesh.view.value?.neighbors ?? new Map(),
-      headStartMs: DIRECT_HEAD_START_MS,
+      headStartMs: (node) => (this.detoured.has(node) ? DETOURED_HEAD_START_MS : DIRECT_HEAD_START_MS),
     });
   }
 

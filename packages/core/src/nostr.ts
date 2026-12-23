@@ -26,6 +26,8 @@ export const now = (): number => Math.floor(Date.now() / 1000)
 
 /** The relays a peer reads and writes. An interface so tests and other runtimes can supply their own */
 export interface Relays {
+  /** Which relays they are, when there are any */
+  readonly urls?: string[]
   publish(event: Event): Promise<void>
   /** `known`: events held already, by id, which needn't be read and verified again */
   subscribe(filter: Filter, onEvent: (event: Event) => void, known?: (id: string) => boolean): () => void
@@ -59,8 +61,18 @@ const RESUBSCRIBE_MOST_MS = 5 * 60_000
 /** After the device wakes up its network can take a moment: for this long, a relay that can't be connected to is tried again this soon */
 const WAKING_MS = 30_000
 const WAKING_RETRY_MS = 1_000
-/** How long a relay has to show its connection still works */
-const ANSWER_MS = 1_500
+/** How long a relay has to show its connection still works, when someone is waiting on it. Short, as making a new one costs little */
+const ANSWER_MS = 700
+/** Woken this recently, connections are new or on their way */
+const WOKEN_MS = 3_000
+/** Keeping connections alive: how often each relay is asked something, unless it said something since anyway */
+const BEAT_MS = 60_000
+/** How long a relay has to answer then, when no one is waiting: one that's only slow is left alone */
+const BEAT_ANSWER_MS = 10_000
+/** A beat this late means the machine was asleep. Browsers can hold a hidden page's timers back for a minute */
+const ASLEEP_MS = 75_000
+/** A relay that takes connections and never answers is connected to afresh less and less often, up to this */
+const BEAT_MOST_MS = 15 * 60_000
 /** A subscription this old has had all its relay held when it was made */
 const REPLAYED_MS = 30_000
 /** Asking a relay for what's new since its last event, how much earlier than that to start (seconds): clocks differ, and events can be a while on their way */
@@ -87,6 +99,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 /** Past its NIP-40 expiration: relays that honour it drop it anyway */
 const expired = (event: Event) => Number(event.tags.find(([name]) => name === 'expiration')?.[1] ?? Infinity) <= now()
 
+/** See `keepAlive` */
+type Beating = { onback?: () => void; everyMs: number; answerMs: number; timer: ReturnType<typeof setTimeout> | undefined }
+
 export class RelayPool implements Relays {
   public urls: string[]
   /** How each relay is treating us, and what went to and from each */
@@ -105,10 +120,22 @@ export class RelayPool implements Relays {
    */
   private readonly unconnected = new Set<string>()
   private wakingUntil = 0
+  /** When each relay last said anything (epoch ms) */
+  private readonly heardAt = new Map<string, number>()
+  /** Relays that didn't answer the last beat: how long they're left, and until when */
+  private readonly mute = new Map<string, { delay: number; until: number }>()
+  /** No relay answered the last beat, or the machine was asleep: whoever is told when that's over hasn't been yet */
+  private cutOff = false
+  private beating: Beating | null = null
+  /** When connections were last all made anew (epoch ms) */
+  private renewedAt = 0
 
   public constructor(urls: string[]) {
     this.urls = urls
-    this.pool.onRelayConnectionSuccess = (url) => this.watch.connected(url)
+    this.pool.onRelayConnectionSuccess = (url) => {
+      this.watch.connected(url)
+      this.back()
+    }
     this.pool.onRelayConnectionFailure = (url) => {
       this.unconnected.add(normalizeURL(url))
       this.watch.failed(url, 'couldn’t connect')
@@ -163,6 +190,7 @@ export class RelayPool implements Relays {
         alreadyHaveEvent: known,
         onevent: (event) => {
           newest.set(url, Math.max(newest.get(url) ?? 0, event.created_at))
+          this.heardAt.set(url, Date.now())
           this.watch.received(url, event)
           onEvent(event)
         },
@@ -210,34 +238,132 @@ export class RelayPool implements Relays {
    * The device was asleep, or changed networks. A connection that died meanwhile can look open for
    * minutes, taking what it's given and passing nothing on, and one known to be gone isn't made again
    * for ten seconds to a minute. So each is made again now. Only when it was `suspended`, long enough
-   * for them all to be gone, is that taken for granted; otherwise each is asked something first
+   * for them all to be gone, is that taken for granted; otherwise each is asked something first.
+   * Resolves once any of them can be used: what's sent goes to them all, so one is enough
    */
   public async wake(suspended: boolean): Promise<void> {
+    // Told twice (the app came back, and a beat was late): what's being made anew already mustn't be cut short
+    if (suspended && Date.now() - this.renewedAt < WOKEN_MS) return
     this.wakingUntil = Date.now() + WAKING_MS
-    await Promise.all(this.urls.map(async (url) => {
-      if (!suspended && await this.answers(url)) return
-      this.unconnected.delete(normalizeURL(url))
-      const opens = [...this.subscriptions].map((reopen) => reopen(url))
-      this.pool.close([url])
-      for (const open of opens) open()
-    }))
+    if (suspended) {
+      this.renewedAt = Date.now()
+      return this.urls.forEach((url) => this.renew(url))
+    }
+    const checks = this.urls.map(async (url) => {
+      if (await this.answers(url, ANSWER_MS)) return
+      this.renew(url)
+      throw new Error('It had gone')
+    })
+    // Not the first to be made anew: another may still be found to be gone, and take what it's given with it
+    await Promise.any(checks).catch(() => {})
   }
 
-  /** Whether the connection our subscriptions to a relay are on still works: any answer will do */
-  private async answers(url: string): Promise<boolean> {
+  /**
+   * Keep noticing connections that have died without a word: the machine slept, its network changed, or
+   * a router in between forgot them. Whoever only listens, as a node does, would never find out, and
+   * hear nothing from then on. `onback`: relays can be reached again after none could, or after the
+   * machine was asleep, so whoever tried to reach this peer meanwhile didn't get through. Returns a stop
+   */
+  public keepAlive({ onback, everyMs = BEAT_MS, answerMs = BEAT_ANSWER_MS }: { onback?: () => void; everyMs?: number; answerMs?: number } = {}): () => void {
+    this.stopBeating()
+    const beating: Beating = { onback, everyMs, answerMs, timer: undefined }
+    let wait = everyMs
+    const schedule = () => {
+      const due = Date.now() + wait
+      beating.timer = setTimeout(() => void beat(due), wait)
+    }
+    const beat = async (due: number) => {
+      if (Date.now() - due > ASLEEP_MS) {
+        this.cutOff = true
+        await this.wake(true)
+      } else await this.checkAll(beating)
+      // Stopped, or started over, meanwhile
+      if (this.beating !== beating) return
+      // Sooner while no relay answers, and a little less so each time
+      wait = this.cutOff ? Math.min(wait === everyMs ? everyMs / 4 : wait * 2, everyMs) : everyMs
+      schedule()
+    }
+    this.beating = beating
+    schedule()
+    return () => {
+      if (this.beating === beating) this.stopBeating()
+    }
+  }
+
+  private stopBeating(): void {
+    clearTimeout(this.beating?.timer)
+    this.beating = null
+  }
+
+  /** Ask every relay that has been quiet for a while something, and connect again to those that don't answer */
+  private async checkAll(beating: Beating): Promise<void> {
+    const answered = await Promise.all(this.urls.map(async (url) => {
+      if (Date.now() - (this.heardAt.get(url) ?? 0) < beating.everyMs) return true
+      // One that couldn't be connected to is tried again as it is (see `subscribe`), less and less often. With none left, each may be the way back
+      if (!this.connected(url)) {
+        if (this.cutOff) this.renew(url)
+        return false
+      }
+      const mute = this.mute.get(url)
+      if (mute && mute.until > Date.now() && !this.cutOff) return false
+      if (await this.answers(url, beating.answerMs)) {
+        this.mute.delete(url)
+        return true
+      }
+      if (this.beating !== beating || !this.urls.includes(url)) return false
+      // One that takes connections and never says a thing isn't connected to again every minute, for good
+      const delay = Math.min((mute?.delay ?? beating.everyMs / 2) * 2, BEAT_MOST_MS)
+      this.mute.set(url, { delay, until: Date.now() + delay })
+      this.renew(url)
+      return false
+    }))
+    if (this.beating !== beating || !answered.length) return
+    if (answered.includes(true)) this.back()
+    else this.cutOff = true
+  }
+
+  /** A relay can be used: if none could before, say so */
+  private back(): void {
+    if (!this.cutOff) return
+    this.cutOff = false
+    this.beating?.onback?.()
+  }
+
+  /** Connect to a relay afresh, and move our subscriptions there */
+  private renew(url: string): void {
+    this.unconnected.delete(normalizeURL(url))
+    const opens = [...this.subscriptions].map((reopen) => reopen(url))
+    this.pool.close([url])
+    for (const open of opens) open()
+  }
+
+  /** Whether the connection our subscriptions to a relay are on is up, as far as anyone has noticed */
+  private connected(url: string): boolean {
     const name = normalizeURL(url)
-    if (this.unconnected.has(name) || !this.pool.listConnectionStatus().get(name)) return false
+    return !this.unconnected.has(name) && this.pool.listConnectionStatus().get(name) === true
+  }
+
+  /** Whether that connection still works: any answer from the relay within `ms` will do */
+  private async answers(url: string, ms: number): Promise<boolean> {
+    if (!this.connected(url)) return false
     const relay = await this.pool.ensureRelay(url)
     return new Promise((resolve) => {
+      let settled = false
+      const settle = (answered: boolean) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (answered) this.heardAt.set(url, Date.now())
+        resolve(answered)
+        if (!probe.closed) probe.close()
+      }
+      const timer = setTimeout(() => settle(false), ms)
       const probe = relay.subscribe([{ ids: ['0'.repeat(64)], limit: 1 }], {
-        eoseTimeout: ANSWER_MS * 2,
-        oneose: () => resolve(true),
-        onclose: () => resolve(true),
+        eoseTimeout: ms * 2,
+        oneose: () => settle(true),
+        // The relay refusing is an answer too; the connection going away isn't
+        onclose: (reason) => settle(!NO_CONNECTION.test(reason)),
       })
-      setTimeout(() => {
-        resolve(false)
-        probe.close()
-      }, ANSWER_MS)
     })
   }
 
@@ -392,6 +518,7 @@ export class RelayPool implements Relays {
 
   public close(): void {
     this.generation++
+    this.stopBeating()
     this.pool.close(this.urls)
   }
 }

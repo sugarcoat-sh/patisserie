@@ -1,10 +1,12 @@
 /*
  * Builds the service worker (dist/sw.js) once the app is built: the app, cached for offline use.
  * What it holds is everything the build wrote but install.sh (the site's other files, /desktop/
- * and /environment/, aren't the app's). Its version is the files' names, which carry hashes, so
- * each build that changes anything is a new worker.
+ * and /environment/, aren't the app's). Its version is what's in them, so each build that changes
+ * anything is a new worker.
  *
- *   pages (navigations)   the network first, so a deploy shows at once; offline, the cached app
+ *   pages (navigations)   the cache first too, so the app opens at once however slow the network is just
+ *                         then. A deploy comes with its own worker, and the app offers to reload
+ *                         (lib/app-update.ts). The browser's own reload asks the network first
  *   the rest              the cache first: built files never change under the same name
  *
  * It also shows the notifications this device's servers send it (services/notifications.ts), and opens
@@ -14,7 +16,7 @@
  * the outbox (services/messages.ts) until the server can be reached.
  */
 import { createHash } from 'node:crypto'
-import { readdirSync, statSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import type { Plugin } from 'vite'
 
@@ -31,7 +33,9 @@ export function serviceWorker(build: string): Plugin {
     },
     closeBundle() {
       const files = walk(outDir).map((path) => `/${relative(outDir, path).split(sep).join('/')}`).filter((path) => !SKIP.has(path.slice(1))).sort()
-      const version = createHash('sha256').update(files.join('\n')).digest('hex').slice(0, 12)
+      const contents = createHash('sha256')
+      for (const file of files) contents.update(`${file}\n`).update(readFileSync(join(outDir, file)))
+      const version = contents.digest('hex').slice(0, 12)
       writeFileSync(join(outDir, 'sw.js'), worker(version, ['/', ...files]))
       writeFileSync(join(outDir, 'version.json'), `${JSON.stringify({ build })}\n`)
     },
@@ -51,7 +55,7 @@ const CACHE = 'patisserie-${version}'
 const FILES = ${JSON.stringify(files)}
 /** Not the app's: the site's downloads, and version.json (always from the network: lib/app-update.ts) */
 const ELSEWHERE = /^\\/(desktop|environment)\\/|^\\/(install\\.sh|version\\.json)$/
-/** How long a page may take from the network before the cached app opens instead (which says so once there's a newer one) */
+/** How long a page that's reloaded may take from the network before the cached app opens instead */
 const NETWORK_MS = 1000
 
 self.addEventListener('install', (event) => {
@@ -107,18 +111,22 @@ async function open(threadId) {
   await window.focus()
 }
 
-/** The page from the network (and kept, as the app), or the kept app when that fails or is slow */
+/**
+ * The app as it's kept. From the network when it isn't, or when the user reloads it, unless that fails
+ * or is slow. That one isn't kept: its files are the next worker's, which keeps them all together
+ */
 async function page(request) {
   const cache = await caches.open(CACHE)
+  const kept = (await cache.match('/')) ?? (await cache.match('/index.html'))
+  if (!kept) return fetch(request)
+  if (request.cache !== 'reload' && request.cache !== 'no-cache') return kept
   try {
-    const response = await Promise.race([
+    return await Promise.race([
       fetch(request),
       new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), NETWORK_MS)),
     ])
-    if (response.ok) void cache.put('/', response.clone())
-    return response
   } catch {
-    return (await cache.match('/')) ?? (await cache.match('/index.html')) ?? Response.error()
+    return kept
   }
 }
 `

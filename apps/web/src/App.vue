@@ -9,7 +9,7 @@ import { useAppService } from '@/services/app'
 import { scene } from '@/scene'
 import WelcomePage from '@/pages/onboarding/WelcomePage.vue'
 import { Button } from '@/components/ui/button'
-import { updateReady } from '@/lib/app-update'
+import { reloadToUpdate, updateReady } from '@/lib/app-update'
 import PerfHud from '@/components/dev/PerfHud.vue'
 
 const identity = useAppService().identity
@@ -28,7 +28,11 @@ watch(identity.signedIn, (signedIn) => {
 
 /** A newer version is published (lib/app-update.ts): offer it until reloaded, or put off */
 const updateDismissed = ref(false)
-const reload = () => window.location.reload()
+const updating = ref(false)
+const reload = () => {
+  updating.value = true
+  void reloadToUpdate()
+}
 </script>
 
 <template>
@@ -59,7 +63,7 @@ const reload = () => window.location.reload()
       <div v-if="updateReady && !updateDismissed" class="pointer-events-none fixed inset-x-0 top-0 z-[100] flex justify-center px-3 pt-[calc(0.5rem+env(safe-area-inset-top))]">
         <div role="status" class="pointer-events-auto flex items-center gap-2 rounded-full border bg-card py-1.5 pr-1.5 pl-4 text-sm shadow-lg">
           <span>A new version is available</span>
-          <Button size="sm" class="rounded-full" @click="reload">Reload</Button>
+          <Button size="sm" class="rounded-full" :disabled="updating" @click="reload">{{ updating ? 'Updating…' : 'Reload' }}</Button>
           <button type="button" aria-label="Later" class="grid size-7 place-items-center rounded-full text-muted-foreground hover:bg-accent" @click="updateDismissed = true">
             <RiCloseLine size="16" />
           </button>

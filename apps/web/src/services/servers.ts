@@ -35,8 +35,6 @@ const RECONNECT_MOST_MS = 5 * 60_000;
 /** One that fails sooner than this sent nothing (no relay could be reached, say): it's tried again much sooner */
 const FAILED_AT_ONCE_MS = 3_000;
 const RECONNECT_SOON_MS = 1_000;
-/** Back in the app: how long a connection has to show it still works */
-const RECHECK_MS = 1_500;
 /** Back in the app: a connection being made for longer than this has likely missed its answer */
 const STALE_ATTEMPT_MS = 5_000;
 const INFO_TIMEOUT_MS = 10_000;
@@ -108,15 +106,23 @@ export class Servers {
   }
 
   /**
+   * The relays can be reached again after none could (the network was gone, say): servers that failed
+   * meanwhile are being left for minutes by now, and a connection from before may not have survived it
+   */
+  public relaysBack(): void {
+    // They've just been connected to, or are being
+    void this.recheck(false, Promise.resolve());
+  }
+
+  /**
    * Check every connection, reconnecting the ones that turn out dead (and the ones already down). When
    * the app was `suspended` they all are, whatever they look like. The relays come first: servers are
    * reached through them, and what's sent to one that's quietly gone is lost
    */
-  public async recheck(suspended = false): Promise<void> {
-    const relays = this.connections.wake(suspended);
+  public async recheck(suspended = false, relays = this.connections.wake(suspended)): Promise<void> {
     await Promise.all(this.servers.value.map(async (server) => {
       this.backoff.delete(server.id);
-      if (!suspended && server.state === 'connected' && await this.connections.verify(server.id, RECHECK_MS)) return;
+      if (!suspended && server.state === 'connected' && await this.connections.verify(server.id, 'quick')) return;
       await relays;
       const attempt = this.connecting.get(server.id);
       if (attempt && !suspended && Date.now() - attempt.started < STALE_ATTEMPT_MS) return;
@@ -142,13 +148,26 @@ export class Servers {
     }
   }
 
+  /** What a server says about itself. It asks its harnesses first, which can take long: one that's there all the same keeps its connection */
+  private async ask(serverId: Pubkey, asked: Promise<PeerInfo>): Promise<void> {
+    const answered = asked.then((info) => void (this.infos.value[serverId] = info));
+    try {
+      await withTimeout(answered, INFO_TIMEOUT_MS);
+    } catch (error) {
+      if (!await this.connections.verify(serverId)) throw error;
+      answered.catch(() => {});
+    }
+  }
+
   private async connect(serverId: Pubkey): Promise<void> {
     if (this.connecting.has(serverId)) return;
     const attempt = { started: Date.now() };
     this.connecting.set(serverId, attempt);
     try {
       const rpc = await this.connections.rpc(serverId);
-      this.infos.value[serverId] = await withTimeout(rpc.call('peer.info'), INFO_TIMEOUT_MS);
+      // How long it takes to answer, for `recheck` to go by
+      void this.connections.verify(serverId, INFO_TIMEOUT_MS);
+      await this.ask(serverId, rpc.call('peer.info'));
       this.backoff.delete(serverId);
     } catch {
       // Given up for another attempt (see `recheck`), whose connection this mustn't drop

@@ -431,6 +431,17 @@ export const eventsChannel = (threadId: string) => `events:${threadId}`
  */
 export const THREADS_CHANNEL = 'threads'
 /**
+ * The same, for an app that was following before: it says how far it got (`ThreadsSince`), and gets what
+ * has changed since rather than every thread again, with the news in one message (`ThreadsNews`), then
+ * more as things change. Every thread, when the server has restarted since, or it's new here. The first
+ * is compressed when there's much of it (a binary message, in zlib's format). A server from before
+ * this (without the `threads-since` capability) closes it without a word
+ */
+export const THREADS_SINCE_CHANNEL = 'threads-since'
+/** `cursor`: from the latest news that had one */
+export type ThreadsSince = { cursor?: string }
+export type ThreadsNews = { messages: ThreadsMessage[]; cursor?: string }
+/**
  * Opened by a spawned child to its parent, which keeps what it hears and answers for the child's
  * threads from then on (see `ChildMessage`)
  */

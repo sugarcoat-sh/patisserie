@@ -11,6 +11,7 @@ import { startRelay } from '@patisserie/core/dev-relay'
 import { createChannelRouter } from '../../../packages/meshd/src/channels'
 import { Connections } from '@/services/connections'
 import { Servers } from '@/services/servers'
+import { MemoryStorage } from './memory-storage'
 
 /*
  * The app's connections, with real WebRTC between it and nodes in this process. Whether a node can be
@@ -84,7 +85,8 @@ function node(me: Keypair, name: string, mesh: MeshView, accepts: () => Pubkey[]
     serve: {
       control: (channel) => {
         const mine = ++made
-        serveRpc(channel, { ...handlers, 'peer.info': () => (mine > dead ? { name } : new Promise(() => {})) } as unknown as Handlers<Api, unknown>, {})
+        const unless = (answer: unknown) => () => (mine > dead ? answer : new Promise(() => {}))
+        serveRpc(channel, { ...handlers, 'peer.info': unless({ name }), 'peer.ping': unless(null) } as unknown as Handlers<Api, unknown>, {})
       },
       events: (channel) => (channel.onmessage = (data) => void channel.send(data)),
       threads: (channel) => channel.close(),
@@ -97,8 +99,9 @@ function node(me: Keypair, name: string, mesh: MeshView, accepts: () => Pubkey[]
   return peers
 }
 
-function app(mesh: MeshView, through = url) {
+function app(mesh: MeshView, through = url, storage?: MemoryStorage) {
   const deps = {
+    storage,
     relays: new RelayPool([through]),
     identity: { keys: shallowRef({ device, account: account.pubkey, meshKeys: [] }) },
     mesh: { view: shallowRef(mesh) },
@@ -182,13 +185,62 @@ async function phone() {
   return { servers, network, back }
 }
 
+test('a server that took another to reach is tried that way at once the next time the app starts, and directly again once that works', async () => {
+  const mesh = view([near, far])
+  mesh.neighbors.set(near.pubkey, [far.pubkey])
+  const reachable = new Set<Pubkey>()
+  node(near, 'near', mesh, () => [device.pubkey, far.pubkey])
+  const farNode = node(far, 'far', mesh, () => [near.pubkey, ...reachable])
+  await listening(near, far)
+  const storage = new MemoryStorage()
+  await app(mesh, url, storage).rpc(far.pubkey)
+  expect(await storage.get('detoured')).toEqual([far.pubkey])
+
+  const again = app(mesh, url, storage)
+  const started = Date.now()
+  await again.rpc(far.pubkey)
+  expect(again.relayedVia.value[far.pubkey]).toEqual([near.pubkey])
+  // Less than a direct connection alone is given otherwise
+  expect(Date.now() - started).toBeLessThan(2_000)
+
+  reachable.add(device.pubkey)
+  farNode.reconsider()
+  await vi.waitFor(() => expect(again.relayedVia.value).toEqual({}), { timeout: 10_000 })
+  expect(await storage.get('detoured')).toEqual([])
+}, 40_000)
+
+test('a server busy asking its harnesses about themselves isn’t taken for a dead one', async () => {
+  const mesh = view([near])
+  const connections = app(mesh)
+  const servers = new Servers({ mesh: { view: ref(mesh) } as never, connections })
+  let busy = false
+  const peers = new Peers({
+    me: near, relays: new RelayPool([url]), iceServers: () => [], accept: () => true,
+    createConnection: (config) => new RTCPeerConnection(config) as unknown as globalThis.RTCPeerConnection,
+  })
+  // From before pings, too
+  const info = vi.fn(() => (busy ? new Promise(() => {}) : { name: 'near' }))
+  peers.onpeer = (peer) => (peer.onchannel = (channel) => serveRpc(channel, { 'peer.info': info } as unknown as Handlers<Api, unknown>, {}))
+  peers.start()
+  stops.push(() => peers.stop())
+  await vi.waitFor(() => expect(servers.get(near.pubkey)?.info?.name).toBe('near'), { timeout: 15_000 })
+  const before = await connections.rpc(near.pubkey)
+  busy = true
+  await servers.recheck()
+  expect(await connections.rpc(near.pubkey)).toBe(before)
+  expect(servers.get(near.pubkey)?.state).toBe('connected')
+}, 30_000)
+
 describe('back in the app after a phone was asleep', () => {
   test('connections that died without a word are made again at once', async () => {
     const { servers, network, back } = await phone()
     network.quiet()
     dead = made
+    const dial = vi.spyOn(servers.connections, 'rpc')
     void servers.recheck(true)
     await back(3_000)
+    // The first try gets there: it used to be given the connection just dropped, and wait before the next
+    expect(dial).toHaveBeenCalledOnce()
   }, 30_000)
 
   test('so are ones that died on the way from one network to another, which has to be found out first', async () => {

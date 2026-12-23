@@ -15,6 +15,31 @@ export const BUILD_ID: string = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ 
 export const updateReady = ref(false)
 
 const CHECK_EVERY_MS = 10 * 60_000
+/** How long the newer version may take to download before reloading anyway */
+const INSTALL_MS = 15_000
+
+let registration: ServiceWorkerRegistration | null = null
+
+/** Reload into the newer version: once its service worker has it, as the page comes from there */
+export async function reloadToUpdate(): Promise<void> {
+  try {
+    await registration?.update()
+    const worker = registration?.installing ?? registration?.waiting
+    if (worker) {
+      await new Promise<void>((resolve) => {
+        const look = () => {
+          if (worker.state === 'activated' || worker.state === 'redundant') resolve()
+        }
+        worker.addEventListener('statechange', look)
+        setTimeout(resolve, INSTALL_MS)
+        look()
+      })
+    }
+  } catch {
+    // Offline just now: the browser reloads what there is
+  }
+  window.location.reload()
+}
 
 async function check(): Promise<void> {
   if (updateReady.value || !navigator.onLine) return
@@ -31,7 +56,6 @@ async function check(): Promise<void> {
 /** The built app only: in development, the dev server always serves the latest */
 export function watchForUpdates(): void {
   if (!import.meta.env.PROD) return
-  let registration: ServiceWorkerRegistration | null = null
   const refresh = () => {
     void registration?.update().catch(() => {})
     void check()

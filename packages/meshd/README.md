@@ -215,6 +215,10 @@ Run `meshd nostr-stats` on a node to see its sent and received event counts, eve
 bytes and subscription retry count since startup. Counts include each relay separately, failed
 publish attempts and query results. They exclude WebSocket framing and subscription commands.
 
+A node asks each relay that has said nothing for a minute for an event that doesn't exist, and connects
+again when no answer comes: a connection that died without a word would leave it deaf to every device.
+When no relay could be reached, or the machine was asleep, it tells the account's devices once it's back.
+
 The spawner sets `MESHD_PARENT_FEED=1` when it can supply signed mesh records over the existing
 `child-threads` channel. A child asks with its first thread list, verifies the records itself and
 uses Nostr for signaling. It subscribes directly to mesh records if the feed is missing for ten

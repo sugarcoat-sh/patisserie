@@ -42,6 +42,7 @@ An npm workspace with one lockfile at the root. Everything is TypeScript run as 
 - `control`: JSON-RPC typed by `Api` in `core/src/api.ts`
 - `events:<threadId>`: a thread's stream. The subscriber sends `{ sinceSeq }`, then gets a replay of durable events, then a `snapshot` of in-progress items, then live events. With `batches: true` a long replay comes as binary messages, each a deflated JSON array of events (`meshd/src/threads/subscribers.ts`). Streamed text is grouped for a few hundredths of a second before it goes out.
 - `threads`: the live thread list for a node and its children
+- `threads-since`: the same for an app that was following before, which says how far it got and is sent only what has changed since, compressed
 - `child-threads`: child → parent sync. The parent sends `sync` with the heads it holds, and the child sends the missing events and then streams.
 - `ssh:<id>`: the SSH bridge
 - `relay:<hop>:…`: a channel routed through other nodes, sealed between the two ends
@@ -51,6 +52,10 @@ Large messages are chunked transparently (see `transport.ts`).
 Relays don't keep signals for a peer that's away, so an unanswered offer goes again a few times, and a server that has just started tells the account's devices it's `up` (`Peers.announce`), which dial it at once. The app goes through another server quickly when a direct connection is slow to come, and keeps trying: once there is one, `Connections.moveToDirect` moves calls over and closes the detoured streams, whose owners open them again from where they left off.
 
 A phone stops an app that's out of sight, timers and all, and its connections die without a word. When it's back (`onComeback` in `apps/web/src/lib/comeback.ts`), `Servers.recheck` has the relays' connections work again first (`RelayPool.wake`), as offers and answers go through them, and then checks or redials each server. For when the phone closed the app altogether, the app keeps the mesh's records (`MeshSync.restore`), so it dials before the relays have sent them again.
+
+A relay connection can also die without a word while nobody sleeps, and whoever only listens never finds out: a node would be deaf to every offer from then on. So nodes and the app ask each quiet relay something once a minute (`RelayPool.keepAlive`), connect again to those that don't answer, and a node that was cut off tells the account's devices it's `up` again. Whether a server is still there is asked with `peer.ping`, never `peer.info`, which can wait on a harness.
+
+The app remembers which servers took another to reach (`Connections.remember`), and tries that way almost at once the next time. For a day after reading the relays in full it asks them only for newer records (`MeshSync.start`).
 
 **Thread model** (`core/src/events.ts`). A thread is made of turns, and each turn of items. An item goes started → deltas → completed. **Durable** events (`Envelope`, numbered per thread by `seq`) are stored in the node's SQLite log. **Live** events (`item.delta`, `thread.activity`) are only streamed. `summarize()` turns events into `ThreadMeta`, and nodes and clients both use it. Harness adapters only *translate* into `HarnessEvent` (`harness/harness.ts`). `Threads` stamps turn ids, stores and broadcasts. A user message's item id is the `turnId` it was sent with, and a node takes each once (`ThreadMeta.messageIds`), so a client may send it again after losing the connection. Messages waiting for a turn are kept in the log's `waiting` column. A harness can also start a turn itself (`turn.began`, recorded as `turn.started` with `origin: 'harness'`), when a background task the agent left running wakes it.
 

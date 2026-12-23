@@ -1,4 +1,7 @@
-import { briefly, CHILD_THREADS_CHANNEL, type Channel, type ChildMessage, type MeshSync, type Peers, type Pubkey, type ThreadMeta, type ThreadsMessage, type ToChild } from '@patisserie/core'
+import { deflate } from 'node:zlib'
+import { promisify } from 'node:util'
+
+import { briefly, CHILD_THREADS_CHANNEL, type Channel, type ChildMessage, type MeshSync, type Peers, type Pubkey, type ThreadMeta, type ThreadsMessage, type ThreadsNews, type ThreadsSince, type ToChild } from '@patisserie/core'
 
 import { sleep } from '../platform'
 import type { ChildThreads } from './children'
@@ -14,8 +17,12 @@ import type { Threads } from './threads'
 /** A thread's summary changes with every event of a turn: send at most this often per thread */
 const COALESCE_MS = 150
 
+/** News smaller than this goes as it is: packing it saves nothing worth the wait */
+const PACK_FROM = 4 * 1024
+const pack = promisify(deflate)
+
 /** Collects thread changes and sends the latest of each, a moment later */
-function coalescing(send: (message: ThreadsMessage) => void) {
+function coalescing(send: (messages: ThreadsMessage[]) => void) {
   const pending = new Map<string, ThreadsMessage>()
   let timer: ReturnType<typeof setTimeout> | null = null
   return {
@@ -25,7 +32,7 @@ function coalescing(send: (message: ThreadsMessage) => void) {
         timer = null
         const batch = [...pending.values()]
         pending.clear()
-        for (const message of batch) send(message)
+        if (batch.length) send(batch)
       }, COALESCE_MS)
     },
     /** A thread deleted: what was waiting to go out about it doesn't */
@@ -48,7 +55,15 @@ export class ThreadFeed {
   private readonly threads: Threads
   private readonly children?: ChildThreads
   private readonly subscribers = new Set<Channel>()
-  private readonly outgoing = coalescing((message) => this.broadcast(message))
+  /** Those that say how far they got (`serveSince`). `held`: news for one that's still being sent what came before */
+  private readonly following = new Set<{ channel: Channel; held: ThreadsNews[] | null }>()
+  private readonly outgoing = coalescing((messages) => this.changes(messages))
+  /** Every change to a thread has a number, higher each time, good for as long as this runs (`run`) */
+  private readonly run = crypto.randomUUID().slice(0, 8)
+  private latest = 0
+  /** Each thread's latest change, by node and id */
+  private readonly changedAt = new Map<string, number>()
+  private readonly deletions: { at: number; message: Extract<ThreadsMessage, { type: 'threads' }> }[] = []
   private readonly unwatch: () => void
 
   /** `children`: what this server holds of its children's threads, when it spawns them */
@@ -56,9 +71,9 @@ export class ThreadFeed {
     this.me = me
     this.threads = threads
     this.children = children
-    const unwatchOwn = threads.watch((meta) => this.outgoing.push({ type: 'thread', node: me, meta }))
+    const unwatchOwn = threads.watch((meta) => this.changed({ type: 'thread', node: me, meta }))
     const unwatchDeletions = threads.watchDeletions((deleted) => this.deleted({ type: 'threads', node: me, threads: [], deleted: [deleted] }))
-    const unwatchChildren = children?.watch((message) => (message.type === 'thread' ? this.outgoing.push(message) : this.deleted(message)))
+    const unwatchChildren = children?.watch((message) => (message.type === 'thread' ? this.changed(message) : this.deleted(message)))
     this.unwatch = () => {
       unwatchOwn()
       unwatchDeletions()
@@ -75,6 +90,50 @@ export class ThreadFeed {
     void channel.closed.then(() => this.subscribers.delete(channel))
   }
 
+  /** The same for one that says how far it got before (see THREADS_SINCE_CHANNEL): only what has changed since */
+  public serveSince(channel: Channel): void {
+    channel.onmessage = (data) => {
+      channel.onmessage = null
+      const { cursor } = JSON.parse(String(data)) as ThreadsSince
+      const follower = { channel, held: [] as ThreadsNews[] | null }
+      // Read and joined in one step, so no change slips between them; what comes while it's packed goes after it
+      const news = JSON.stringify(this.since(cursor))
+      this.following.add(follower)
+      void channel.closed.then(() => this.following.delete(follower))
+      void (async () => {
+        await channel.send(news.length < PACK_FROM ? news : await pack(news))
+        const held = follower.held ?? []
+        follower.held = null
+        for (const message of held) void channel.send(JSON.stringify(message)).catch(() => {})
+      })().catch(() => channel.close())
+    }
+  }
+
+  /** What has changed since `cursor`: everything, when it isn't from this run */
+  private since(cursor: string | undefined): ThreadsNews {
+    const [run, at] = (cursor ?? '').split(':')
+    const from = run === this.run ? Number(at) : NaN
+    const now = this.cursor()
+    const all: ThreadsMessage[] = [{ type: 'threads', node: this.me, threads: this.threads.list(), deleted: this.threads.deleted() }, ...this.children?.list() ?? []]
+    if (!(from <= this.latest)) return { messages: all.map(brief), cursor: now }
+    const messages = all.flatMap((message) => {
+      if (message.type !== 'threads') return []
+      const threads = message.threads.filter(({ id }) => (this.changedAt.get(`${message.node}:${id}`) ?? 0) > from)
+      const { deleted: _, ...rest } = message
+      return threads.length ? [brief({ ...rest, threads })] : []
+    })
+    return { messages: [...messages, ...this.deletions.filter(({ at }) => at > from).map(({ message }) => message)], cursor: now }
+  }
+
+  private cursor(): string {
+    return `${this.run}:${this.latest}`
+  }
+
+  private changed(message: Extract<ThreadsMessage, { type: 'thread' }>): void {
+    this.changedAt.set(`${message.node}:${message.meta.id}`, ++this.latest)
+    this.outgoing.push(message)
+  }
+
   /** What's known of a child's threads */
   public childThreads(child: Pubkey): ThreadMeta[] {
     return this.children?.threadsOf(child) ?? []
@@ -84,12 +143,34 @@ export class ThreadFeed {
     this.unwatch()
     this.outgoing.stop()
     for (const channel of this.subscribers) channel.close()
+    for (const { channel } of this.following) channel.close()
   }
 
   /** Threads deleted: said straight away, and nothing about them waiting to go out goes after */
   private deleted(message: Extract<ThreadsMessage, { type: 'threads' }>): void {
-    for (const { id } of message.deleted ?? []) this.outgoing.drop(message.node, id)
+    for (const { id } of message.deleted ?? []) {
+      this.outgoing.drop(message.node, id)
+      this.changedAt.delete(`${message.node}:${id}`)
+    }
+    this.deletions.push({ at: ++this.latest, message })
     this.broadcast(message)
+    // No cursor: other threads' changes may still be waiting to go out
+    this.tell({ messages: [message] })
+  }
+
+  /** The latest of every change there was, so whoever gets them is up to date */
+  private changes(messages: ThreadsMessage[]): void {
+    for (const message of messages) this.broadcast(message)
+    if (this.following.size) this.tell({ messages: messages.map(brief), cursor: this.cursor() })
+  }
+
+  private tell(news: ThreadsNews): void {
+    if (!this.following.size) return
+    const data = JSON.stringify(news)
+    for (const { channel, held } of this.following) {
+      if (held) held.push(news)
+      else void channel.send(data).catch(() => {})
+    }
   }
 
   private broadcast(message: ThreadsMessage): void {
@@ -120,7 +201,7 @@ export function reportToParent({ me, parent, peers, threads, mesh }: { mesh?: Me
         if (stopped) return channel.close()
         current = channel
         const send = (message: ChildMessage) => void channel.send(JSON.stringify(message)).catch(() => {})
-        const outgoing = coalescing(send)
+        const outgoing = coalescing((messages) => messages.forEach(send))
         const unwatch = threads.watch((meta) => outgoing.push({ type: 'thread', node: me, meta }))
         let unfollow = () => {}
         try {

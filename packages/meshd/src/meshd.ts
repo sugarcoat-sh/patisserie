@@ -413,6 +413,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(cleaner ? ['nostr-cleanup' as const] : []),
     ...(notifications ? ['push' as const] : []),
     ...(clearData ? ['clear-data' as const] : []),
+    'threads-since',
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,
@@ -458,6 +459,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
         void reachChild(child, forwardedLabel(origin, eventsChannel(threadId)), { act: false }).then((onward) => pipe(channel, onward), () => channel.close())
       },
       threads: (channel) => feed.serve(channel),
+      threadsSince: (channel) => feed.serveSince(channel),
       childThreads: (channel, child) => children.attach(channel, child),
       ssh: ssh && ((channel) => ssh.accept(channel)),
     },
@@ -476,6 +478,9 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   let permissions = Promise.resolve()
   let adopted = false
   let announced = false
+  const announce = () => {
+    if (!stopped && adopted) void peers.announce([...mesh.view.admins.keys()].slice(-ANNOUNCE_TO))
+  }
   const changed = (view: MeshSync['view']) => {
     peers.prune((pubkey) => view.isMember(pubkey))
     peers.reconsider()
@@ -492,9 +497,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     // Devices connected to the last run still wait on it: told, they dial again now rather than when they next try
     if (adopted && !announced && !config.parent) {
       announced = true
-      setTimeout(() => {
-        if (!stopped) void peers.announce([...mesh.view.admins.keys()].slice(-ANNOUNCE_TO))
-      }, ANNOUNCE_DELAY_MS)
+      setTimeout(announce, ANNOUNCE_DELAY_MS)
     }
   }
 
@@ -502,6 +505,10 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   await ssh?.start()
   if (!config.privateChild) mesh.start()
   peers.start()
+  // This node mostly listens, so a relay connection that died without a word would leave it deaf: nobody could
+  // reach it, for as long as it had nothing to say. Back after a while away, it tells devices, whose tries have
+  // become few and far between by then. (A thread's container hears from its parent, or its parent dials it)
+  if (!config.privateChild) relays.keepAlive({ onback: () => void (config.parent ? undefined : announce()) })
   neighbors?.start()
   cleaner?.start()
   spawner?.start()

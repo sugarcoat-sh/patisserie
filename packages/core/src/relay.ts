@@ -76,8 +76,8 @@ export type RoutesDeps = {
   relays: () => Pubkey[]
   /** Who each node is connected to (`MeshView.neighbors`), read when a route is needed */
   neighbors: () => Map<Pubkey, Pubkey[]>
-  /** How long a direct connection is tried on its own before relays join in, for one that moves to a direct connection once there is one */
-  headStartMs?: number
+  /** How long a direct connection to a node is tried on its own before relays join in, for one that moves to a direct connection once there is one */
+  headStartMs?: (node: Pubkey) => number
   log?: (message: string) => void
 }
 
@@ -134,7 +134,7 @@ export class Routes {
       connected = true
       return channel
     })
-    const relayed = Promise.race([direct.then(() => {}, () => {}), sleep(this.deps.headStartMs ?? DIRECT_HEAD_START_MS)]).then(() => {
+    const relayed = Promise.race([direct.then(() => {}, () => {}), sleep(this.deps.headStartMs?.(entry) ?? DIRECT_HEAD_START_MS)]).then(() => {
       if (connected) throw new Error('Connected directly')
       return this.throughMesh(entry, request)
     })

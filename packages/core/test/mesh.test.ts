@@ -374,17 +374,19 @@ describe('MeshSync, starting from what was held last time', () => {
   function relays() {
     let subscriber: { onEvent: (event: Event) => void; known?: (id: string) => boolean } | undefined
     const filled: Event[] = []
+    const asked: Filter[] = []
     const all: Relays = {
       publish: async () => {},
       query: async () => [],
       fill: async (_, events) => void filled.push(...events),
-      subscribe: (_, onEvent, known) => {
+      subscribe: (filter, onEvent, known) => {
+        asked.push(filter)
         subscriber = { onEvent, known }
         return () => {}
       },
     }
     // As the pool does: an event known already is neither verified nor passed on
-    return { all, filled, send: (...events: Event[]) => events.forEach((event) => subscriber!.known?.(event.id) || subscriber!.onEvent(event)) }
+    return { all, filled, asked, send: (...events: Event[]) => events.forEach((event) => subscriber!.known?.(event.id) || subscriber!.onEvent(event)) }
   }
   const key = randomKey()
   const record = (record: MeshRecord, at: number) => sealRecord(record, account, account.pubkey, [key], at)
@@ -450,6 +452,47 @@ describe('MeshSync, starting from what was held last time', () => {
       expect([...sync.view.nodes.keys()]).toEqual([spawner.pubkey])
       expect(sync.kept().events.map(({ id }) => id).sort()).toEqual([appointed.id, first.id].sort())
       sync.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('for a day after reading the relays in full, asks them only for what’s new, and takes their silence about the rest for nothing', () => {
+    vi.useFakeTimers()
+    try {
+      const reader = relays()
+      const full = syncOn(reader.all)
+      full.start()
+      reader.send(appointed, first, second)
+      // Not before they've had time to send everything
+      vi.advanceTimersByTime(20_000)
+      expect(full.kept().readAt).toBeUndefined()
+      const readAt = now() - 20
+      vi.advanceTimersByTime(15_000)
+      expect(full.kept().readAt).toBe(readAt)
+      full.stop()
+      const kept = structuredClone(full.kept())
+      expect(reader.asked).toEqual([{ kinds: [30078], '#p': [account.pubkey] }])
+
+      vi.advanceTimersByTime(6 * 60 * 60_000)
+      const { all, asked, filled, send } = relays()
+      const sync = syncOn(all)
+      sync.start(kept)
+      expect(asked).toEqual([{ kinds: [30078], '#p': [account.pubkey], since: readAt - 60 * 60 }])
+      send(record({ type: 'revocation', subject: other.pubkey, at: now() }, now()))
+      vi.advanceTimersByTime(20 * 60_000)
+      expect([...sync.view.nodes.keys()]).toEqual([spawner.pubkey])
+      expect(filled).toEqual([])
+      // Still counted from the full read, so they don't add up
+      expect(sync.kept().readAt).toBe(readAt)
+      sync.stop()
+
+      vi.advanceTimersByTime(24 * 60 * 60_000)
+      const later = relays()
+      const next = syncOn(later.all)
+      next.start(sync.kept())
+      expect(later.asked[0]).not.toHaveProperty('since')
+      next.stop()
     } finally {
       vi.useRealTimers()
     }

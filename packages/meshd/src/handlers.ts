@@ -65,7 +65,7 @@ export type HandlersDeps = {
 export type CallChild = <M extends keyof Api & string>(child: Pubkey, caller: Pubkey, method: M, params: Parameters<Api[M]>[0]) => Promise<ReturnType<Api[M]>>
 
 /** What a bridge answers */
-const BRIDGE_ANSWERS = new Set<string>(['peer.hello', 'peer.info', 'mesh.refresh', 'update.status', 'update.check', 'update.apply', 'update.configure'])
+const BRIDGE_ANSWERS = new Set<string>(['peer.hello', 'peer.info', 'peer.ping', 'mesh.refresh', 'update.status', 'update.check', 'update.apply', 'update.configure'])
 
 /**
  * The RPC surface. Anyone in the mesh may ask who we are, our children may ask for links, and our
@@ -124,6 +124,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
   return {
     'peer.hello': () => ({ version: hello.version, capabilities: hello.capabilities, grants: hello.grants() }),
     'peer.info': () => info(),
+    'peer.ping': () => null,
     'link.request': ({ target }, caller) => links.grant(caller.pubkey, target),
     // Threads that start threads: each checks who's asking itself (linked nodes, children, the parent thread's node)
     'thread.delegate': (request, caller) => delegation.start(request, caller.pubkey, caller.admin),
@@ -244,7 +245,7 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
   }
 }
 
-type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'link.request' | 'creds.push' | 'creds.pull' | 'harness.versions' | 'thread.delegate' | 'thread.read' | 'thread.message' | 'thread.childDone' | 'thread.boot'>
+type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'peer.ping' | 'link.request' | 'creds.push' | 'creds.pull' | 'harness.versions' | 'thread.delegate' | 'thread.read' | 'thread.message' | 'thread.childDone' | 'thread.boot'>
 
 function adminOnly(handlers: AdminHandlers): AdminHandlers {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, (params: unknown, caller: Caller) => {

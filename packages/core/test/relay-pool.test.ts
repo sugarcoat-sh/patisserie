@@ -236,6 +236,63 @@ describe('when the device wakes up', () => {
     stop()
   }, 20_000)
 
+  test('told so twice at once, by the app and by a beat that came late, what’s being connected isn’t cut short', async () => {
+    const { url, asked, stop } = await relay()
+    const pool = new RelayPool([url])
+    pool.subscribe(filter, () => {})
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    await Promise.all([pool.wake(true), pool.wake(true)])
+    await vi.waitFor(() => expect(asked).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(asked.map(({ connection }) => connection)).toEqual([1, 2])
+    pool.close()
+    stop()
+  }, 20_000)
+
+  test('one relay that works is enough to go on with; one that can’t be reached doesn’t count, nor hold it up', async () => {
+    const [works, gone] = [await relay(), await relay()]
+    const pool = new RelayPool([DOWN, works.url, gone.url])
+    pool.subscribe(filter, () => {})
+    await vi.waitFor(() => expect([works, gone].map(({ asked }) => asked.length)).toEqual([1, 1]))
+    gone.silence()
+    const started = Date.now()
+    await pool.wake(false)
+    expect(Date.now() - started).toBeLessThan(500)
+    // With none that works, what’s sent has to wait until they've all been made anew
+    works.silence()
+    gone.silence()
+    await vi.waitFor(() => expect(gone.asked).toHaveLength(2))
+    gone.silence()
+    await pool.wake(false)
+    await vi.waitFor(() => expect(works.asked.map(({ connection }) => connection)).toEqual([1, 2]))
+    pool.close()
+    works.stop()
+    gone.stop()
+  }, 20_000)
+
+  test('a relay that never answers isn’t connected to over and over while another works', async () => {
+    const [works, mute] = [await relay(), await relay()]
+    const pool = new RelayPool([works.url, mute.url])
+    pool.subscribe(filter, () => {})
+    await vi.waitFor(() => expect(mute.asked).toHaveLength(1))
+    const [back, renewed] = [vi.fn(), vi.spyOn(pool as unknown as { renew: (url: string) => void }, 'renew')]
+    // Whatever connection it's on
+    const silencing = setInterval(mute.silence, 5)
+    const stop = pool.keepAlive({ onback: back, everyMs: 100, answerMs: 50 })
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    // About ten checks: after 100 ms, 200, 400, 800…
+    expect(renewed.mock.calls.length).toBeGreaterThan(1)
+    expect(renewed.mock.calls.length).toBeLessThan(7)
+    expect(renewed.mock.calls.every(([url]) => url === mute.url)).toBe(true)
+    // It was never out of reach of them all
+    expect(back).not.toHaveBeenCalled()
+    clearInterval(silencing)
+    stop()
+    pool.close()
+    works.stop()
+    mute.stop()
+  }, 20_000)
+
   test('events held already aren’t passed on again', async () => {
     const { url, stored, asked, stop } = await relay()
     const [held, fresh] = [sealRecord(record, admin, account.pubkey, [randomKey()]), sealRecord({ ...record, name: 'new' }, admin, account.pubkey, [randomKey()])]

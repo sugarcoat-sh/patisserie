@@ -1,9 +1,10 @@
 import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
-import { briefly, RpcError, summarize, THREADS_CHANNEL, type Activity, type DeletedThread, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage } from "@patisserie/core";
+import { briefly, RpcError, summarize, THREADS_CHANNEL, THREADS_SINCE_CHANNEL, type Activity, type DeletedThread, type Envelope, type Pubkey, type ThreadMeta, type ThreadsMessage, type ThreadsNews, type ThreadsSince } from "@patisserie/core";
 
 import { keepSaved } from "@/lib/keep-saved";
 import { threadStatus } from "@/lib/thread-projection";
+import { canUnpack, unpack } from "@/lib/unpack";
 import type { Connections } from "./connections";
 import type { Server, Servers } from "./servers";
 
@@ -91,6 +92,8 @@ const ARCHIVE_RETRY_FIRST_MS = 2_000;
 const ARCHIVE_RETRY_MAX_MS = 60_000;
 /** Where deletions are kept */
 const DELETED_KEY = 'deleted-threads';
+/** Where servers that can say what has changed since are kept */
+const SINCE_KEY = 'since-servers';
 /** A thread not used for this long is old (`isOld`) */
 const OLD_MS = 30 * 24 * 60 * 60_000;
 /** JSON-RPC's unknown method: a server from before deleting threads */
@@ -110,6 +113,9 @@ export class Threads {
   private readonly following = new Set<string>();
   /** Servers from before the `threads` channel: how their threads are doing is only heard from each thread's own stream */
   public readonly quiet: Ref<Set<string>> = ref(new Set());
+  /** Servers that can say only what has changed since (the `threads-since` capability), and how far we got with each */
+  private readonly sinceServers = new Set<string>();
+  private readonly cursors = new Map<string, string>();
   /** Threads whose archive (or unarchive) is on its way to their node */
   private readonly archiveSending = new Set<string>();
   /** Threads whose deletion is on its way to their server */
@@ -175,6 +181,7 @@ export class Threads {
 
   public async start(): Promise<void> {
     this.deleted.value = (await this.storage.get(DELETED_KEY)) ?? {};
+    for (const id of (await this.storage.get(SINCE_KEY)) ?? []) this.sinceServers.add(id);
     this.threads.value = ((await this.storage.get('threads')) ?? []).filter((thread: Thread) => !this.deleted.value[thread.id]);
 
     // Restore the last open thread, if it still exists
@@ -499,18 +506,23 @@ export class Threads {
     this.following.add(server.id);
     let heard = false;
     let failed = false;
+    const take = (message: ThreadsMessage) => {
+      if (!heard) this.quiet.value.delete(server.id);
+      heard = true;
+      if (message.type === 'threads' && message.deleted?.length) this.forgetDeleted(server.id, message.node, message.deleted);
+      this.merge(server.id, message.node, message.type === 'threads' ? message.threads : [message.meta], message.folder);
+    };
     try {
-      const channel = await this.connections.channel(server.id, THREADS_CHANNEL);
-      channel.onmessage = (data) => {
-        if (!heard) this.quiet.value.delete(server.id);
-        heard = true;
-        const message = JSON.parse(String(data)) as ThreadsMessage;
-        if (message.type === 'threads' && message.deleted?.length) this.forgetDeleted(server.id, message.node, message.deleted);
-        this.merge(server.id, message.node, message.type === 'threads' ? message.threads : [message.meta], message.folder);
-      };
-      await channel.closed;
+      if (this.tellsChanges(server) && await this.followSince(server, take)) heard = true;
+      // It closed because the connection did: its next one is soon enough
+      else if (this.servers.get(server.id)?.state !== 'connected') failed = true;
+      else {
+        const channel = await this.connections.channel(server.id, THREADS_CHANNEL);
+        channel.onmessage = (data) => take(JSON.parse(String(data)) as ThreadsMessage);
+        await channel.closed;
+      }
       // Closed without a word: a server from before the channel existed, so ask instead
-      if (!heard) {
+      if (!heard && !failed) {
         await this.list(server);
         this.quiet.value.add(server.id);
       }
@@ -523,6 +535,43 @@ export class Threads {
     // Still connected (the channel alone closed, or didn't open): follow it again, after a moment.
     // Otherwise the server's next connection does
     if ((heard || failed) && this.servers.get(server.id)?.state === 'connected') setTimeout(() => void this.follow(server), REFOLLOW_DELAY_MS);
+  }
+
+  /** Whether a server can say only what has changed since. Before it has said so itself, as it did the last time */
+  private tellsChanges(server: Server): boolean {
+    const known = server.info?.capabilities.includes('threads-since');
+    if (known !== undefined && known !== this.sinceServers.has(server.id)) {
+      if (known) this.sinceServers.add(server.id);
+      else this.sinceServers.delete(server.id);
+      void this.storage.set(SINCE_KEY, [...this.sinceServers]);
+    }
+    return canUnpack && this.sinceServers.has(server.id);
+  }
+
+  /** The same as the `threads` channel, from where it was left. False when the server closed it without a word */
+  private async followSince(server: Server, take: (message: ThreadsMessage) => void): Promise<boolean> {
+    const channel = await this.connections.channel(server.id, THREADS_SINCE_CHANNEL);
+    let heard = false;
+    // In order: unpacking takes a moment
+    let taken = Promise.resolve();
+    channel.onmessage = (data) => {
+      heard = true;
+      taken = taken.then(async () => {
+        const { messages, cursor } = JSON.parse(typeof data === 'string' ? data : await unpack(data)) as ThreadsNews;
+        for (const message of messages) take(message);
+        if (cursor) this.cursors.set(server.id, cursor);
+      }).catch((error: unknown) => {
+        // Something was missed: from the start, next time
+        console.warn('Couldn’t read a server’s threads:', error);
+        this.cursors.delete(server.id);
+        channel.close();
+      });
+    };
+    const cursor = this.cursors.get(server.id);
+    await channel.send(JSON.stringify({ ...(cursor ? { cursor } : {}) } satisfies ThreadsSince)).catch(() => {});
+    await channel.closed;
+    await taken;
+    return heard;
   }
 
   /** For servers without the `threads` channel: list what a server hosts, and its containers' */

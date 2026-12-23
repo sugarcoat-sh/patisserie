@@ -1,5 +1,5 @@
 import {
-  CHILD_THREADS_CHANNEL, forwardedLabel, MAX_HOPS, parseRoutedLabel, pipe, secureResponder, THREADS_CHANNEL, unsealedLabel,
+  CHILD_THREADS_CHANNEL, forwardedLabel, MAX_HOPS, parseRoutedLabel, pipe, secureResponder, THREADS_CHANNEL, THREADS_SINCE_CHANNEL, unsealedLabel,
   type Channel, type Keypair, type MeshSync, type Peers, type Pubkey,
 } from '@patisserie/core'
 
@@ -20,6 +20,7 @@ export type ChannelRouterDeps = {
     events: (channel: Channel, threadId: string, origin: Pubkey) => void
     /** The thread list, live */
     threads: (channel: Channel) => void
+    threadsSince?: (channel: Channel) => void
     /** A child of ours reporting its threads */
     childThreads: (channel: Channel, child: Pubkey) => void
     ssh?: (channel: Channel) => void
@@ -42,6 +43,7 @@ export function createChannelRouter({ me, parent, mesh, peers, serve, wake, owne
     if (label === 'control') return serve.control(channel, origin)
     if (label.startsWith('events:') && view.isAdmin(origin)) return serve.events(channel, label.slice('events:'.length), origin)
     if (label === THREADS_CHANNEL && view.isAdmin(origin)) return serve.threads(channel)
+    if (label === THREADS_SINCE_CHANNEL && serve.threadsSince && view.isAdmin(origin)) return serve.threadsSince(channel)
     if (label === CHILD_THREADS_CHANNEL && view.nodes.get(origin)?.parent === me.pubkey) return serve.childThreads(channel, origin)
     if (label.startsWith('ssh:') && serve.ssh && view.linked(origin, me.pubkey)) return serve.ssh(channel)
     channel.close()

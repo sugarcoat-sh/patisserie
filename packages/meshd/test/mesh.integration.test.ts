@@ -9,8 +9,8 @@ import { join } from 'node:path'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
 import {
-  advertFilter, eventsChannel, THREADS_CHANNEL, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
-  type Api, type Envelope, type SeenAdvert, type SpawnedChild, type StreamMessage, type ThreadMeta, type ThreadsMessage, type UserInput,
+  advertFilter, eventsChannel, THREADS_CHANNEL, THREADS_SINCE_CHANNEL, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
+  type Api, type Envelope, type SeenAdvert, type SpawnedChild, type StreamMessage, type ThreadMeta, type ThreadsMessage, type ThreadsNews, type UserInput,
 } from '@patisserie/core'
 
 import { callLocal } from '../src/local'
@@ -226,6 +226,18 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
     for (const meta of message.type === 'threads' ? message.threads : [message.meta]) listed.set(meta.id, { node: message.node, meta })
   }
 
+  // And from where it was left, for an app that comes back: all of it at first, then nothing it has already
+  expect(advert.capabilities).toContain('threads-since')
+  expect(await rpc.call('peer.ping')).toBeNull()
+  const since = async (cursor?: string) => {
+    const channel = await peers.open(advert.pubkey, THREADS_SINCE_CHANNEL)
+    const news = new Promise<ThreadsNews>((resolve) => (channel.onmessage = (data) => resolve(JSON.parse(String(data)))))
+    await channel.send(JSON.stringify({ cursor }))
+    return news.finally(() => channel.close())
+  }
+  const start = await since()
+  expect(start.messages).toMatchObject([{ type: 'threads', threads: [] }])
+
   // A thread on the node itself
   const threadId = crypto.randomUUID()
   const workspace = (await rpc.call('peer.info')).workspace
@@ -233,6 +245,7 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   execFileSync('git', ['init', '-q'], { cwd: workspace })
   writeFileSync(join(workspace, '.gitignore'), 'state\nrun\n')
   await rpc.call('thread.create', { threadId, cwd: workspace, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'hi' }] })
+  expect((await since(start.cursor)).messages).toMatchObject([{ type: 'threads', threads: [{ id: threadId }] }])
   const events = follow(() => peers.open(advert.pubkey, eventsChannel(threadId)))
   await waitFor(() => events.some((event) => event.type === 'turn.completed'))
   const reply = events.find((event): event is Envelope => event.type === 'item.completed' && event.item.kind === 'assistant_message')

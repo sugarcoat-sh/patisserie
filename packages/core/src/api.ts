@@ -288,6 +288,8 @@ export type Api = {
   /** Any member: who are you, and what are you allowed to do? */
   'peer.hello': (params: Hello) => Hello & { grants: Delegation[] }
   'peer.info': () => PeerInfo
+  /** Any member: are you there? Answered at once, where `peer.info` may ask every harness about itself first. A node from before it says it has no such method, which will do */
+  'peer.ping': () => null
   /** `threadId`: on the node that thread runs on (one of this server's containers, say), rather than this one */
   'fs.list': (params: { path: string; hidden?: boolean; threadId?: string }) => { path: string; entries: FsEntry[] }
   /**

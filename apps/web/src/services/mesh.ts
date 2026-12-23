@@ -16,8 +16,13 @@ export type MeshDeps = {
 
 /** An advert this old means the node has gone quiet */
 const ADVERT_STALE_SECONDS = 3 * ADVERT_INTERVAL_SECONDS;
+/** How long the records kept here may take to read before the relays are asked without them */
+const KEPT_WAIT_MS = 500;
 /** Records come in a burst: they're kept this long after the first */
 const KEEP_DELAY_MS = 2_000;
+
+/** What's kept between starts. `relays`: the ones it came from */
+type KeptRecords = MeshRecords & { relays?: string };
 
 export type MeshLink = { from: NodeRecord; to: NodeRecord };
 
@@ -163,13 +168,10 @@ export class Mesh {
         this.keeping = undefined;
         kept = sync.revision;
         // Not kept (no room, say): the next start waits for the relays
-        this.storage!.set(keys.device.pubkey, sync.kept()).catch(() => {});
+        this.storage!.set(keys.device.pubkey, { ...sync.kept(), relays: this.relayList() } satisfies KeptRecords).catch(() => {});
       }, KEEP_DELAY_MS);
     };
-    this.sync.start();
-    void this.storage?.get(keys.device.pubkey).then((records: MeshRecords | null) => {
-      if (records && this.sync === sync) sync.restore(records);
-    }, () => {});
+    this.follow(sync, keys.device.pubkey);
 
     const filter = { ...advertFilter(keys.account), since: now() - ADVERT_STALE_SECONDS };
     this.stopAdverts = this.relays.subscribe(filter, (event) => {
@@ -178,6 +180,29 @@ export class Mesh {
       if (!advert || (held && held.seenAt >= advert.seenAt)) return;
       this.adverts.value = new Map(this.adverts.value).set(advert.pubkey, advert);
     });
+  }
+
+  /** Start from the records kept here, when there are any, so the relays need only send what's new */
+  private follow(sync: MeshSync, device: Pubkey): void {
+    if (!this.storage) return sync.start();
+    let started = false;
+    const start = (kept?: KeptRecords | null) => {
+      if (this.sync !== sync) return;
+      if (started) {
+        if (kept) sync.restore(kept);
+        return;
+      }
+      started = true;
+      clearTimeout(late);
+      // Relays that weren't among those last read may hold what those didn't
+      sync.start(kept ? { ...kept, readAt: kept.relays === this.relayList() ? kept.readAt : undefined } : undefined);
+    };
+    const late = setTimeout(start, KEPT_WAIT_MS);
+    this.storage.get(device).then(start, () => start());
+  }
+
+  private relayList(): string {
+    return [...this.relays.urls ?? []].sort().join();
   }
 
   private stop(): void {

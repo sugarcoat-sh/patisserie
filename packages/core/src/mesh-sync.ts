@@ -20,13 +20,21 @@ export type MeshSyncDeps = {
 
 /**
  * The records a peer holds, to start from next time (`MeshSync.restore`). `opened`: what's in them, by
- * event id, and the key each opened with, as opening them again is what takes the time
+ * event id, and the key each opened with, as opening them again is what takes the time. `readAt`: when
+ * the relays were last read in full (epoch seconds)
  */
-export type MeshRecords = { events: Event[]; opened: [string, { key: string; signed: Signed }][] }
+export type MeshRecords = { events: Event[]; opened: [string, { key: string; signed: Signed }][]; readAt?: number }
 
 const REFOLD_DELAY_MS = 50
 /** The relays have sent all they hold by this long after the first one spoke */
 const REPLAYED_MS = 30_000
+/**
+ * Records kept from a full read this recent are taken as they are, and the relays asked only for what was
+ * written since: every relay sends all it holds otherwise, each time the app is opened
+ */
+const FULL_READ_SECONDS = 24 * 60 * 60
+/** How much earlier than the last full read to ask from: clocks differ, and records can be a while on their way */
+const OVERLAP_SECONDS = 60 * 60
 /** Expiry is time-based, so the view is refolded now and then even when nothing new arrives */
 const REFOLD_INTERVAL_MS = 60_000
 /** Without the mesh key, how often to ask the relays again (the subscription should bring it, so this is a fallback) */
@@ -69,6 +77,11 @@ export class MeshSync {
   private readonly unconfirmed = new Set<string>()
   /** When a relay first said anything (epoch ms) */
   private heardAt = 0
+  /** When the relays were last read in full (epoch seconds), if they were */
+  private readAt?: number
+  /** Only what's new is being asked for, so a record no relay mentions may well be there */
+  private partial = false
+  private replayed?: ReturnType<typeof setTimeout>
   /** Goes up whenever what's held changes, so whoever keeps it knows when to */
   public revision = 0
   private refoldTimer: ReturnType<typeof setTimeout> | null = null
@@ -84,7 +97,14 @@ export class MeshSync {
     this.filter = { kinds: [KIND.record], '#p': [deps.account] }
   }
 
-  public start(): void {
+  /** `kept`: what was held last time, to start from (see `restore`) */
+  public start(kept?: MeshRecords): void {
+    if (kept) {
+      const age = now() - (kept.readAt ?? 0)
+      this.partial = age >= 0 && age < FULL_READ_SECONDS && kept.events.length > 0
+      if (this.partial) this.readAt = kept.readAt
+      this.restore(kept)
+    }
     const interval = setInterval(() => {
       this.dropUnconfirmed()
       this.refold()
@@ -101,14 +121,16 @@ export class MeshSync {
     }
     this.listen()
     const [soonest, latest] = FILL_FIRST_MS
-    const firstFill = setTimeout(() => void this.fillRelays(), soonest + Math.random() * (latest - soonest))
+    // It reads every relay in full too, so it's left for a start that does
+    const firstFill = this.partial ? undefined : setTimeout(() => void this.fillRelays(), soonest + Math.random() * (latest - soonest))
     const fill = setInterval(() => void this.fillRelays(), FILL_INTERVAL_MS)
     this.stopFns.push(() => clearTimeout(firstFill), () => clearInterval(fill))
   }
 
   private listen(): void {
     // The subscription already replays stored records.
-    this.unsubscribe ??= this.deps.relays.subscribe(this.filter, (event) => this.receive(event), (id) => this.confirm(id))
+    const filter = this.partial ? { ...this.filter, since: this.readAt! - OVERLAP_SECONDS } : this.filter
+    this.unsubscribe ??= this.deps.relays.subscribe(filter, (event) => this.receive(event), (id) => this.confirm(id))
   }
 
   /** Fall back to the relays for an older or disconnected parent. */
@@ -150,6 +172,7 @@ export class MeshSync {
     this.unsubscribe = undefined
     clearTimeout(this.fallback)
     this.fallback = undefined
+    clearTimeout(this.replayed)
     if (this.refoldTimer) clearTimeout(this.refoldTimer)
     this.refoldTimer = null
     this.followers.clear()
@@ -185,7 +208,7 @@ export class MeshSync {
 
   /** What `restore` takes */
   public kept(): MeshRecords {
-    return { events: this.records(), opened: [...this.opened] }
+    return { events: this.records(), opened: [...this.opened], ...(this.readAt === undefined ? {} : { readAt: this.readAt }) }
   }
 
   /** Every record held, newest per slot */
@@ -242,13 +265,26 @@ export class MeshSync {
   /** A relay has this record: whether we do too */
   private confirm(id: string): boolean {
     if (!this.held.has(id)) return false
-    this.heardAt ||= Date.now()
+    this.heard()
     this.unconfirmed.delete(id)
     return true
   }
 
+  /** A relay said something */
+  private heard(): void {
+    if (this.heardAt) return
+    this.heardAt = Date.now()
+    if (this.partial || this.deps.child) return
+    this.replayed = setTimeout(() => {
+      this.dropUnconfirmed()
+      this.readAt = Math.floor(this.heardAt / 1000)
+      this.revision++
+      this.refold()
+    }, REPLAYED_MS)
+  }
+
   private dropUnconfirmed(): void {
-    if (!this.unconfirmed.size || !this.heardAt || Date.now() - this.heardAt < REPLAYED_MS) return
+    if (this.partial || !this.unconfirmed.size || !this.heardAt || Date.now() - this.heardAt < REPLAYED_MS) return
     this.forget(this.unconfirmed)
     this.unconfirmed.clear()
     this.revision++
@@ -267,7 +303,7 @@ export class MeshSync {
   }
 
   private receive(event: Event): void {
-    this.heardAt ||= Date.now()
+    this.heard()
     if (!this.keep(event)) return
     this.revision++
     for (const send of this.followers) send([event])

@@ -129,11 +129,14 @@ export class App {
     const changesStorage = new StorageIndexedDB('changes');
     const meshStorage = new StorageIndexedDB('mesh');
     const notificationsStorage = new StorageLocalStorage('notifications');
-    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage, meshStorage, notificationsStorage].map((storage) => storage.clear()));
+    const connectionsStorage = new StorageLocalStorage('connections');
+    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage, meshStorage, notificationsStorage, connectionsStorage].map((storage) => storage.clear()));
 
     const mesh = new Mesh({ relays, identity, storage: meshStorage });
-    const connections = new Connections({ relays, identity, mesh });
+    const connections = new Connections({ relays, identity, mesh, storage: connectionsStorage });
     const servers = new Servers({ mesh, connections });
+    // A window left open for days, as on a desktop, mostly listens: nothing else would find out that a relay has gone quiet
+    relays.keepAlive({ onback: () => servers.relaysBack() });
     const vault = new Vault({ relays, identity, mesh, servers, connections });
     const pairing = new Pairing({ relays, identity, mesh, vault, settings });
 

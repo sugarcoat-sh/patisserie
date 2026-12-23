@@ -245,7 +245,7 @@ const ICE_GATHER_TIMEOUT_MS = 2_000
 const ICE_QUIET_MS = 150
 const CONNECT_TIMEOUT_MS = 30_000
 /** An offer without an answer goes again after these: relays don't keep it for a peer that was starting up as it went */
-const REPEAT_OFFER_MS = [4_000, 12_000, 22_000]
+const REPEAT_OFFER_MS = [2_000, 8_000, 20_000]
 
 /** One WebRTC connection to one peer */
 export class Peer {
@@ -258,6 +258,7 @@ export class Peer {
   private bootstrap?: RTCDataChannel
   private readonly incoming = new Mailbox<Channel>()
   private markClosed!: () => void
+  private over = false
 
   public constructor(pubkey: Pubkey, rtc: RTCPeerConnection, instance?: string) {
     this.pubkey = pubkey
@@ -302,7 +303,13 @@ export class Peer {
     }
   }
 
+  /** Closed, as `closed` only says a moment later */
+  public get ended(): boolean {
+    return this.over
+  }
+
   public close(): void {
+    this.over = true
     this.rtc.close()
     this.markClosed()
   }
@@ -444,6 +451,10 @@ export class Peers {
   /** Connections peers are making to us, until they're up, or have failed or taken too long */
   private readonly answering = new Map<Pubkey, Promise<Peer>>()
   private readonly answeredSessions = new Set<string>()
+  /** Answers to offers whose connection isn't up yet, by session: one that got lost goes again when its offer does */
+  private readonly answers = new Map<string, () => void>()
+  /** Signals taken already, by event id, and when (epoch seconds): every relay passes on its own copy */
+  private readonly seen = new Map<string, number>()
   /** Offers from peers we couldn't accept yet, kept until `reconsider` or until they go stale */
   private readonly held = new Map<string, { from: Pubkey; signal: Offer; sentAt: number }>()
   private readonly waiting = new Set<(peer: Peer) => void>()
@@ -467,13 +478,14 @@ export class Peers {
     for (const peers of this.connections.values()) for (const peer of peers) peer.close()
   }
 
+  /** Never one that was just closed: whoever closes a connection to dial afresh would be given it back */
   public get(pubkey: Pubkey): Peer | undefined {
-    return this.connections.get(pubkey)?.at(-1)
+    return this.connections.get(pubkey)?.filter((peer) => !peer.ended).at(-1)
   }
 
   /** Everyone we hold a connection with right now */
   public connected(): Pubkey[] {
-    return [...this.connections.keys()]
+    return [...this.connections.keys()].filter((pubkey) => this.get(pubkey))
   }
 
   /**
@@ -637,18 +649,35 @@ export class Peers {
   private async answer(from: Pubkey, { session, sdp, instance }: Offer): Promise<Peer> {
     const peer = this.createPeer(from, false, instance)
     try {
-      await this.signal(from, { type: 'answer', session, sdp: await peer.answerOffer(sdp) })
+      const answer: Offer = { type: 'answer', session, sdp: await peer.answerOffer(sdp) }
+      this.answers.set(session, () => void this.signal(from, answer).catch(() => {}))
+      await this.signal(from, answer)
       await peer.connected()
       // Removed from the mesh meanwhile, when there was no connection for `prune` to close yet
       if (!this.deps.accept(from)) throw new Error('No longer a member of the mesh')
     } catch (error) {
       peer.close()
       throw error
+    } finally {
+      this.answers.delete(session)
     }
     return this.register(peer)
   }
 
+  /** Whether a signal is new, rather than another relay's copy of one we've had */
+  private isNew(event: Event): boolean {
+    if (this.seen.has(event.id)) return false
+    // Too old by then to be taken anyway
+    for (const [id, at] of this.seen) {
+      if (now() - at <= 2 * SIGNAL_MAX_AGE_SECONDS) break
+      this.seen.delete(id)
+    }
+    this.seen.set(event.id, now())
+    return true
+  }
+
   private onSignal(event: Event): void {
+    if (!this.isNew(event)) return
     const unsealed = unseal(event, this.deps.me)
     if (!unsealed || now() - unsealed.sentAt > SIGNAL_MAX_AGE_SECONDS) return
     const { from } = unsealed
@@ -663,7 +692,9 @@ export class Peers {
       if (dial?.session === signal.session) dial.answer(signal.sdp)
       return
     }
-    if (signal.type !== 'offer' || this.answeredSessions.has(signal.session) || this.held.has(signal.session)) return
+    if (signal.type !== 'offer' || this.held.has(signal.session)) return
+    // Asked again, so our answer may not have got there: relays don't keep it for a peer whose connection to them was just coming up
+    if (this.answeredSessions.has(signal.session)) return this.answers.get(signal.session)?.()
     if (!this.deps.accept(from)) {
       // Not (yet) a member. Held rather than refused, in case we just haven't read the mesh yet
       for (const [session, held] of this.held) if (now() - held.sentAt > SIGNAL_MAX_AGE_SECONDS) this.held.delete(session)
