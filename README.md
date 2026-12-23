@@ -13,6 +13,7 @@ One repository, one `npm install`: an npm workspace with a single lockfile at th
 | [`apps/orchestrator`](apps/orchestrator)   | `meshd` that starts a child node per thread: in a container (Docker, or Apple's containers on macOS) or as a plain process. Holds the compose stack and the smoke tests. | core, meshd |
 | [`apps/node`](apps/node)                   | The image a spawned thread runs in (`patisserie/node`). Only a Dockerfile: it's built from meshd's bundle. | meshd (its bundle) |
 | [`apps/web`](apps/web)                     | The Vue app: account, pairing, adoption, credentials, links, threads, chat.                        | core |
+| [`apps/site`](apps/site)                   | The landing page, with the app running in it on made-up servers.                                   | core, web |
 | [`apps/desktop`](apps/desktop)             | The Tauri app for macOS and Linux: the web app in the system's webview, plus local environments (orchestrators on this computer, downloaded with only the agents picked), in the tray. | everything above |
 
 Everything runs on Node (22.13 or later, Alpine included). meshd and the orchestrator are bundled with esbuild into single `.mjs` files (`npm run build`); the npm packages they leave out (WebRTC, the Claude CLI, Docker's client) are installed beside the bundle for the platform it runs on. The images are built from those bundles.

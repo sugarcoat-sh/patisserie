@@ -22,6 +22,7 @@ An npm workspace with one lockfile at the root. Everything is TypeScript run as 
 | `apps/orchestrator` | meshd plus a `ContainerRuntime` (`src/runtimes/`: docker, apple, host), a self-updater and launcher (`src/updates/`), the Dockerfile and compose stack, and smoke tests. |
 | `apps/node` | A Dockerfile only. It builds the thread image `patisserie/node` from meshd's bundle. |
 | `apps/web` | The Vue 3 + Vite + Tailwind 4 app (shadcn-style `components/ui` on reka-ui). It's a static build hosted on GitHub Pages. |
+| `apps/site` | The landing page, a static build for any host. Its demo composes the real app from `apps/web/src` on in-memory storage, an in-memory relay and scripted servers (`src/demo/`), so a service added to `App` has to be added in `src/demo/app.ts` too. |
 | `apps/desktop` | Tauri (Rust) shell. It loads the **hosted** web app (it doesn't bundle it) and manages "local environments": it downloads Node and a package containing the `supervisor/`, orchestrator and meshd, then runs servers on this machine. |
 | `test/` | Scratch fixtures, not a test suite. |
 | `diagram.mmd`, README "Earlier protocol notes" | The original design. Superseded where they differ from the code. |
@@ -73,7 +74,7 @@ Need Node ≥ 22.13. Run them from the repository root.
 
 ```sh
 npm install
-npm run check                       # typecheck all + vitest in core, meshd, orchestrator, web (~1 min, all should pass)
+npm run check                       # typecheck all + vitest in core, meshd, orchestrator, web, site (~1 min, all should pass)
 npm test -w @patisserie/meshd       # one package; or `npx vitest run test/foo.test.ts` inside it
 npm run build                       # esbuild bundles of meshd and orchestrator, plus the web build
 npm run relay                       # in-memory dev Nostr relay on ws://localhost:7777

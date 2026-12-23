@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex" />
+    <title>Patisserie, on made-up servers</title>
+    <script>
+      // Before the first paint, so a dark one doesn't flash white. Settings keeps it from here
+      (function () {
+        var theme = new URLSearchParams(location.search).get('theme')
+        var dark = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.classList.toggle('dark', dark)
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/demo/main.ts"></script>
+  </body>
+</html>

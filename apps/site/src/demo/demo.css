@@ -1,0 +1,10 @@
+/* The app's own styles, with the classes its components use found where they are */
+@import '../../../web/src/style.css';
+@source '../../../web/src';
+
+/* Its fonts, from here (vite.config.ts takes out the line that has them from Google) */
+@font-face { font-family: 'Inter'; font-weight: 100 900; font-display: swap; src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 100 800; font-display: swap; src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2'); }
+
+/* In the landing page's frame, scrolling past the end of something scrolls the page around it */
+html.embedded, html.embedded * { overscroll-behavior: auto; }
