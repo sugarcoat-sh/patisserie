@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type {
   ContentBlock,
   InitializeResponse,
+  McpServer,
   NewSessionResponse,
   PermissionOption,
   PromptResponse,
@@ -19,6 +20,7 @@ import type {
 import type { ApprovalPolicy, Decision, EffortLevel, HarnessInfo, Item, ModelInfo, Usage, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
+import type { ReadyMcpServer } from '../mcp'
 import { agentHome } from '../thread-user'
 import { startAntigravityLogin } from './antigravity-login'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LoginFlow, StartOptions } from './harness'
@@ -281,6 +283,17 @@ class AcpConnection {
   }
 }
 
+/** What a session is opened with, whether it's new or picked up */
+type SessionRequest = { cwd: string; mcpServers: McpServer[]; additionalDirectories?: string[]; _meta?: unknown }
+
+/** MCP servers as ACP has them */
+export const acpMcpServers = (servers: ReadyMcpServer[]): McpServer[] => servers.map(({ name, transport }) => {
+  const pairs = (record: Record<string, string> = {}) => Object.entries(record).map(([name, value]) => ({ name, value }))
+  return transport.type === 'stdio'
+    ? { name, command: transport.command, args: transport.args ?? [], env: pairs(transport.env) }
+    : { type: 'http', name, url: transport.url, headers: pairs(transport.headers) }
+})
+
 class AntigravitySession implements HarnessSession {
   public readonly events = new AsyncQueue<HarnessEvent>()
   public resumeToken: string | undefined
@@ -348,7 +361,7 @@ class AntigravitySession implements HarnessSession {
     this.closing.abort()
   }
 
-  private async connect(command: Promise<string[]>, where: Where, { cwd, model, effort, resume, approval, env, context }: StartOptions) {
+  private async connect(command: Promise<string[]>, where: Where, { cwd, model, effort, resume, approval, env, context, mcpServers, skills }: StartOptions) {
     const connection = new AcpConnection(await command, {
       cwd,
       env: { ...process.env, ...env, ...where.env },
@@ -376,7 +389,14 @@ class AntigravitySession implements HarnessSession {
     await signIn(connection, env)
     // What meshd adds to the system prompt (which nodes it can reach, how to ask the user, …), through agy's own extension for it
     const meta = context ? { antigravity: { systemPrompt: { append: context } } } : undefined
-    const session = { cwd, mcpServers: [], ...(meta ? { _meta: meta } : {}) }
+    const can = connection.info?.agentCapabilities
+    const session: SessionRequest = {
+      cwd,
+      mcpServers: acpMcpServers(mcpServers ?? []).filter((server) => !('type' in server) || can?.mcpCapabilities?.http),
+      // It finds skills in the .agents/skills of a folder it's given besides the thread's
+      ...(skills && can?.sessionCapabilities?.additionalDirectories ? { additionalDirectories: [skills] } : {}),
+      ...(meta ? { _meta: meta } : {}),
+    }
     const setup = await this.open(connection, session, resume).catch((error: Error) => {
       if (error instanceof AcpError && error.code === AUTH_REQUIRED && !env.GEMINI_API_KEY) throw new Error(SIGNED_OUT)
       throw error
@@ -399,7 +419,7 @@ class AntigravitySession implements HarnessSession {
   }
 
   /** The conversation `resume` names, without its history (which meshd has), else a new one */
-  private async open(connection: AcpConnection, session: { cwd: string; mcpServers: never[]; _meta?: unknown }, resume: string | undefined): Promise<SessionSetup> {
+  private async open(connection: AcpConnection, session: SessionRequest, resume: string | undefined): Promise<SessionSetup> {
     const capabilities = connection.info?.agentCapabilities
     if (resume && capabilities?.sessionCapabilities?.resume) {
       return { sessionId: resume, ...await connection.request<Omit<SessionSetup, 'sessionId'>>('session/resume', { ...session, sessionId: resume }) }

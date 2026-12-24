@@ -30,7 +30,8 @@ async function prompt({ id, message, streamingBehavior }) {
   await wait(30)
   send({ type: 'agent_start' })
   await wait(100)
-  const text = heard.join(' + ')
+  // Asked for, what it was started with
+  const text = message === 'argv' ? JSON.stringify(process.argv.slice(2)) : heard.join(' + ')
   send({ type: 'message_start', message: { role: 'assistant' } })
   send({ type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: 0 } })
   send({ type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: text } })

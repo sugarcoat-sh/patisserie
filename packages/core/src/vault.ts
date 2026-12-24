@@ -1,5 +1,7 @@
 import type { Pubkey } from './keys'
 import { matchesScope } from './mesh'
+import type { McpServer } from './mcp'
+import type { StoredSkill } from './skills'
 
 /*
  * The credential vault: the secrets harnesses run with (API keys, subscription tokens), kept where
@@ -15,6 +17,10 @@ export type Vault = {
   secrets?: Secret[]
   /** Files put in thread containers' home folders (see HomeFile). Absent from vaults from before them */
   files?: HomeFile[]
+  /** MCP servers agents are started with (see McpServer). Absent from vaults from before them */
+  mcpServers?: McpServer[]
+  /** Skills agents are started with: what they are, and where their files are kept (see StoredSkill). Absent from vaults from before them */
+  skills?: StoredSkill[]
 }
 
 /**
@@ -70,7 +76,7 @@ export const homeFilePath = (path: string): string | undefined => {
 }
 
 /**
- * Of things limited to folders (secrets, home files), those a thread working in `folder` gets. A
+ * Of things limited to folders (secrets, home files, MCP servers, skills), those a thread working in `folder` gets. A
  * thread with no folder of the user's (`scratch`, folder undefined) gets only those for every thread
  */
 export const forFolder = <T extends { folders?: string[] }>(items: T[], folder: string | undefined): T[] =>

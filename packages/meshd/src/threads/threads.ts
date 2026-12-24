@@ -12,7 +12,9 @@ import { giveToThreadUser } from '../thread-user'
 import type { HarnessAdapter, HarnessEvent, HarnessSession } from '../harness/harness'
 import { sessionTitle } from '../harness/title'
 import type { HomeFiles } from '../home-files'
+import { incompleteContext, mcpNotice, mcpServersFor } from '../mcp'
 import type { Secrets } from '../secrets'
+import type { SkillFolders } from '../skills'
 import type { Checkpoints } from './checkpoints'
 import type { EventLog, WaitingTurn } from './event-log'
 import { PAGE_MAX_BYTES, pageTitle, type ShownPage } from './pages'
@@ -48,6 +50,13 @@ export type ThreadsDeps = {
   secrets?: Secrets
   /** The vault's home files, written before each harness starts: only in a container of its own */
   files?: HomeFiles
+  /** The vault's skills, written out for each thread before its harness starts */
+  skills?: SkillFolders
+  /**
+   * Pick the vault's MCP servers by the thread's folder. Not in a server's container: its server picked
+   * them, by the folder on the server
+   */
+  mcpScoped?: boolean
   /** Where pages the agent shows (`meshd show-page`) are copied, one folder per thread, so the log holds their path */
   pageDir?: string
   /** What an agent whose harness has no question tool of its own is told about `meshd ask-user` */
@@ -392,6 +401,7 @@ export class Threads {
     // /workspace, stays). Only ever one made by scratchFolder, whose id was checked
     if (thread.meta.scratch && this.deps.scratchDir && thread.meta.cwd === join(this.deps.scratchDir, threadId)) rmSync(thread.meta.cwd, { recursive: true, force: true })
     this.deps.secrets?.forget(threadId)
+    this.deps.skills?.forget(threadId)
     for (const watcher of this.deletionWatchers) watcher(deleted)
     return this.forgetSnapshots(thread, turnIds)
   }
@@ -1044,18 +1054,31 @@ export class Threads {
       giveToThreadUser(cwd)
     }
     // Its secrets, as files: named in its environment, never in it
-    const secrets = this.deps.secrets?.prepare(id, folderOf(thread.meta))
+    const folder = folderOf(thread.meta)
+    const secrets = this.deps.secrets?.prepare(id, folder)
     // Its config, whatever the harness: the vault's files, in this container's home folder
     this.deps.files?.write()
+    // The thread's id, so the commands its agent runs (`meshd spawn-thread`) know which thread asks
+    const env = { ...thread.sessionEnv, ...secrets?.env, MESHD_THREAD_ID: id }
+    // Its tools: the vault's MCP servers and skills. A server may name a secret of the thread's, or a variable of its agent's
+    const mcp = mcpServersFor(this.deps.credentials.mcpServers ?? [], {
+      harness, folder, scoped: this.deps.mcpScoped ?? true,
+      lookUp: (name) => this.deps.secrets?.valueOf(id, folder, name)?.trim() ?? { ...process.env, ...env }[name],
+    })
+    if (thread.turn) for (const { name, missing } of mcp.incomplete) {
+      this.append(thread, { type: 'item.completed', turnId: thread.turn.id, item: mcpNotice(name, `it needs ${missing.join(', ')}, which this thread doesn’t have. Add it in Settings → Credentials.`) })
+    }
     thread.session = this.adapter(harness).start({
       cwd, model, effort, approval,
       resume: this.deps.log.resumeToken(id),
-      // The thread's id, so the commands its agent runs (`meshd spawn-thread`) know which thread asks
-      env: { ...thread.sessionEnv, ...secrets?.env, MESHD_THREAD_ID: id },
+      env,
+      ...(mcp.servers.length ? { mcpServers: mcp.servers } : {}),
+      skills: this.deps.skills?.prepare(id, folder, harness),
       context: [
         this.deps.context(),
         thread.meta.scratch ? SCRATCH_CONTEXT : '',
         secrets?.context,
+        incompleteContext(mcp.incomplete),
         this.adapter(harness).asks ? '' : this.deps.askContext,
       ].filter(Boolean).join('\n\n'),
     })

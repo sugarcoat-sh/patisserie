@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { ApprovalPolicy, ContextUsage, Decision, HarnessInfo, Item, LimitWindow, ModelInfo, Question, QuestionAnswers, Usage, UserInput } from '@patisserie/core'
 
 import { AsyncQueue } from '../../async-queue'
+import { mcpNotice, type ReadyMcpServer } from '../../mcp'
 import { agentHome } from '../../thread-user'
 import type { HarnessAdapter, HarnessEvent, HarnessSession, LimitsReading, LoginFlow, StartOptions, UpdatableHarness } from '../harness'
 import type { Installer } from '../installer'
@@ -27,12 +28,17 @@ import type { GetAccountRateLimitsResponse } from './protocol/v2/GetAccountRateL
 import type { GetAccountResponse } from './protocol/v2/GetAccountResponse'
 import type { ItemCompletedNotification } from './protocol/v2/ItemCompletedNotification'
 import type { ItemStartedNotification } from './protocol/v2/ItemStartedNotification'
+import type { McpServerElicitationRequestParams } from './protocol/v2/McpServerElicitationRequestParams'
+import type { McpServerElicitationRequestResponse } from './protocol/v2/McpServerElicitationRequestResponse'
+import type { McpServerStatusUpdatedNotification } from './protocol/v2/McpServerStatusUpdatedNotification'
 import type { ModelListParams } from './protocol/v2/ModelListParams'
 import type { ModelListResponse } from './protocol/v2/ModelListResponse'
 import type { RateLimitWindow } from './protocol/v2/RateLimitWindow'
 import type { ReasoningSummaryTextDeltaNotification } from './protocol/v2/ReasoningSummaryTextDeltaNotification'
 import type { ReasoningTextDeltaNotification } from './protocol/v2/ReasoningTextDeltaNotification'
 import type { SandboxMode } from './protocol/v2/SandboxMode'
+import type { SkillsExtraRootsSetParams } from './protocol/v2/SkillsExtraRootsSetParams'
+import type { SkillsExtraRootsSetResponse } from './protocol/v2/SkillsExtraRootsSetResponse'
 import type { ThreadCompactStartParams } from './protocol/v2/ThreadCompactStartParams'
 import type { ThreadCompactStartResponse } from './protocol/v2/ThreadCompactStartResponse'
 import type { ThreadItem } from './protocol/v2/ThreadItem'
@@ -68,6 +74,7 @@ type Requests = {
   'turn/steer': [TurnSteerParams, unknown]
   'turn/interrupt': [TurnInterruptParams, unknown]
   'thread/compact/start': [ThreadCompactStartParams, ThreadCompactStartResponse]
+  'skills/extraRoots/set': [SkillsExtraRootsSetParams, SkillsExtraRootsSetResponse]
   'model/list': [ModelListParams, ModelListResponse]
   'account/rateLimits/read': [undefined, GetAccountRateLimitsResponse]
   'account/read': [{ refreshToken: boolean }, GetAccountResponse]
@@ -86,12 +93,14 @@ type Notifications = {
   'thread/tokenUsage/updated': ThreadTokenUsageUpdatedNotification
   'thread/name/updated': ThreadNameUpdatedNotification
   'account/rateLimits/updated': AccountRateLimitsUpdatedNotification
+  'mcpServer/startupStatus/updated': McpServerStatusUpdatedNotification
 }
 
 type ServerRequests = {
   'item/commandExecution/requestApproval': [CommandExecutionRequestApprovalParams, CommandExecutionRequestApprovalResponse]
   'item/fileChange/requestApproval': [FileChangeRequestApprovalParams, FileChangeRequestApprovalResponse]
   'item/tool/requestUserInput': [ToolRequestUserInputParams, ToolRequestUserInputResponse]
+  'mcpServer/elicitation/request': [McpServerElicitationRequestParams, McpServerElicitationRequestResponse]
 }
 
 type Notification = { [M in keyof Notifications]: { method: M; params: Notifications[M] } }[keyof Notifications]
@@ -320,7 +329,7 @@ class AppServer {
       else pending?.resolve(message.result)
     } else if ('id' in message) {
       if (message.method in REQUEST_METHODS) this.onrequest(message as ServerRequest)
-      // Anything else Codex asks (user input, MCP elicitation) has no answer here
+      // Anything else Codex asks has no answer here
       else this.process.send({ id: message.id, error: { code: -32601, message: `meshd doesn't handle ${message.method}` } })
     } else if (message.method) {
       this.onnotification(message as Notification)
@@ -332,6 +341,7 @@ const REQUEST_METHODS: Record<keyof ServerRequests, true> = {
   'item/commandExecution/requestApproval': true,
   'item/fileChange/requestApproval': true,
   'item/tool/requestUserInput': true,
+  'mcpServer/elicitation/request': true,
 }
 
 /**
@@ -339,6 +349,14 @@ const REQUEST_METHODS: Record<keyof ServerRequests, true> = {
  * feature is on. Our app can answer it in any mode, so it is. A Codex that doesn't know the feature ignores it
  */
 const CONFIG = { 'features.default_mode_request_user_input': true }
+
+/**
+ * MCP servers as Codex's config has them, for the thread alone. Each under a key of its own, so they
+ * join those in the user's config.toml rather than replacing them
+ */
+export const codexMcpServers = (servers: ReadyMcpServer[]) => Object.fromEntries(servers.map(({ name, transport }) => [`mcp_servers.${name}`, transport.type === 'stdio'
+  ? { command: transport.command, args: transport.args ?? [], env: transport.env ?? {} }
+  : { url: transport.url, http_headers: transport.headers ?? {} }]))
 
 class CodexSession implements HarnessSession {
   public readonly events = new AsyncQueue<HarnessEvent>()
@@ -363,6 +381,8 @@ class CodexSession implements HarnessSession {
   /** A compaction was asked for (`compact`): the next one is the user's */
   private compactAsked = false
   private readonly approvals = new Map<string, (decision: Decision) => void>()
+  /** MCP tool calls under way: Codex doesn't say which one it's asking about, only its server and tool */
+  private readonly mcpCalls = new Map<string, { server: string; tool: string }>()
   /** request_user_input calls waiting on the user, by request id */
   private readonly questions = new Map<string, (answers: QuestionAnswers) => void>()
   /**
@@ -421,13 +441,18 @@ class CodexSession implements HarnessSession {
   }
 
   private async connect(command: Promise<string[]>): Promise<{ server: AppServer; threadId: string }> {
-    const { cwd, model, resume, approval, env, context } = this.options
+    const { cwd, model, resume, approval, env, context, mcpServers, skills } = this.options
     const server = await AppServer.start(await command, { cwd, env: { ...process.env, ...env } }, this.closing.signal)
     server.onnotification = (notification) => this.receive(notification)
     server.onrequest = (request) => this.ask(server, request)
     void server.exited.then(() => this.events.end())
 
-    const settings = { cwd, model, ...POLICIES[approval], developerInstructions: context || null, config: CONFIG }
+    if (skills) {
+      // This app-server's alone, and before its thread starts, which reads them. A Codex from before it can be told does without
+      await server.request('skills/extraRoots/set', { extraRoots: [join(skills, 'skills')] })
+        .catch((error: Error) => console.warn(`Codex can’t take skills: ${error.message}`))
+    }
+    const settings = { cwd, model, ...POLICIES[approval], developerInstructions: context || null, config: { ...CONFIG, ...codexMcpServers(mcpServers ?? []) } }
     const { thread, model: running, modelProvider } = resume
       ? await server.request('thread/resume', { threadId: resume, ...settings, excludeTurns: true })
       : await server.request('thread/start', settings)
@@ -458,7 +483,9 @@ class CodexSession implements HarnessSession {
         return this.updatePlan(notification.params)
       case 'item/started': {
         if (notification.params.item.type === 'contextCompaction') return this.compaction(notification.params.item.id, false)
-        const item = this.withoutSecrets(toItem(notification.params.item))
+        const started = notification.params.item
+        if (started.type === 'mcpToolCall') this.mcpCalls.set(started.id, { server: started.server, tool: started.tool })
+        const item = this.withoutSecrets(toItem(started))
         if (!item) return
         const working = item.kind === 'command' || item.kind === 'tool_call' ? 'running_tool' : 'thinking'
         if (item.kind !== 'user_message') this.events.push({ type: 'thread.activity', activity: working })
@@ -470,6 +497,7 @@ class CodexSession implements HarnessSession {
         if (item) this.events.push({ type: 'item.completed', item })
         // Images an MCP tool returned (a screenshot), shown beside the call
         const done = notification.params.item
+        this.mcpCalls.delete(done.id)
         if (done.type === 'mcpToolCall') for (const image of imagesIn(done.result?.content, done.id, done.tool)) this.events.push({ type: 'item.completed', item: image })
         return
       }
@@ -482,6 +510,14 @@ class CodexSession implements HarnessSession {
       case 'thread/name/updated': {
         const { threadName } = notification.params
         if (threadName) this.events.push({ type: 'title', title: threadName })
+        return
+      }
+      case 'mcpServer/startupStatus/updated': {
+        const { name, status, error } = notification.params
+        // Only the vault's: those in Codex's own config are the user's to look after
+        if (status === 'failed' && this.options.mcpServers?.some((server) => server.name === name)) {
+          this.events.push({ type: 'item.completed', item: mcpNotice(name, error ?? 'it couldn’t be started, or reached') })
+        }
         return
       }
       case 'account/rateLimits/updated': {
@@ -533,6 +569,7 @@ class CodexSession implements HarnessSession {
    */
   private ask(server: AppServer, request: ServerRequest): void {
     const approvalId = crypto.randomUUID()
+    if (request.method === 'mcpServer/elicitation/request') return this.askMcp(server, request, approvalId)
     const { itemId } = request.params
     if (request.method === 'item/tool/requestUserInput') {
       const questions = request.params.questions.map(codexQuestion)
@@ -554,6 +591,35 @@ class CodexSession implements HarnessSession {
       this.events.push({ type: 'approval.requested', approvalId, itemId, request: { tool: 'file_change', input: { reason } } })
     }
   }
+
+  /**
+   * Codex asks before an MCP tool call its policy doesn't cover. An MCP server can ask the user things
+   * itself the same way (a form, a link to open), which there's no way to show: that's cancelled, and
+   * the server goes on without
+   */
+  private askMcp(server: AppServer, request: Extract<ServerRequest, { method: 'mcpServer/elicitation/request' }>, approvalId: string): void {
+    const { serverName } = request.params
+    const respond = (action: McpServerElicitationRequestResponse['action']) =>
+      server.respond(request, { action, content: action === 'accept' ? {} : null, _meta: null })
+    const wanted = mcpApproval(request.params)
+    if (!wanted) return respond('cancel')
+    const call = [...this.mcpCalls].find(([, { server, tool }]) => server === serverName && tool === wanted.tool)?.[0]
+    // Not said to have started: the approval still needs a step to show on
+    const step = { id: approvalId, kind: 'tool_call' as const, name: wanted.tool, server: serverName, input: wanted.input }
+    if (!call) this.events.push({ type: 'item.started', item: { ...step, status: 'in_progress' } })
+    const itemId = call ?? step.id
+    this.approvals.set(approvalId, (decision) => {
+      respond(decision === 'allow' ? 'accept' : 'decline')
+      if (!call) this.events.push({ type: 'item.completed', item: { ...step, status: decision === 'allow' ? 'completed' : 'failed' } })
+    })
+    this.events.push({ type: 'approval.requested', approvalId, itemId, request: { tool: `mcp__${serverName}__${wanted.tool}`, input: wanted.input } })
+  }
+}
+
+/** What Codex wants approved, when it's an MCP tool call it's asking about: MCP's own way of asking the user, marked in its metadata */
+export function mcpApproval({ _meta: meta }: McpServerElicitationRequestParams): { tool: string; input: unknown } | undefined {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta) || meta.codex_approval_kind !== 'mcp_tool_call') return undefined
+  return { tool: typeof meta.tool_name === 'string' ? meta.tool_name : 'tool', input: meta.tool_params ?? {} }
 }
 
 /** One of request_user_input's questions. `isOther`: Codex takes an answer of the user's own as well as its options */

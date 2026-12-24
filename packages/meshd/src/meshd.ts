@@ -45,6 +45,8 @@ import { reportToParent, ThreadFeed } from './threads/feed'
 import { mediaContext, pagesContext } from './threads/pages'
 import { askContext } from './threads/questions'
 import { HomeFiles } from './home-files'
+import { SkillRepos } from './skill-repos'
+import { SkillFolders } from './skills'
 import { Secrets } from './secrets'
 import { adoptThreadUser, agentHome, claudeDir, giveToThreadUser, giveTreeToThreadUser, letThreadUserThrough } from './thread-user'
 import type { Updater } from './updates'
@@ -273,6 +275,9 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const secrets = config.bridge ? undefined : new Secrets({ credentials, runDir: config.runDir, scoped: !config.parent, cli })
   // Home files go only into a container of our own: anywhere else, the home folder is the user's
   const files = config.isolated && !config.bridge ? new HomeFiles({ credentials, home: agentHome(), manifest: join(config.stateDir, 'home-files.json') }) : undefined
+  const skills = config.bridge ? undefined : new SkillFolders({ credentials, root: join(config.stateDir, 'skills'), scoped: !config.parent })
+  // Only a server is asked: a thread container has nothing to add to
+  const skillRepos = secrets && !config.parent ? new SkillRepos({ root: join(config.runDir, 'skill-repos'), withKeys: (use) => secrets.withKeys(use) }) : undefined
   const context = () => [
     ssh && [ssh.context(), `To reach another node over ssh, run \`${cli} request-link <node name> "<why>"\`; once linked, its host is \`<node name>.mesh\`.`].filter(Boolean).join('\n'),
     config.bridge ? '' : spawnContext(cli, delegation?.candidates().map((node) => node.name) ?? []),
@@ -326,6 +331,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     scratchDir: join(config.stateDir, 'scratch'),
     secrets,
     files,
+    skills,
+    mcpScoped: !config.parent,
   })
 
   const spawner: Spawner | undefined = runtime && new Spawner({
@@ -416,7 +423,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(spawner ? ['spawn' as const, 'children' as const] : []),
     ...(updater ? ['update' as const] : []),
     ...(updatesHarnesses ? ['harness-updates' as const] : []),
-    ...(secrets ? ['secrets' as const, 'files' as const] : []),
+    ...(secrets ? ['secrets' as const, 'files' as const, 'mcp' as const] : []),
+    ...(skillRepos ? ['skills' as const] : []),
     ...(harnesses.some((harness) => harness.limits) ? ['limits' as const, 'limits-history' as const] : []),
     ...(config.bridge ? [] : ['usage' as const, 'scratch' as const, 'resend' as const]),
     ...(cleaner ? ['nostr-cleanup' as const] : []),
@@ -433,7 +441,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     credentials: Object.keys(credentials.env),
     secrets: credentials.secrets.map((secret) => secret.name),
     files: credentials.files.map((file) => file.path),
-    ...(config.parent ? {} : { vaultRevision: credentials.revision }),
+    ...(config.parent ? {} : { vaultRevision: credentials.revision, skillsRevision: credentials.skillsRevision }),
     isolated: runtime?.isolated === true,
     harnesses: await Promise.all(harnesses.map(async (harness) => ({ ...await harness.probe(credentials.env), canLogin: Boolean(harness.login) }))),
   })
@@ -442,7 +450,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const feed = new ThreadFeed(me.pubkey, threads, children)
   const usageFeed = config.bridge ? undefined : new UsageFeed(limits, usage)
   const handlers = createHandlers({
-    hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits, usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
+    hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits, usage, spawner, delegation, skillRepos, parent: config.parent, bridge: config.bridge, updater,
     harnessUpdates: updatesHarnesses ? harnessUpdates : undefined,
     children, callChild, cleaner, notifications, clearData,
     recovery: spawner && new Recovery({ spawner, children, connected: (node) => peers.get(node) !== undefined }),
@@ -583,7 +591,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   }
 
   /**
-   * `creds.pull` from the server that started us: its credentials, and the secrets and home files for our folder.
+   * `creds.pull` from the server that started us: its credentials, and the secrets, home files, MCP servers and skills for our folder.
    * Tried for a while (the connection may take a moment); a server from before secrets has no such call
    */
   async function pullCredentials(parent: Pubkey): Promise<void> {
@@ -591,8 +599,8 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     for (let attempt = 0; !stopped && Date.now() < deadline; attempt++) {
       try {
         const client = await rpc(parent)
-        const { env, secrets, files } = await client.call('creds.pull', {}).finally(() => client.close())
-        await credentials.replace(env, secrets, files)
+        const { env, ...setup } = await client.call('creds.pull', {}).finally(() => client.close())
+        await credentials.replace(env, setup)
         return
       } catch (error) {
         if (error instanceof RpcError && error.code === RpcError.METHOD_NOT_FOUND) return

@@ -280,8 +280,14 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
     env: {},
     secrets: [{ name: 'DEPLOY_TOKEN', value: 'deploy_value', folders: [workspace] }, { name: 'ELSEWHERE', value: 'elsewhere_value', folders: ['/nowhere'] }],
     files: [{ path: '~/.claude/settings.json', content: '{}', folders: [workspace] }, { path: '~/.elsewhere', content: 'x', folders: ['/nowhere'] }],
+    // …and MCP servers, and skills
+    mcpServers: [{ name: 'here', transport: { type: 'http', url: 'https://here.example', headers: { Authorization: '${DEPLOY_TOKEN}' } }, folders: [workspace] }, { name: 'elsewhere', transport: { type: 'stdio', command: 'x' }, folders: ['/nowhere'] }],
+    skills: [{ name: 'greet', description: 'Greets', hash: 'h', files: [{ path: 'SKILL.md', content: 'hi' }], folders: [workspace] }, { name: 'elsewhere', description: '', hash: 'e', files: [], folders: ['/nowhere'] }],
+    revision: 3, skillsRevision: 3,
   })
   const withSecrets = await rpc.call('peer.info')
+  expect(withSecrets.capabilities).toEqual(expect.arrayContaining(['mcp', 'skills']))
+  expect(withSecrets).toMatchObject({ vaultRevision: 3, skillsRevision: 3 })
   expect(withSecrets.secrets).toEqual(['DEPLOY_TOKEN', 'ELSEWHERE'])
   expect(withSecrets.files).toEqual(['~/.claude/settings.json', '~/.elsewhere'])
   // Its "containers" are processes on this machine: they never write home files
@@ -314,6 +320,9 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   expect(readFileSync(tokenFile, 'utf8')).toBe('deploy_value')
   // Home files for its folder too, kept to write if it were in a container of its own (it isn't, so it doesn't)
   expect(JSON.parse(readFileSync(join(childRunDirs[0]!, 'files.json'), 'utf8'))).toEqual([{ path: '~/.claude/settings.json', content: '{}', folders: [workspace] }])
+  // Its MCP servers too, still naming their secrets, and its skills, written out for its thread
+  expect(JSON.parse(readFileSync(join(childRunDirs[0]!, 'mcp-servers.json'), 'utf8')).map((server: { name: string }) => server.name)).toEqual(['here'])
+  expect(JSON.parse(readFileSync(join(childRunDirs[0]!, 'skills.json'), 'utf8')).map((skill: { name: string }) => skill.name)).toEqual(['greet'])
   expect(childEnvs[0]).not.toHaveProperty('MESHD_ISOLATED')
   // Nor an Antigravity folder to share: its threads use the user's own sign-in, on this machine
   expect(childEnvs[0]).not.toHaveProperty('MESHD_ANTIGRAVITY_DIR')

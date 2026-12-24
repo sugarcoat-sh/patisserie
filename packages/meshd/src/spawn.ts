@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import {
   forFolder, generateKeypair, matchesScope, now, RpcError, toHex,
-  type Api, type BootThread, type HarnessId, type HomeFile, type Secret, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type RestoredThread, type ThreadMeta,
+  type AgentSetup, type Api, type BootThread, type HarnessId, type Keypair, type MeshSync, type NewThread, type NodeRecord, type Pubkey, type RpcClient, type SpawnedChild, type RestoredThread, type ThreadMeta,
 } from '@patisserie/core'
 
 import type { Directory } from './directory'
@@ -105,12 +105,20 @@ export type SpawnerDeps = {
 }
 
 /**
- * Of the secrets or home files limited to folders, those a child gets: by its host folder, or for a
+ * Of the secrets, home files, MCP servers or skills limited to folders, those a child gets: by its host folder, or for a
  * scratch thread (no folder of the user's) only those for every thread. A child whose folder isn't
  * known gets none
  */
 const forChild = <T extends { folders?: string[] }>(items: T[], child: SpawnedChild): T[] =>
   (child.scratch ? forFolder(items, undefined) : child.folder ? forFolder(items, child.folder) : [])
+
+/** What the vault has for agents, as a child gets it: each part it's given, less what's for other folders */
+const setupFor = ({ secrets, files, mcpServers, skills }: AgentSetup, child: SpawnedChild): AgentSetup => ({
+  ...(secrets ? { secrets: forChild(secrets, child) } : {}),
+  ...(files ? { files: forChild(files, child) } : {}),
+  ...(mcpServers ? { mcpServers: forChild(mcpServers, child) } : {}),
+  ...(skills ? { skills: forChild(skills, child) } : {}),
+})
 
 /** A week: children re-registered by a long-lived spawner never need it, and dead ones fall out */
 /**
@@ -467,18 +475,15 @@ export class Spawner {
   }
 
   /**
-   * `creds.pull`: a child of ours starting up, asking for its credentials, and the secrets and home
-   * files for its folder. They come this way rather than in its environment, where its agent would see them
+   * `creds.pull`: a child of ours starting up, asking for its credentials, and the secrets, home
+   * files, MCP servers and skills for its folder. They come this way rather than in its environment, where its agent would see them
    */
-  public async credentialsFor(child: Pubkey): Promise<{ env: Record<string, string>; secrets: Secret[]; files: HomeFile[] }> {
+  public async credentialsFor(child: Pubkey): Promise<ReturnType<Api['creds.pull']>> {
     const { credentials } = this.deps
     if (!this.isChild(child)) throw RpcError.forbidden('Only a thread container of this server can ask')
     const spawned = await this.childOf(child)
-    return {
-      env: credentials.env,
-      secrets: spawned ? forChild(credentials.secrets, spawned) : [],
-      files: spawned ? forChild(credentials.files, spawned) : [],
-    }
+    const { env, secrets, files, mcpServers, skills } = credentials
+    return { env, secrets: [], ...(spawned ? setupFor({ secrets, files, mcpServers, skills }, spawned) : { files: [], mcpServers: [], skills: [] }) }
   }
 
   /** Is `node` a thread container of ours, as its record in the mesh says? */
@@ -488,18 +493,16 @@ export class Spawner {
 
   /**
    * Children get credentials when they start; this hands running ones whatever was pushed since, and
-   * each the secrets and home files for its folder (absent: an app from before them pushed, and they stay)
+   * each what's for its folder of the rest (absent: an app from before it pushed, and it stays)
    */
-  public async shareCredentials(env: Record<string, string>, secrets?: Secret[], files?: HomeFile[]): Promise<void> {
+  public async shareCredentials(env: Record<string, string>, setup: AgentSetup = {}): Promise<void> {
     const running = (await this.deps.runtime.list()).filter((child) => child.state !== 'exited')
     await Promise.all(running.map(async (child) => {
       const { node } = child
       if (!this.isChild(node)) return
       try {
         const rpc = await this.deps.rpc(node)
-        const theirs = secrets && forChild(secrets, child)
-        const theirFiles = files && forChild(files, child)
-        await rpc.call('creds.push', { env, ...(theirs ? { secrets: theirs } : {}), ...(theirFiles ? { files: theirFiles } : {}) }).finally(() => rpc.close())
+        await rpc.call('creds.push', { env, ...setupFor(setup, child) }).finally(() => rpc.close())
       } catch (error) {
         console.warn(`Couldn’t pass credentials to ${node}: ${error instanceof Error ? error.message : error}`)
       }

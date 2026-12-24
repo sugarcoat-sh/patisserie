@@ -12,6 +12,7 @@ import type { Delegation } from './delegation'
 import type { PlanLimits } from './limits'
 import type { Links } from './links'
 import type { Logins } from './logins'
+import type { SkillRepos } from './skill-repos'
 import type { Spawner } from './spawn'
 import type { Threads } from './threads/threads'
 import type { UsageLog } from './threads/usage-log'
@@ -40,6 +41,8 @@ export type HandlersDeps = {
   usage?: UsageLog
   spawner?: Spawner
   delegation: Delegation
+  /** Finds skills in git repositories, on a server */
+  skillRepos?: SkillRepos
   /** The node that spawned this one, if any: it may push credentials too */
   parent?: Pubkey
   /** A bridge only says who it is: it holds no credentials and runs nothing */
@@ -80,7 +83,7 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, parent, updater, harnessUpdates, children, callChild, recovery, cleaner, notifications, clearData }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, skillRepos, parent, updater, harnessUpdates, children, callChild, recovery, cleaner, notifications, clearData }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
@@ -92,6 +95,10 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
   const harnessUpdating = () => {
     if (!harnessUpdates) throw RpcError.invalid('This server doesn’t keep its harnesses up to date itself: update it the way it was installed')
     return harnessUpdates
+  }
+  const repos = () => {
+    if (!skillRepos) throw RpcError.invalid('This node doesn’t look for skills: its server does')
+    return skillRepos
   }
   const notifying = () => {
     if (!notifications) throw RpcError.invalid('This node doesn’t send notifications: its server does')
@@ -132,10 +139,11 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
     'thread.message': (params, caller) => delegation.message(params, caller.pubkey, caller.admin),
     'thread.childDone': (params, caller) => delegation.childDone(params, caller.pubkey),
     'thread.boot': (_, caller) => spawn().bootThread(caller.pubkey),
-    'creds.push': async ({ env, secrets, files, revision }, caller) => {
+    'creds.push': async ({ env, secrets, files, mcpServers, skills, revision, skillsRevision }, caller) => {
       if (!caller.admin && caller.pubkey !== parent) throw RpcError.forbidden()
-      await credentials.replace(env, secrets, files, revision)
-      await spawner?.shareCredentials(env, secrets, files)
+      await credentials.replace(env, { secrets, files, mcpServers, skills }, { revision, skillsRevision })
+      // Skills as they're held here: some may have come without their files
+      await spawner?.shareCredentials(env, { secrets, files, mcpServers, ...(skills ? { skills: credentials.skills } : {}) })
     },
     // Only a child of ours: the spawner checks
     'creds.pull': (_, caller) => spawn().credentialsFor(caller.pubkey),
@@ -145,6 +153,8 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       return harnessUpdates?.versionsHere() ?? {}
     },
     ...adminOnly({
+      'skills.find': ({ repo, ref }) => repos().find(repo, ref),
+      'skills.read': ({ repo, commit, path }) => repos().read(repo, commit, path),
       'fs.list': ({ path, hidden, threadId }, caller) => {
         const child = childOf(threadId)
         return child ? callChild!(child, caller.pubkey, 'fs.list', { path, hidden }) : listFolder(path, { hidden })

@@ -1,3 +1,4 @@
+import type { ReadyMcpServer } from '../mcp'
 import type { ApprovalPolicy, ApprovalRequest, BackgroundTask, ContextUsage, Decision, HarnessId, HarnessInfo, HarnessLimits, Item, LiveEvent, Question, QuestionAnswers, TurnStatus, Usage, UserInput } from '@patisserie/core'
 
 /**
@@ -45,6 +46,13 @@ export type StartOptions = {
   env: Record<string, string>
   /** Extra context for the agent, such as which nodes it can reach over SSH */
   context: string
+  /**
+   * The MCP servers it gets besides the harness's own config, with the secrets in them. Never in the
+   * harness's arguments, which anyone on the machine can read
+   */
+  mcpServers?: ReadyMcpServer[]
+  /** The folder with the skills it gets (see SkillFolders), if there are any */
+  skills?: string
 }
 
 /** A harness's subscription usage as its adapter reads it; whoever asked adds which harness, and when */

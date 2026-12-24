@@ -153,6 +153,23 @@ the home folder before each harness starts, removing ones taken out of the vault
 container of its own does this (`MESHD_ISOLATED=1`, set by a server whose runtime is Docker or Apple's):
 anywhere else the home folder is the user's. See `src/home-files.ts`.
 
+The vault's MCP servers and skills come the same way too, but are for every node, as nothing of them goes in
+the home folder or the project. A thread's are picked by its folder and harness as its harness starts. An MCP
+server's `${NAME}`s are filled in from the thread's secrets, then its agent's environment, and it's handed over
+through the harness's stdin, never its arguments: Claude through the SDK's `mcpServers`, Codex as `mcp_servers.<name>`
+in `thread/start`'s config (so it joins those in `config.toml`), agy in ACP's `mcpServers`. pi has no MCP. One whose
+secret isn't there is left out, and the user and the agent are told; so is the user when Claude or Codex says one
+didn't start (agy doesn't say). Codex asks about MCP tool calls through `mcpServer/elicitation/request`, which is
+shown as an approval; an MCP server's own questions to the user are cancelled. Skills are written to a folder of
+the thread's in the state dir, laid out to suit every harness: a Claude Code plugin, Codex's `skills/extraRoots/set`,
+pi's `--skill`, and one of agy's `additionalDirectories`. See `src/mcp.ts` and `src/skills.ts`.
+
+The app keeps skills' files out of the vault's record, which has a size relays will take, in sealed records of their
+own (`packages/core/src/skills.ts`), and pushes nodes the files. It may push before it has read them all: a skill
+without `files` keeps those the node holds with the same `hash`, and `skillsRevision` is only sent once all are there.
+`skills.find` and `skills.read` look through a git repository for the app, without checking anything out
+(`src/skill-repos.ts`).
+
 The app shows how much of each subscription is used, its 5-hour and weekly windows, as its servers have
 it (`src/limits.ts`). Providers say how much is used with every request an agent makes, and Claude Code
 (`rate_limit_event`) and Codex (`account/rateLimits/updated`) pass that on, so the server's reading

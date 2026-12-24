@@ -24,6 +24,8 @@ const ENTRIES = [
   'v2/FileChangeRequestApprovalParams', 'v2/FileChangeRequestApprovalResponse',
   'v2/ToolRequestUserInputParams', 'v2/ToolRequestUserInputResponse',
   'v2/ThreadCompactStartParams', 'v2/ThreadCompactStartResponse',
+  'v2/McpServerElicitationRequestParams', 'v2/McpServerElicitationRequestResponse', 'v2/McpServerStatusUpdatedNotification',
+  'v2/SkillsExtraRootsSetParams', 'v2/SkillsExtraRootsSetResponse',
 ]
 
 const out = join(import.meta.dirname, '..', 'src', 'harness', 'codex', 'protocol')

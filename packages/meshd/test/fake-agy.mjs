@@ -44,7 +44,7 @@ let cancel = null
 const handlers = {
   initialize: () => process.env.FAKE_AGY_CRASH === '1' ? process.exit(4) : ({
     protocolVersion: 1,
-    agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { resume: {}, close: {} } },
+    agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { resume: {}, close: {}, additionalDirectories: {} }, mcpCapabilities: { http: true } },
     agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' },
     authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }, { id: 'gemini-api-key', name: 'Gemini API key' }],
   }),

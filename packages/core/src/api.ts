@@ -3,6 +3,8 @@ import type { Capability, Delegation, HarnessId } from './mesh'
 import type { ApprovalPolicy, Decision, Envelope, FileChange, QuestionAnswers, ThreadMeta, ThreadParent, TurnStatus, UserInput } from './events'
 import type { CleanupReason } from './cleanup'
 import type { TurnUsage } from './usage'
+import type { McpServer } from './mcp'
+import type { FoundSkill, Skill, SkillFile } from './skills'
 import type { HomeFile, Secret } from './vault'
 
 /*
@@ -30,6 +32,14 @@ export type HarnessInfo = {
   supports: { steer: boolean; approvals: boolean; resume: boolean }
 }
 
+/** What the vault holds for agents besides their environment, as nodes are given it. Absent parts: from before them */
+export type AgentSetup = {
+  secrets?: Secret[]
+  files?: HomeFile[]
+  mcpServers?: McpServer[]
+  skills?: Skill[]
+}
+
 export type PeerInfo = {
   name: string
   version: string
@@ -49,6 +59,12 @@ export type PeerInfo = {
    * from thread containers, which get theirs from their server
    */
   vaultRevision?: number
+  /**
+   * Which version of the vault its MCP servers and skills are from (`skillsRevision` of `creds.push`): 0
+   * when it has had none, as after an update from before them. Absent where `vaultRevision` is, and from
+   * nodes from before them
+   */
+  skillsRevision?: number
   /**
    * The threads it starts run in containers of their own (Docker, Apple's), so they get the vault's
    * home files. False or absent: they run on the machine itself, as the user, and never do
@@ -403,14 +419,24 @@ export type Api = {
   /**
    * Admins, or a child's own parent: replace the credentials (environment variables) this node hands
    * to harnesses and children. A node passes them on to the children it spawned. `revision`: which
-   * version of the vault they are (a later one is higher), absent from apps from before it
+   * version of the vault they are (a later one is higher), absent from apps from before it.
+   *
+   * What's absent stays as it was. So does a skill without its `files`, when the node has them (by `hash`):
+   * the app may not have read them from the relays yet. `skillsRevision`: `revision`, once every skill came with its files
    */
-  'creds.push': (params: { env: Record<string, string>; secrets?: Secret[]; files?: HomeFile[]; revision?: number }) => void
+  'creds.push': (params: AgentSetup & { env: Record<string, string>; revision?: number; skillsRevision?: number }) => void
   /**
    * A child of ours, starting up: the credentials, secrets and home files it should have, which it gets from us
    * rather than in its container's environment (where its agent would see them)
    */
-  'creds.pull': (params: Record<string, never>) => { env: Record<string, string>; secrets: Secret[]; files?: HomeFile[] }
+  'creds.pull': (params: Record<string, never>) => AgentSetup & { env: Record<string, string>; secrets: Secret[] }
+  /**
+   * Admins (`skills` capability): the skills in a git repository, at `ref` (a branch, tag or commit; its
+   * default branch when absent). `commit`: the commit they were read at, for `skills.read`
+   */
+  'skills.find': (params: { repo: string; ref?: string }) => { commit: string; skills: FoundSkill[] }
+  /** Admins: the files of one skill `skills.find` found, by its folder in the repository */
+  'skills.read': (params: { repo: string; commit: string; path: string }) => { files: SkillFile[] }
   /**
    * Admins: answer a thread's agent asking for a secret (`secret.requested`). `value` absent declines.
    * The secret goes to the thread's node only: not into its log, nor to other devices

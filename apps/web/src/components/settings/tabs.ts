@@ -1,5 +1,5 @@
 import { computed, type Component, type ComputedRef } from 'vue'
-import { RiBugLine, RiDeviceLine, RiFileSettingsLine, RiKey2Line, RiLinksLine, RiServerLine, RiSettings3Line, RiUserLine } from '@remixicon/vue'
+import { RiBugLine, RiDeviceLine, RiFileSettingsLine, RiKey2Line, RiLinksLine, RiPlugLine, RiServerLine, RiSettings3Line, RiUserLine } from '@remixicon/vue'
 
 import type { App } from '@/services/app'
 import { waitingToAdopt } from './adoption'
@@ -9,6 +9,7 @@ import ServersSettings from './panels/ServersSettings.vue'
 import DevicesSettings from './panels/DevicesSettings.vue'
 import CredentialsSettings from './panels/CredentialsSettings.vue'
 import FilesSettings from './panels/FilesSettings.vue'
+import ToolsSettings from './panels/ToolsSettings.vue'
 import LinksSettings from './panels/LinksSettings.vue'
 import AccountSettings from './panels/AccountSettings.vue'
 import DeveloperSettings from './panels/DeveloperSettings.vue'
@@ -30,6 +31,7 @@ export const settingsTabs = (app: App): ComputedRef<SettingsTab[]> => computed((
   { id: 'servers', label: 'Servers', icon: RiServerLine, badge: waitingToAdopt(app).length || undefined, panel: ServersSettings },
   { id: 'devices', label: 'Devices', icon: RiDeviceLine, panel: DevicesSettings },
   { id: 'credentials', label: 'Credentials', icon: RiKey2Line, panel: CredentialsSettings },
+  { id: 'tools', label: 'Skills & MCP', icon: RiPlugLine, panel: ToolsSettings },
   { id: 'files', label: 'Files', icon: RiFileSettingsLine, panel: FilesSettings },
   { id: 'links', label: 'Links', icon: RiLinksLine, badge: app.mesh.view.value?.linkRequests?.length || undefined, panel: LinksSettings },
   { id: 'account', label: 'Account', icon: RiUserLine, panel: AccountSettings },

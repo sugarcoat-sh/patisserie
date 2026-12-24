@@ -1,13 +1,16 @@
 import { ref, shallowRef, watch, type Ref, type ShallowRef } from "vue";
 import {
-  KIND, now, openWithKeys, randomKey, sealWithKey, unwrapKeys, VAULT_TAG, vaultKeysTag, wrapKeys,
-  type Event, type HarnessId, type HarnessLogin, type HomeFile, type Pubkey, type Relays, type Secret, type Vault as VaultContents,
+  KIND, now, openWithKeys, randomKey, readSkill, sealWithKey, skillHash, unwrapKeys, VAULT_TAG, vaultKeysTag, wrapKeys,
+  type AgentSetup, type Event, type HarnessId, type HarnessLogin, type HomeFile, type McpServer, type Pubkey, type Relays, type Secret, type SkillFile, type SkillInfo, type StoredSkill,
+  type Vault as VaultContents,
 } from "@patisserie/core";
 
+import type { BaseStorage } from "@/utils/base-storage";
 import type { Connections } from "./connections";
 import type { DeviceKeys, Identity } from "./identity";
 import type { Mesh } from "./mesh";
 import type { Server, Servers } from "./servers";
+import { SkillFiles } from "./skill-files";
 
 /** A harness sign-in under way on one of the servers */
 export type PendingLogin = HarnessLogin & { serverId: Pubkey };
@@ -18,7 +21,12 @@ export type VaultDeps = {
   mesh: Mesh;
   servers: Servers;
   connections: Connections;
+  /** Where skills' files are kept between starts (see SkillFiles) */
+  skillStorage?: BaseStorage;
 }
+
+/** Who gets a skill, and where it came from: what the user can change without changing its files */
+export type SkillOptions = Pick<SkillInfo, "folders" | "harnesses" | "disabled" | "source">;
 
 /**
  * The credential vault (see @patisserie/core vault): the secrets harnesses run with, readable by every
@@ -38,6 +46,11 @@ export class Vault {
   public secrets: Ref<Secret[]> = ref([]);
   /** Files put in thread containers' home folders, such as harness config (see HomeFile in @patisserie/core) */
   public files: Ref<HomeFile[]> = ref([]);
+  /** MCP servers agents are started with (see McpServer in @patisserie/core) */
+  public mcpServers: Ref<McpServer[]> = ref([]);
+  /** Skills agents are started with. Their files are in `skillFiles` */
+  public skills: Ref<StoredSkill[]> = ref([]);
+  public readonly skillFiles: SkillFiles;
 
   /** Which version of the vault this is: when it was sealed, as only a later one replaces it. 0 until one is read or saved */
   private revision: Ref<number> = ref(0);
@@ -52,6 +65,7 @@ export class Vault {
     this.mesh = deps.mesh;
     this.servers = deps.servers;
     this.connections = deps.connections;
+    this.skillFiles = new SkillFiles({ relays: deps.relays, storage: deps.skillStorage });
 
     watch(this.identity.keys, (keys) => {
       this.stop?.();
@@ -61,29 +75,95 @@ export class Vault {
       this.env.value = {};
       this.secrets.value = [];
       this.files.value = [];
+      this.mcpServers.value = [];
+      this.skills.value = [];
+      this.skillFiles.clear();
       if (keys) this.start(keys);
     }, { immediate: true });
 
     // Read again whenever what's on the relays, or who counts as an admin, changes
     watch([this.events, this.mesh.view], () => this.read());
 
+    watch(this.skills, (skills) => void this.skillFiles.want(skills));
+
     // A server with an older vault than ours gets it as soon as it's connected. Not a bridge: it runs nothing
-    watch(() => [this.revision.value, ...this.servers.workspaces.value.map((server) => `${server.id}:${server.state}:${server.info?.vaultRevision}:${server.info?.credentials.join()}:${server.info?.secrets?.join()}:${server.info?.files?.join()}`)].join(), () => {
+    watch(() => [this.revision.value, this.skillFiles.files.value.size, this.skillFiles.complete, ...this.servers.workspaces.value.map((server) => `${server.id}:${server.state}:${server.info?.vaultRevision}:${server.info?.skillsRevision}:${server.info?.credentials.join()}:${server.info?.secrets?.join()}:${server.info?.files?.join()}`)].join(), () => {
       for (const server of this.servers.workspaces.value) if (this.lacksCredentials(server)) void this.push(server.id);
     });
   }
 
   /** Save the credentials (and secrets and files, when given; otherwise they stay as they are) and push them to every server */
   public async save(env: Record<string, string>, secrets: Secret[] = this.secrets.value, files: HomeFile[] = this.files.value): Promise<void> {
+    await this.write({ env, secrets, files });
+  }
+
+  public async saveMcpServers(mcpServers: McpServer[]): Promise<void> {
+    await this.write({ mcpServers });
+  }
+
+  /**
+   * Save a skill: a new one, or in place of the one named `replaces`. Its name and description are its
+   * SKILL.md's. Throws, saying why, when it can't be one
+   */
+  public async saveSkill(files: SkillFile[], options: SkillOptions = {}, replaces?: string): Promise<void> {
+    const keys = this.requireKeys();
+    const read = readSkill(files);
+    if ("problem" in read) throw new Error(read.problem);
+    const others = this.skills.value.filter((skill) => skill.name !== replaces);
+    if (others.some((skill) => skill.name === read.name)) throw new Error(`There’s already a skill named ${read.name}`);
+    const before = this.skills.value.find((skill) => skill.name === replaces);
+    // The same files needn't be written again
+    const same = before?.hash === skillHash(files) ? before : undefined;
+    const stored = same ? { id: same.id, key: same.key, parts: same.parts, bytes: same.bytes, hash: same.hash } : await this.skillFiles.store(files, keys.device);
+    const skills = [...others, { ...read, ...options, ...stored }].sort((a, b) => a.name.localeCompare(b.name));
+    await this.write({ skills });
+    // Only once nothing refers to it
+    if (before && !same) await this.skillFiles.remove(before, keys.device);
+  }
+
+  /** Change who gets a skill: `options` in place of what it had, but for where it came from */
+  public async updateSkill(name: string, options: Omit<SkillOptions, "source">): Promise<void> {
+    await this.write({
+      skills: this.skills.value.map((skill) => {
+        if (skill.name !== name) return skill;
+        const { folders: _folders, harnesses: _harnesses, disabled: _disabled, ...rest } = skill;
+        return { ...rest, ...options };
+      }),
+    });
+  }
+
+  public async removeSkill(name: string): Promise<void> {
+    const keys = this.requireKeys();
+    const skill = this.skills.value.find((other) => other.name === name);
+    if (!skill) return;
+    await this.write({ skills: this.skills.value.filter((other) => other !== skill) });
+    await this.skillFiles.remove(skill, keys.device);
+  }
+
+  /** Everything the vault holds */
+  private contents(): Required<VaultContents> {
+    return { env: this.env.value, secrets: this.secrets.value, files: this.files.value, mcpServers: this.mcpServers.value, skills: this.skills.value };
+  }
+
+  /** Save what's changed, the rest as it is, and push it to every server */
+  private async write(changes: Partial<VaultContents>): Promise<void> {
     const keys = this.requireKeys();
     if (!this.key.value) await this.newKey(keys);
-    const sealed = sealWithKey(VAULT_TAG, { env, secrets, files } satisfies VaultContents, keys.device, keys.account, this.key.value!, this.stamp(VAULT_TAG));
+    const contents = { ...this.contents(), ...changes };
+    const sealed = sealWithKey(VAULT_TAG, contents, keys.device, keys.account, this.key.value!, this.stamp(VAULT_TAG));
     await this.publish(sealed);
     this.revision.value = sealed.created_at;
+    this.take(contents);
+    await Promise.all(this.servers.workspaces.value.filter((server) => server.state === 'connected').map((server) => this.push(server.id)));
+  }
+
+  private take({ env, secrets, files, mcpServers, skills }: Required<VaultContents>): void {
     this.env.value = env;
     this.secrets.value = secrets;
     this.files.value = files;
-    await Promise.all(this.servers.workspaces.value.filter((server) => server.state === 'connected').map((server) => this.push(server.id)));
+    this.mcpServers.value = mcpServers;
+    // Whoever follows the skills reads their files again: only when they've changed
+    if (JSON.stringify(skills) !== JSON.stringify(this.skills.value)) this.skills.value = skills;
   }
 
   /** Connected servers that can sign this harness in */
@@ -144,12 +224,23 @@ export class Vault {
     const keys = this.requireKeys();
     if (!this.key.value) return;
     await this.newKey(keys);
-    await this.publish(sealWithKey(VAULT_TAG, { env: this.env.value, secrets: this.secrets.value, files: this.files.value } satisfies VaultContents, keys.device, keys.account, this.key.value, this.stamp(VAULT_TAG)));
+    await this.publish(sealWithKey(VAULT_TAG, this.contents(), keys.device, keys.account, this.key.value, this.stamp(VAULT_TAG)));
   }
 
   public async push(serverId: Pubkey): Promise<void> {
     try {
-      await (await this.connections.rpc(serverId)).call('creds.push', { env: this.env.value, secrets: this.secrets.value, files: this.files.value, revision: this.revision.value });
+      const { env, secrets, files, mcpServers } = this.contents();
+      const setup: AgentSetup = { secrets, files };
+      const { complete } = this.skillFiles;
+      // A server from before them has no use for them, and skills can be large
+      const capabilities = this.servers.workspaces.value.find((server) => server.id === serverId)?.info?.capabilities;
+      if (!capabilities || capabilities.includes('mcp')) setup.mcpServers = mcpServers;
+      if (!capabilities || capabilities.includes('skills')) setup.skills = this.skills.value.map(({ id: _id, key: _key, parts: _parts, bytes: _bytes, ...skill }) => {
+        const files = this.skillFiles.files.value.get(skill.hash);
+        return files ? { ...skill, files } : skill;
+      });
+      const revision = this.revision.value;
+      await (await this.connections.rpc(serverId)).call('creds.push', { env, ...setup, revision, ...(complete ? { skillsRevision: revision } : {}) });
       await this.servers.refresh(serverId);
     } catch {
       // Offline; it gets them when it next connects
@@ -167,7 +258,12 @@ export class Vault {
   private lacksCredentials(server: Server): boolean {
     const info = server.info;
     if (server.state !== 'connected' || !info) return false;
-    if (info.vaultRevision !== undefined) return info.vaultRevision < this.revision.value;
+    if (info.vaultRevision !== undefined) {
+      if (info.vaultRevision !== this.revision.value) return info.vaultRevision < this.revision.value;
+      // The same vault, but it was pushed by an app from before MCP servers and skills, or before this
+      // one had read every skill's files, or the server couldn't take them then
+      return info.skillsRevision !== undefined && info.skillsRevision < this.revision.value && this.skillFiles.complete;
+    }
     return Object.keys(this.env.value).some((name) => !info.credentials.includes(name))
       || (info.secrets !== undefined && this.secrets.value.some((secret) => !info.secrets!.includes(secret.name)))
       || (info.files !== undefined && this.files.value.some((file) => !info.files!.includes(file.path)));
@@ -228,16 +324,17 @@ export class Vault {
     const wrapped = newestFirst.filter((event) => !isVault(event)).flatMap((event) => unwrapKeys(event, keys.device)?.keys ?? []);
     if (wrapped.length === 0) return;
     this.key.value = wrapped[0]!;
-    for (const event of newestFirst.filter(isVault)) {
-      const opened = openWithKeys<VaultContents>(event, wrapped);
-      if (opened) {
-        this.revision.value = event.created_at;
-        this.env.value = opened.payload.env;
-        this.secrets.value = opened.payload.secrets ?? [];
-        this.files.value = opened.payload.files ?? [];
-        return;
-      }
-    }
+    const vaults = newestFirst.filter(isVault).flatMap((event) => openWithKeys<VaultContents>(event, wrapped) ?? []);
+    const newest = vaults[0];
+    if (!newest) return;
+    this.revision.value = newest.at;
+    const { env, secrets = [], files = [] } = newest.payload;
+    this.take({
+      env, secrets, files,
+      // An app from before them leaves them out when it saves, which isn't to say there are none: the newest vault that has them says
+      mcpServers: vaults.find(({ payload }) => payload.mcpServers)?.payload.mcpServers ?? this.mcpServers.value,
+      skills: vaults.find(({ payload }) => payload.skills)?.payload.skills ?? this.skills.value,
+    });
   }
 
   private requireKeys(): DeviceKeys {

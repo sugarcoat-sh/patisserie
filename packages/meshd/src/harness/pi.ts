@@ -1,4 +1,5 @@
 import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 
 import type { AgentSessionEvent, RpcCommand, RpcResponse } from '@mariozechner/pi-coding-agent'
 
@@ -99,7 +100,7 @@ class PiSession implements HarnessSession {
   /** Running tools: their started item, and how much of their output has been streamed */
   private readonly tools = new Map<string, { item: Item; sent: number }>()
 
-  public constructor(argv: Promise<string[]>, sessionDir: string, { cwd, model, effort, resume, env, context, titleOnly }: StartOptions) {
+  public constructor(argv: Promise<string[]>, sessionDir: string, { cwd, model, effort, resume, env, context, titleOnly, skills }: StartOptions) {
     this.resumeToken = resume
     this.process = argv.then(async (argv) => {
       const process = new JsonlProcess([
@@ -109,6 +110,7 @@ class PiSession implements HarnessSession {
         ...(model ? ['--model', model] : []),
         ...(effort ? ['--thinking', effort] : []),
         ...(context ? ['--append-system-prompt', context] : []),
+        ...(skills ? ['--skill', join(skills, 'skills')] : []),
       ], { cwd, env: { ...globalThis.process.env, ...env } })
       endWith(this.closing.signal, () => process.kill())
       process.onmessage = (message) => this.receive(message as AgentSessionEvent | RpcResponse)

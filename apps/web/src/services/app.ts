@@ -122,7 +122,7 @@ export class App {
     const identity = await Identity.from({ storage: identityStorage, relays, settings, openRelays: (urls) => new RelayPool(urls) });
 
     // What this device keeps of the account's: its servers, the thread list, conversations, drafts,
-    // messages not sent yet, what turns changed and what they used. Signed out, it's cleared before anything reads it, so whoever
+    // messages not sent yet, what turns changed and what they used, its skills' files. Signed out, it's cleared before anything reads it, so whoever
     // signs in next doesn't see it (cleared here, not as it signs out, when more may still be on its way in)
     const threadsStorage = new StorageLocalStorage('threads');
     const composerStorage = new StorageLocalStorage('composer');
@@ -132,14 +132,15 @@ export class App {
     const notificationsStorage = new StorageLocalStorage('notifications');
     const connectionsStorage = new StorageLocalStorage('connections');
     const usageStorage = new StorageIndexedDB('usage');
-    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage, meshStorage, usageStorage, notificationsStorage, connectionsStorage].map((storage) => storage.clear()));
+    const skillsStorage = new StorageIndexedDB('skills');
+    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage, meshStorage, usageStorage, skillsStorage, notificationsStorage, connectionsStorage].map((storage) => storage.clear()));
 
     const mesh = new Mesh({ relays, identity, storage: meshStorage });
     const connections = new Connections({ relays, identity, mesh, storage: connectionsStorage });
     const servers = new Servers({ mesh, connections });
     // A window left open for days, as on a desktop, mostly listens: nothing else would find out that a relay has gone quiet
     relays.keepAlive({ onback: () => servers.relaysBack() });
-    const vault = new Vault({ relays, identity, mesh, servers, connections });
+    const vault = new Vault({ relays, identity, mesh, servers, connections, skillStorage: skillsStorage });
     const pairing = new Pairing({ relays, identity, mesh, vault, settings });
 
     const threads = await Threads.from({ storage: threadsStorage, servers, connections });

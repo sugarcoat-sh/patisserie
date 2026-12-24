@@ -16,6 +16,7 @@ import {
 } from '@patisserie/core'
 
 import { AsyncQueue } from '../async-queue'
+import { mcpNotice, type ReadyMcpServer } from '../mcp'
 import { sleep, which } from '../platform'
 import { describeAnswers } from '../threads/questions'
 import { agentHome, asThreadUser, threadUser } from '../thread-user'
@@ -542,6 +543,8 @@ class ClaudeSession implements HarnessSession {
   private readonly questions = new Map<string, (answers: QuestionAnswers) => void>()
   private readonly approval: ApprovalPolicy
   private readonly cwd: string
+  /** The vault's MCP servers it was started with, but for those the user was told aren't there */
+  private readonly mcpServers: Set<string>
   private title: string | undefined
   private closed = false
   /** Compacting by itself is off for the turn running (`TurnOptions.autoCompact`) */
@@ -558,6 +561,7 @@ class ClaudeSession implements HarnessSession {
     this.resumeToken = options.resume
     this.approval = options.approval
     this.cwd = options.cwd
+    this.mcpServers = new Set(options.mcpServers?.map((server) => server.name))
     this.sdk = sdk
     this.turns.cacheTtlMs = cacheTtlFor(options.env)
     this.turns.spending = new ClaudeSpending(Boolean(options.resume))
@@ -620,7 +624,7 @@ class ClaudeSession implements HarnessSession {
     this.query.then((query) => query.close(), () => {})
   }
 
-  private queryOptions({ cwd, model, effort, resume, approval, env, context, titleOnly }: StartOptions): Options {
+  private queryOptions({ cwd, model, effort, resume, approval, env, context, titleOnly, mcpServers, skills }: StartOptions): Options {
     return {
       cwd,
       model,
@@ -632,6 +636,8 @@ class ClaudeSession implements HarnessSession {
       ...spawnAsThreadUser(),
       includePartialMessages: true,
       settingSources: titleOnly ? [] : ['user', 'project', 'local'],
+      ...(mcpServers?.length ? { mcpServers: claudeMcpServers(mcpServers), mcpServersDelivery: 'initialize' as const } : {}),
+      ...(skills ? { plugins: [{ type: 'local' as const, path: skills }] } : {}),
       ...(titleOnly && { tools: [], persistSession: false, maxTurns: 1, strictMcpConfig: true }),
       systemPrompt: titleOnly ? context : { type: 'preset', preset: 'claude_code', append: context || undefined },
       permissionMode: PERMISSION_MODES[approval],
@@ -671,6 +677,7 @@ class ClaudeSession implements HarnessSession {
           this.resumeToken = message.session_id
           // The CLI is up and has the prompt; nothing back from the model yet
           this.events.push({ type: 'thread.activity', activity: 'requesting' })
+          for (const { name, status } of message.mcp_servers ?? []) this.notStarted(name, status)
         }
         if (message.type === 'result') {
           void this.lookUpTitle()
@@ -687,6 +694,13 @@ class ClaudeSession implements HarnessSession {
     } finally {
       this.events.end()
     }
+  }
+
+  /** Say so, once, when one of the vault's MCP servers didn't start (its own config's are the user's to look after) */
+  private notStarted(name: string, status: string): void {
+    if (!this.mcpServers.has(name) || (status !== 'failed' && status !== 'needs-auth')) return
+    this.mcpServers.delete(name)
+    this.events.push({ type: 'item.completed', item: mcpNotice(name, status === 'failed' ? 'it couldn’t be started, or reached' : 'it wants a sign-in, or its token wasn’t accepted') })
   }
 
   /**
@@ -756,6 +770,10 @@ class ClaudeSession implements HarnessSession {
     })
   }
 }
+
+/** MCP servers as the SDK takes them */
+const claudeMcpServers = (servers: ReadyMcpServer[]): NonNullable<Options['mcpServers']> =>
+  Object.fromEntries(servers.map(({ name, transport }) => [name, transport]))
 
 /** Claude Code's tool for asking the user questions */
 const ASK_TOOL = 'AskUserQuestion'

@@ -1,5 +1,5 @@
 import {
-  eventsChannel, pageCall, RpcError, serveRpc, summarize, THREADS_CHANNEL, turnUsage, USAGE_CHANNEL,
+  eventsChannel, pageCall, RpcError, serveRpc, skillHeader, summarize, THREADS_CHANNEL, turnUsage, USAGE_CHANNEL,
   type Activity, type Api, type Channel, type Envelope, type FileChange, type FsEntry, type Handlers, type HarnessInfo, type HarnessLimits, type LimitsHistory, type Item,
   type LiveEvent, type NewThread, type PeerInfo, type Pubkey, type Question, type QuestionAnswers, type StreamMessage, type ThreadEvent, type ThreadMeta,
   type ThreadsMessage, type TurnUsage, type Usage, type UsageNews, type UserInput,
@@ -264,6 +264,16 @@ export type DemoServerOptions = {
   pace?: number
 }
 
+/** What's in any git repository, as far as these servers go */
+const SKILLS = [
+  { path: 'skills/release-notes', content: '---\nname: release-notes\ndescription: Writes release notes from the commits since the last tag. Use when cutting a release.\n---\n\nRead `git log` since the last tag, group what users will notice, and leave out the rest.\n' },
+  { path: 'skills/slow-queries', content: '---\nname: slow-queries\ndescription: Finds and fixes slow Postgres queries. Use when an endpoint is slow and the database is why.\n---\n\nRun `explain (analyze, buffers)` first. Never add an index before you have a plan that needs it.\n' },
+]
+const header = (content: string) => {
+  const { name = '', description = '' } = skillHeader(content)
+  return { name, description }
+}
+
 export class DemoServer {
   public readonly id: Pubkey
   public readonly threads = new Map<string, DemoThread>()
@@ -274,6 +284,8 @@ export class DemoServer {
   private readonly listeners = new Set<Channel>()
   /** Those told what's used */
   private readonly counting = new Set<Channel>()
+  /** The version of the vault it was given */
+  private vault = { vaultRevision: 0, skillsRevision: 0 }
 
   public constructor(options: DemoServerOptions) {
     this.id = options.id
@@ -283,8 +295,8 @@ export class DemoServer {
   public get info(): PeerInfo {
     const { name, harnesses, workspace } = this.options
     return {
-      name, harnesses, workspace, version: '0.1.0', isolated: true, credentials: ['CLAUDE_CODE_OAUTH_TOKEN'], secrets: ['NPM_TOKEN'], files: [], vaultRevision: 0,
-      capabilities: ['spawn', 'children', 'ssh', 'relay', 'secrets', 'files', 'limits', 'limits-history', 'usage', 'usage-live', 'scratch', 'resend', ...harnesses.map(({ id }) => `harness:${id}` as const)],
+      name, harnesses, workspace, version: '0.1.0', isolated: true, credentials: ['CLAUDE_CODE_OAUTH_TOKEN'], secrets: ['NPM_TOKEN'], files: [], ...this.vault,
+      capabilities: ['spawn', 'children', 'ssh', 'relay', 'secrets', 'files', 'mcp', 'skills', 'limits', 'limits-history', 'usage', 'usage-live', 'scratch', 'resend', ...harnesses.map(({ id }) => `harness:${id}` as const)],
     }
   }
 
@@ -377,7 +389,9 @@ export class DemoServer {
   private readonly handlers: Partial<Handlers<Api, null>> = {
     'peer.ping': () => null,
     'peer.info': () => this.info,
-    'creds.push': () => {},
+    'creds.push': ({ revision = 0, skillsRevision = this.vault.skillsRevision }) => void (this.vault = { vaultRevision: revision, skillsRevision }),
+    'skills.find': () => ({ commit: '4f1c2d9a7b3e5f60718293a4b5c6d7e8f9012345', skills: SKILLS.map(({ path, content }) => ({ path, ...header(content), bytes: content.length })) }),
+    'skills.read': ({ path }) => ({ files: SKILLS.filter((skill) => skill.path === path).map(({ content }) => ({ path: 'SKILL.md', content })) }),
     'push.presence': () => {},
     'harness.limits': () => this.options.limits,
     'harness.limits.history': () => this.options.limitsHistory ?? [],

@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { isSshKey, secretsFor, type Secret } from '@patisserie/core'
@@ -71,6 +71,29 @@ export class Secrets {
     return secret && this.write(threadId, secret.name, secret.value)
   }
 
+  /** A thread's secret itself, for what meshd starts on its behalf (an MCP server's token), if the thread has it */
+  public valueOf(threadId: string, folder: string | undefined, name: string): string | undefined {
+    return this.available(threadId, folder).find((secret) => secret.name === name)?.value
+  }
+
+  /** Do something as meshd with git given the vault's SSH keys, those not limited to some folders: `env` is what it runs with */
+  public async withKeys<T>(use: (env: Record<string, string>) => Promise<T>): Promise<T> {
+    const keys = secretsFor(this.deps.credentials.secrets, undefined).filter((secret) => isSshKey(secret.value))
+    if (keys.length === 0) return use({})
+    // Not a thread's folder: meshd's own, for as long as this takes
+    const dir = mkdtempSync(join(this.deps.runDir, 'keys-'))
+    try {
+      const paths = keys.map((key, index) => {
+        const path = join(dir, String(index))
+        writeFileSync(path, keyFile(key.value), { mode: 0o600 })
+        return path
+      })
+      return await use({ GIT_SSH_COMMAND: sshCommand(paths) })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
   /** Keep what the user gave a thread's agent, and hand it to whoever's waiting for it. Returns its file */
   public give(threadId: string, name: string, value: string): string {
     const given = this.given.get(threadId) ?? new Map<string, string>()
@@ -131,8 +154,7 @@ export class Secrets {
     mkdirSync(this.root, { recursive: true, mode: 0o711 })
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const path = join(dir, name)
-    // ssh refuses a key without its final newline, or with Windows line endings (a paste)
-    writeFileSync(path, isSshKey(value) ? `${value.replace(/\r\n/g, '\n').trimEnd()}\n` : value, { mode: 0o600 })
+    writeFileSync(path, isSshKey(value) ? keyFile(value) : value, { mode: 0o600 })
     // The agent's, when it runs as another user (ssh won't take a key that isn't)
     giveToThreadUser(dir, path)
     return path
@@ -167,6 +189,9 @@ export class Secrets {
     ].filter(Boolean).join('\n')
   }
 }
+
+/** An SSH key as its file: ssh refuses one without its final newline, or with Windows line endings (a paste) */
+const keyFile = (value: string) => `${value.replace(/\r\n/g, '\n').trimEnd()}\n`
 
 /** ssh with these keys, taking a host it hasn't seen yet (a fresh container knows none) */
 const sshCommand = (keys: string[]) =>
