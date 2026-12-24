@@ -7,7 +7,8 @@
   - A breakdown by model, server, or the threads that used the most
  Each server keeps what the turns of its threads used, deleted threads' too, so every device shows
  the same (see UsageStats); one from before that, or that hasn't answered yet, counts what this device
- has seen of its threads. Asked for on opening and every few seconds while open. Cost is what the
+ has seen of its threads. Servers send it as each turn ends, whichever page is open; those from before
+ they did are asked on opening and every few seconds while open. Cost is what the
  harness reported: Claude and pi price their turns; Codex reports tokens only, so its node prices them
  at OpenAI's API list prices (nodes from before that don't, and leave them unpriced).
 -->
@@ -129,7 +130,7 @@ const source = computed(() => {
   return `As your servers recorded it; for ${missing.join(', ')}, from the turns this device has seen.`
 })
 
-/** Servers have it at hand, and say only what's new */
+/** For servers that don't send it themselves. They have it at hand, and say only what's new */
 const REFRESH_MS = 10_000
 let refresher: ReturnType<typeof setInterval> | undefined
 onMounted(() => {

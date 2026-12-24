@@ -153,15 +153,22 @@ the home folder before each harness starts, removing ones taken out of the vault
 container of its own does this (`MESHD_ISOLATED=1`, set by a server whose runtime is Docker or Apple's):
 anywhere else the home folder is the user's. See `src/home-files.ts`.
 
-The app shows how much of each subscription is used, its 5-hour and weekly windows, by asking a server
-(`harness.limits`, the `limits` capability), which answers at once with the latest it has
-(`src/limits.ts`). Providers say how much is used with every request an agent makes, and Claude Code
+The app shows how much of each subscription is used, its 5-hour and weekly windows, as its servers have
+it (`src/limits.ts`). Providers say how much is used with every request an agent makes, and Claude Code
 (`rate_limit_event`) and Codex (`account/rateLimits/updated`) pass that on, so the server's reading
 follows its agents at no cost: a thread's container sends it up its `child-threads` channel (`limits`).
-When the app asks and the reading is over a minute old, or on Refresh, the server also reads it with the
-credentials it holds, starting each harness just to ask: Claude Code's `/usage` through the SDK, or
-Codex's `account/rateLimits/read`. Neither calls the model. It does the same as agents work, once a
-minute at most, for a harness whose requests don't say.
+Every new reading goes to the apps that are connected, over their `usage` channel (`src/usage-feed.ts`, the
+`usage-live` capability), whichever page they show, so the Usage page has it at once and moves as the
+agents work. They can also ask (`harness.limits`, the `limits` capability), and are answered at once with
+the latest there is.
+
+The server can also read it with the credentials it holds, starting each harness just to ask: Claude
+Code's `/usage` through the SDK, or Codex's `account/rateLimits/read`. Neither calls the model. It does
+when an app asks and the reading is over a minute old (the open Usage page asks once a minute), on
+Refresh, when an app connects and there's no reading from the last ten minutes, when a window starts over
+while an app is connected, and as agents work, once a minute at most, for a harness whose requests don't
+say.
+
 How the windows filled up is kept for 30 days in `meshd.db`, a point per change (`src/limits-log.ts`),
 for the page's chart and forecast (`harness.limits.history`, the `limits-history` capability).
 A Claude token from `claude setup-token` can run Claude but not read usage, so a server can be signed
@@ -170,12 +177,13 @@ auth login`, kept in `<state>/claude-limits` (its own `CLAUDE_CONFIG_DIR`, so on
 keychain item) and used for nothing else. Threads keep the vault's token. Each server signed in this
 way has its own sign-in, so any number can be.
 
-The Usage page's tokens, cost and time come from the servers too (`usage.turns`, the `usage`
-capability), so every device shows the same. A server records what each turn of the threads it answers
-for used, its own and its children's, as the turn ends, in `meshd.db` beside their events
-(`src/threads/usage-log.ts`), and keeps it when the thread is deleted. Threads from before it did are
-recorded from their history once, in the background. The app asks each server for what it has recorded
-since it last asked, and adds them up; for a server from before this, it counts the turns it has seen.
+The Usage page's tokens, cost and time come from the servers too, so every device shows the same. A
+server records what each turn of the threads it answers for used, its own and its children's, as the turn
+ends, in `meshd.db` beside their events (`src/threads/usage-log.ts`), and keeps it when the thread is deleted. Threads from before it did are
+recorded from their history once, in the background. Each turn goes out over the `usage` channel as it's
+recorded; the app keeps them, says how far it got when it connects again, and adds them up. A server from
+before that channel is asked for what it has recorded since the last time (`usage.turns`, the `usage`
+capability); for one from before that, the app counts the turns it has seen.
 
 What a turn used is also split by model (`Usage.models`), as its subagents may run others. Claude Code's
 results carry the session's running total rather than the turn's, going on from where it was when a

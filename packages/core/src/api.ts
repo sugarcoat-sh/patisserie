@@ -123,6 +123,25 @@ export type LimitsHistory = { harness: HarnessId; account?: string; session: Lim
  */
 export type UsageTurns = { turns: TurnUsage[]; cursor: number }
 
+/**
+ * The `usage` channel, on a node with the `usage-live` capability, for admins: how much of each plan is
+ * used and what the turns used, as `harness.limits`, `harness.limits.history` and `usage.turns` say it,
+ * sent each time it changes. An app says once how much it has (`UsageSince`), and gets what it's
+ * missing, then the news as it comes (`UsageNews`). A message is compressed when it's long (binary, in
+ * zlib's format)
+ */
+export const USAGE_CHANNEL = 'usage'
+/** `history`: the `since` of `harness.limits.history`. `turns`: the cursor the latest turns came with. Without them, everything */
+export type UsageSince = { history?: number; turns?: string }
+export type UsageNews = {
+  /** The latest reading of every harness there is one of */
+  limits?: HarnessLimits[]
+  /** What changed of how the windows filled up. A point still going comes again, with its new `until` */
+  history?: LimitsHistory[]
+  /** Turns recorded since. `all`: every one there is, in place of any the app has */
+  turns?: { turns: TurnUsage[]; cursor: string; all?: true }
+}
+
 /** What a server found of the records it signed on the relays, and (unless a dry run) what it asked them to drop */
 export type NostrCleanup = {
   dryRun: boolean

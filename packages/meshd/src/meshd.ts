@@ -51,6 +51,7 @@ import type { Updater } from './updates'
 import { Threads } from './threads/threads'
 import { UsageLog } from './threads/usage-log'
 import { LimitsLog } from './limits-log'
+import { UsageFeed } from './usage-feed'
 
 export type MeshdOptions = {
   /** Gives this node the `spawn` capability: one container per thread */
@@ -422,6 +423,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(notifications ? ['push' as const] : []),
     ...(clearData ? ['clear-data' as const] : []),
     'threads-since',
+    ...(config.bridge ? [] : ['usage-live' as const]),
   ]
   const info = async (): Promise<PeerInfo> => ({
     name: config.name,
@@ -438,6 +440,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const hello = { version: VERSION, capabilities, grants: () => [mesh.view.spawners.get(me.pubkey)].filter((grant) => grant !== undefined) }
 
   const feed = new ThreadFeed(me.pubkey, threads, children)
+  const usageFeed = config.bridge ? undefined : new UsageFeed(limits, usage)
   const handlers = createHandlers({
     hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits, usage, spawner, delegation, parent: config.parent, bridge: config.bridge, updater,
     harnessUpdates: updatesHarnesses ? harnessUpdates : undefined,
@@ -468,6 +471,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       },
       threads: (channel) => feed.serve(channel),
       threadsSince: (channel) => feed.serveSince(channel),
+      usage: usageFeed && ((channel) => usageFeed.serve(channel)),
       childThreads: (channel, child) => children.attach(channel, child),
       ssh: ssh && ((channel) => ssh.accept(channel)),
     },
@@ -634,6 +638,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       stopReporting()
       spawner?.stopSweeping()
       feed.stop()
+      usageFeed?.stop()
       children.stop()
       peers.stop()
       mesh.stop()

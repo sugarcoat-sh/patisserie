@@ -135,7 +135,13 @@ const sameAccount = (a: string | undefined, b: string | undefined) => !a || !b |
 /** A server's history, with what it has said since (`harness.limits.history`): a point still going when it was last asked comes again */
 export function mergeHistory(before: LimitsHistory[], news: LimitsHistory[]): LimitsHistory[] {
   const key = ({ harness, account }: LimitsHistory) => `${harness}|${account ?? ''}`
-  const points = (old: LimitPoint[], more: LimitPoint[]) => [...new Map([...old, ...more].map((point) => [point.at, point])).values()].sort((a, b) => a.at - b.at)
+  const points = (old: LimitPoint[], more: LimitPoint[]) => {
+    // News is of the end: there can be weeks before it, which stay as they are
+    const from = Math.min(...more.map(({ at }) => at))
+    let end = old.length
+    while (end && old[end - 1]!.at >= from) end--
+    return [...old.slice(0, end), ...[...new Map([...old.slice(end), ...more].map((point) => [point.at, point])).values()].sort((a, b) => a.at - b.at)]
+  }
   const merged = new Map(before.map((history) => [key(history), history]))
   for (const history of news) {
     const old = merged.get(key(history))

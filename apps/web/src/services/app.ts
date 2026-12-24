@@ -15,6 +15,7 @@ import { Pairing } from "./pairing";
 import { Folders } from "./folders";
 import { Limits } from "./limits";
 import { UsageStats } from "./usage";
+import { UsageFeed } from "./usage-feed";
 import { Files } from "./files";
 import { Desktop } from "./desktop";
 import { Dev } from "./dev";
@@ -121,7 +122,7 @@ export class App {
     const identity = await Identity.from({ storage: identityStorage, relays, settings, openRelays: (urls) => new RelayPool(urls) });
 
     // What this device keeps of the account's: its servers, the thread list, conversations, drafts,
-    // messages not sent yet and what turns changed. Signed out, it's cleared before anything reads it, so whoever
+    // messages not sent yet, what turns changed and what they used. Signed out, it's cleared before anything reads it, so whoever
     // signs in next doesn't see it (cleared here, not as it signs out, when more may still be on its way in)
     const threadsStorage = new StorageLocalStorage('threads');
     const composerStorage = new StorageLocalStorage('composer');
@@ -130,7 +131,8 @@ export class App {
     const meshStorage = new StorageIndexedDB('mesh');
     const notificationsStorage = new StorageLocalStorage('notifications');
     const connectionsStorage = new StorageLocalStorage('connections');
-    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage, meshStorage, notificationsStorage, connectionsStorage].map((storage) => storage.clear()));
+    const usageStorage = new StorageIndexedDB('usage');
+    if (!identity.signedIn.value) await Promise.all([threadsStorage, composerStorage, eventsStorage, changesStorage, meshStorage, usageStorage, notificationsStorage, connectionsStorage].map((storage) => storage.clear()));
 
     const mesh = new Mesh({ relays, identity, storage: meshStorage });
     const connections = new Connections({ relays, identity, mesh, storage: connectionsStorage });
@@ -147,6 +149,7 @@ export class App {
 
     const messages = await Messages.from({ storage: eventsStorage, threads, servers, connections });
     const usage = new UsageStats({ servers, connections, messages });
+    new UsageFeed({ storage: usageStorage, servers, connections, limits, usage }).start();
 
     const composer = await Composer.from({ storage: composerStorage, servers, threads });
 

@@ -1,7 +1,7 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
 
-import { turnUsage, type Envelope, type ThreadMeta, type TurnUsage, type UsageTurns } from '@patisserie/core'
+import { turnUsage, type Envelope, type ThreadMeta, type TurnUsage, type UsageNews, type UsageTurns } from '@patisserie/core'
 
 import { openDatabase } from './database'
 
@@ -21,6 +21,9 @@ export class UsageLog {
   private readonly db: DatabaseSync
   private readonly statements = new Map<string, StatementSync>()
   private backfilling: Promise<void> = Promise.resolve()
+  private readonly watchers = new Set<() => void>()
+  /** Which log this is: a cursor from one before it (the node's state was reset) means nothing here */
+  private readonly id: string
 
   public constructor(path: string) {
     this.db = openDatabase(path)
@@ -38,14 +41,25 @@ export class UsageLog {
         value TEXT NOT NULL
       );
     `)
+    this.query('INSERT OR IGNORE INTO usage_state (key, value) VALUES (?, ?)').run('id', crypto.randomUUID().slice(0, 8))
+    this.id = this.state('id')!
   }
 
   /** A turn has ended: `events` are its own (from its start), or more. Recording one twice keeps the first */
   public turnEnded(meta: ThreadMeta, events: Envelope[]): void {
+    let added = false
     for (const turn of turnUsage(events, meta)) {
-      this.query('INSERT OR IGNORE INTO turn_usage (thread_id, turn_id, body) VALUES (?, ?, ?)')
+      const { changes } = this.query('INSERT OR IGNORE INTO turn_usage (thread_id, turn_id, body) VALUES (?, ?, ?)')
         .run(turn.threadId, turn.turnId, JSON.stringify(turn))
+      if (changes) added = true
     }
+    if (added) for (const watcher of this.watchers) watcher()
+  }
+
+  /** Call `listener` whenever turns have been recorded, until what this returns is called */
+  public watch(listener: () => void): () => void {
+    this.watchers.add(listener)
+    return () => void this.watchers.delete(listener)
   }
 
   /**
@@ -86,6 +100,16 @@ export class UsageLog {
     const turns = this.query('SELECT id, body FROM turn_usage WHERE id > ? ORDER BY id').all(after) as { id: number; body: string }[]
     const cursor = turns.at(-1)?.id ?? (this.query('SELECT MAX(id) AS id FROM turn_usage').get() as { id: number | null }).id ?? 0
     return { turns: turns.map(({ body }) => JSON.parse(body) as TurnUsage), cursor }
+  }
+
+  /** The same for the `usage` channel, whose cursors also say which log they're from. All of them, when it isn't this one */
+  public async since(cursor = ''): Promise<NonNullable<UsageNews['turns']>> {
+    const [id, at] = cursor.split(':')
+    const after = id === this.id ? Number(at) || 0 : 0
+    const { turns, cursor: latest } = await this.read(after)
+    // Behind where the app is: an older copy of this log was put back
+    if (latest < after) return this.since()
+    return { turns, cursor: `${this.id}:${latest}`, ...(after ? {} : { all: true }) }
   }
 
   private state(key: string): string | undefined {

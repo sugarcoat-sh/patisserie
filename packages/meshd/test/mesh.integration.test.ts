@@ -9,8 +9,8 @@ import { join } from 'node:path'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
 import {
-  advertFilter, eventsChannel, THREADS_CHANNEL, THREADS_SINCE_CHANNEL, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
-  type Api, type Envelope, type SeenAdvert, type SpawnedChild, type StreamMessage, type ThreadMeta, type ThreadsMessage, type ThreadsNews, type UserInput,
+  advertFilter, eventsChannel, THREADS_CHANNEL, THREADS_SINCE_CHANNEL, USAGE_CHANNEL, generateKeypair, MeshSync, Peers, randomKey, readAdvert, RelayPool, RpcClient, sealRecord,
+  type Api, type Envelope, type SeenAdvert, type SpawnedChild, type StreamMessage, type ThreadMeta, type ThreadsMessage, type ThreadsNews, type UsageNews, type UserInput,
 } from '@patisserie/core'
 
 import { callLocal } from '../src/local'
@@ -238,6 +238,13 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   const start = await since()
   expect(start.messages).toMatchObject([{ type: 'threads', threads: [] }])
 
+  // What's used, pushed as each turn ends, its own threads' and its children's
+  expect(advert.capabilities).toContain('usage-live')
+  const spent: string[] = []
+  const usageChannel = await peers.open(advert.pubkey, USAGE_CHANNEL)
+  usageChannel.onmessage = (data) => spent.push(...((JSON.parse(String(data)) as UsageNews).turns?.turns ?? []).map((turn) => turn.threadId))
+  await usageChannel.send(JSON.stringify({}))
+
   // A thread on the node itself
   const threadId = crypto.randomUUID()
   const workspace = (await rpc.call('peer.info')).workspace
@@ -252,6 +259,7 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
   expect(reply?.type === 'item.completed' && reply.item.kind === 'assistant_message' && reply.item.text).toBe('echo: hi')
   await waitFor(() => listed.get(threadId)?.meta.activity === 'idle' && listed.get(threadId)!.meta.headSeq > 1)
   expect(listed.get(threadId)?.node).toBe(advert.pubkey)
+  await waitFor(() => spent.includes(threadId))
 
   // Archived, it says so, now and to whoever follows the list later
   await rpc.call('thread.update', { threadId, archived: true })
@@ -297,6 +305,7 @@ test('adopt a node, run a thread on it, then on a child it spawns', async () => 
 
   // The child's thread reached the list through the parent, without asking
   await waitFor(() => listed.get(childThread)?.node === child.node && listed.get(childThread)!.meta.activity === 'idle')
+  await waitFor(() => spent.includes(childThread))
 
   // The container got the secret for its folder from its server (not in its environment, where its agent would see it), and not the other
   expect(JSON.stringify(childEnvs[0])).not.toContain('deploy_value')

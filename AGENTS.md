@@ -44,6 +44,7 @@ An npm workspace with one lockfile at the root. Everything is TypeScript run as 
 - `events:<threadId>`: a thread's stream. The subscriber sends `{ sinceSeq }`, then gets a replay of durable events, then a `snapshot` of in-progress items, then live events. With `batches: true` a long replay comes as binary messages, each a deflated JSON array of events (`meshd/src/threads/subscribers.ts`). Streamed text is grouped for a few hundredths of a second before it goes out.
 - `threads`: the live thread list for a node and its children
 - `threads-since`: the same for an app that was following before, which says how far it got and is sent only what has changed since, compressed
+- `usage`: what's used, live: each plan's limits with every request the agents make, and each turn's usage as it ends. The app says how much it has (it keeps it on the device), and is sent what's new since (`meshd/src/usage-feed.ts`, `apps/web/src/services/usage-feed.ts`)
 - `child-threads`: child → parent sync. The parent sends `sync` with the heads it holds, and the child sends the missing events and then streams.
 - `ssh:<id>`: the SSH bridge
 - `relay:<hop>:…`: a channel routed through other nodes, sealed between the two ends

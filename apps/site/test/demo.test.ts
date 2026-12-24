@@ -1,4 +1,4 @@
-import { eventsChannel, RpcClient, THREADS_CHANNEL, type Api, type Envelope, type StreamMessage, type ThreadMeta, type ThreadsMessage } from '@patisserie/core'
+import { eventsChannel, RpcClient, THREADS_CHANNEL, USAGE_CHANNEL, type Api, type Envelope, type StreamMessage, type ThreadMeta, type ThreadsMessage, type UsageNews } from '@patisserie/core'
 import { describe, expect, it, vi } from 'vitest'
 
 import { pipe } from '../src/demo/memory'
@@ -22,7 +22,10 @@ function visit(server: DemoServer) {
     for (const thread of message.threads) threads.set(thread.id, thread)
     for (const { id } of message.deleted ?? []) threads.delete(id)
   }
+  const usage: UsageNews[] = []
+  channel(USAGE_CHANNEL).onmessage = (data) => void usage.push(JSON.parse(String(data)))
   return {
+    usage,
     rpc: new RpcClient<Api>(channel('control')),
     threads,
     follow(threadId: string, sinceSeq = 0) {
@@ -56,6 +59,17 @@ describe('the demo', () => {
     })
     expect(workstation.threads.get('slow-checkout')?.activity).toBe('idle')
     expect(workstation.threads.has(first)).toBe(true)
+  })
+
+  it('says what’s used, and again as each turn ends', async () => {
+    const { workstation, start } = await open()
+    await vi.waitFor(() => expect(workstation.usage).toHaveLength(1))
+    expect(workstation.usage[0]).toMatchObject({ limits: expect.arrayContaining([expect.objectContaining({ harness: 'claude' })]), turns: { all: true } })
+    const before = workstation.usage[0]!.turns!.turns.length
+    expect(before).toBeGreaterThan(10)
+    start()
+    await workstation.rpc.call('turn.send', { threadId: 'slow-checkout', turnId: 'more', input: [{ type: 'text', text: 'Thanks' }], basedOn: 0, mode: 'queue' })
+    await vi.waitFor(() => expect(workstation.usage.at(-1)!.turns!.turns.map(({ turnId }) => turnId)).toContain('more'), { timeout: 5_000 })
   })
 
   it('numbers a thread’s events from one, and sends whoever comes back only the ones since', async () => {

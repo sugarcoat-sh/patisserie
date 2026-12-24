@@ -21,6 +21,10 @@ const FRESH_MS = 60_000
 const RARELY_MS = 10 * 60_000
 /** A harness that doesn't answer in this long gets an answer saying so */
 const READ_TIMEOUT_MS = 45_000
+/** A window that has started over is read again this long after, for the provider to have noticed too */
+const STARTED_OVER_MS = 5_000
+/** The longest a timer is set for: a month-long window's end is further off than timers go */
+const LONGEST_TIMER_MS = 24 * 60 * 60_000
 /** Within a window, less used than before by no more than this is the same number rounded differently */
 const ROUNDING_POINTS = 1
 
@@ -34,7 +38,8 @@ const validWindow = (window: LimitWindow | undefined): LimitWindow | undefined =
  * provider says so with every request an agent makes, and harnesses that pass that on keep the reading
  * here up as they work (`heard`), at no cost. Or the harness is started just to ask, which takes
  * seconds: when the app asks and the reading is a minute old, and while agents of a harness that
- * doesn't pass it on are at work (`worked`). Either way whoever asks gets the latest there is at once
+ * doesn't pass it on are at work (`worked`). Either way whoever asks gets the latest there is at once,
+ * and whoever follows (`watch`) hears of every new reading
  */
 export class PlanLimits {
   private readonly harnesses: HarnessAdapter[]
@@ -47,13 +52,47 @@ export class PlanLimits {
   private readonly asked = new Map<HarnessId, { at: number; reading: Promise<HarnessLimits>; done: boolean; failed?: boolean }>()
   /** Harnesses whose requests say what's used */
   private readonly telling = new Set<HarnessId>()
+  /** Why a harness couldn't say, the last time it was asked and there was nothing else to go by */
+  private readonly unavailable = new Map<HarnessId, HarnessLimits>()
+  private readonly watchers = new Set<(since: number) => void>()
+  /** For when each harness's next window starts over */
+  private readonly ending = new Map<HarnessId, ReturnType<typeof setTimeout>>()
 
   public constructor(deps: PlanLimitsDeps) {
     this.harnesses = deps.harnesses
     this.env = deps.env
     this.log = deps.log
     this.now = deps.now ?? Date.now
-    for (const limits of deps.log?.latest() ?? []) this.latest.set(limits.harness, limits)
+    for (const limits of deps.log?.latest() ?? []) {
+      this.latest.set(limits.harness, limits)
+      this.awaitEnd(limits.harness)
+    }
+  }
+
+  /**
+   * Call `listener` with every new reading, until what this returns is called. `since`: what it changed of
+   * the history is there from then on (see `history`)
+   */
+  public watch(listener: (since: number) => void): () => void {
+    this.watchers.add(listener)
+    return () => void this.watchers.delete(listener)
+  }
+
+  /** What there is to say of every harness now, without asking any */
+  public known(): HarnessLimits[] {
+    return this.harnesses.flatMap(({ id }) => this.current(id) ?? this.unavailable.get(id) ?? [])
+  }
+
+  /** An app follows from now on, and may show it any moment: read again what's old. Less eagerly than when it's asked for */
+  public wanted(): void {
+    for (const adapter of this.harnesses) {
+      if (!adapter.limits) continue
+      const last = this.asked.get(adapter.id)
+      if (last && this.now() - last.at < (last.failed ? RARELY_MS : FRESH_MS)) continue
+      const [latest, current] = [this.latest.get(adapter.id), this.current(adapter.id)]
+      const over = Boolean((latest?.session && !current?.session) || (latest?.weekly && !current?.weekly))
+      if (!current || over || this.now() - current.at >= RARELY_MS) void this.ask(adapter)
+    }
   }
 
   /** Every harness that can say (or just `harness`): the latest known, or with `fresh`, read now */
@@ -131,12 +170,36 @@ export class PlanLimits {
     const weekly = steady(limits.weekly, known?.weekly)
     const kept: HarnessLimits = { ...limits, ...(session ? { session } : {}), ...(weekly ? { weekly } : {}) }
     this.latest.set(limits.harness, kept)
+    this.unavailable.delete(limits.harness)
     try {
       this.log?.record(kept)
     } catch (error) {
       console.warn(`Couldn’t keep how much of the plan is used: ${error instanceof Error ? error.message : error}`)
     }
+    this.tell(kept.at)
+    this.awaitEnd(limits.harness)
     return kept
+  }
+
+  private tell(since: number): void {
+    for (const watcher of this.watchers) watcher(since)
+  }
+
+  /**
+   * When a window starts over, no request may come to say how much of the new one is used: as long as
+   * someone follows, it's read then. Otherwise whoever comes next has it read (`wanted`, `read`)
+   */
+  private awaitEnd(harness: HarnessId): void {
+    clearTimeout(this.ending.get(harness))
+    const { session, weekly } = this.latest.get(harness) ?? {}
+    const ends = [session?.resetsAt, weekly?.resetsAt].filter((end) => end !== undefined && end > this.now()) as number[]
+    const adapter = this.harnesses.find(({ id }) => id === harness)
+    if (!ends.length || !adapter?.limits) return
+    const wait = Math.min(...ends) - this.now() + STARTED_OVER_MS
+    this.ending.set(harness, setTimeout(() => {
+      if (wait > LONGEST_TIMER_MS || !this.watchers.size) return this.awaitEnd(harness)
+      void this.ask(adapter).then(() => this.awaitEnd(harness))
+    }, Math.min(wait, LONGEST_TIMER_MS)).unref())
   }
 
   /** Start the harness to ask. Several who ask at once share one answer */
@@ -152,6 +215,8 @@ export class PlanLimits {
         asking.failed = true
         // It broke, rather than answering: the next to ask tries again
         if (threw) this.asked.delete(adapter.id)
+        this.unavailable.set(adapter.id, limits)
+        this.tell(this.now())
         // A sign-in that can only run the model can't be asked, but what its requests said still stands
         return this.current(adapter.id) ?? limits
       }),

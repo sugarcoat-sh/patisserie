@@ -27,6 +27,7 @@ import { Servers } from '@/services/servers'
 import { Settings } from '@/services/settings'
 import { Threads } from '@/services/threads'
 import { UsageStats } from '@/services/usage'
+import { UsageFeed } from '@/services/usage-feed'
 import { Vault } from '@/services/vault'
 
 import { MemoryRelay, MemoryStorage, pipe } from './memory'
@@ -132,6 +133,7 @@ export async function demoApp({ theme, pace, thread }: DemoOptions): Promise<{ a
   const limits = new Limits({ servers, connections })
   const messages = await Messages.from({ storage: new MemoryStorage(), threads, servers, connections })
   const usage = new UsageStats({ servers, connections, messages })
+  new UsageFeed({ storage: new MemoryStorage(), servers, connections, limits, usage }).start()
   const composer = await Composer.from({ storage: new MemoryStorage(), servers, threads })
   const navigation = await Navigation.from({ scene, pages, isDesktop: settings.isDesktop })
   const dev = new Dev({ settings, threads, servers, messages })

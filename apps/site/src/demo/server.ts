@@ -1,8 +1,8 @@
 import {
-  eventsChannel, pageCall, RpcError, serveRpc, summarize, THREADS_CHANNEL, turnUsage,
+  eventsChannel, pageCall, RpcError, serveRpc, summarize, THREADS_CHANNEL, turnUsage, USAGE_CHANNEL,
   type Activity, type Api, type Channel, type Envelope, type FileChange, type FsEntry, type Handlers, type HarnessInfo, type HarnessLimits, type LimitsHistory, type Item,
   type LiveEvent, type NewThread, type PeerInfo, type Pubkey, type Question, type QuestionAnswers, type StreamMessage, type ThreadEvent, type ThreadMeta,
-  type ThreadsMessage, type TurnUsage, type Usage, type UserInput,
+  type ThreadsMessage, type TurnUsage, type Usage, type UsageNews, type UserInput,
 } from '@patisserie/core'
 
 /*
@@ -272,6 +272,8 @@ export class DemoServer {
   private readonly options: DemoServerOptions
   private readonly pages = new Map<string, string>()
   private readonly listeners = new Set<Channel>()
+  /** Those told what's used */
+  private readonly counting = new Set<Channel>()
 
   public constructor(options: DemoServerOptions) {
     this.id = options.id
@@ -282,7 +284,7 @@ export class DemoServer {
     const { name, harnesses, workspace } = this.options
     return {
       name, harnesses, workspace, version: '0.1.0', isolated: true, credentials: ['CLAUDE_CODE_OAUTH_TOKEN'], secrets: ['NPM_TOKEN'], files: [], vaultRevision: 0,
-      capabilities: ['spawn', 'children', 'ssh', 'relay', 'secrets', 'files', 'limits', 'limits-history', 'usage', 'scratch', 'resend', ...harnesses.map(({ id }) => `harness:${id}` as const)],
+      capabilities: ['spawn', 'children', 'ssh', 'relay', 'secrets', 'files', 'limits', 'limits-history', 'usage', 'usage-live', 'scratch', 'resend', ...harnesses.map(({ id }) => `harness:${id}` as const)],
     }
   }
 
@@ -293,6 +295,12 @@ export class DemoServer {
       this.listeners.add(channel)
       void channel.closed.then(() => this.listeners.delete(channel))
       for (const thread of this.threads.values()) void channel.send(JSON.stringify(this.listing(thread)))
+      return
+    }
+    if (channel.label === USAGE_CHANNEL) {
+      this.counting.add(channel)
+      void channel.closed.then(() => this.counting.delete(channel))
+      void channel.send(JSON.stringify({ limits: this.options.limits, history: this.options.limitsHistory ?? [], turns: this.used() } satisfies UsageNews))
       return
     }
     const thread = [...this.threads.values()].find(({ meta }) => eventsChannel(meta.id) === channel.label)
@@ -336,6 +344,7 @@ export class DemoServer {
     usage.costUsd = usage.inputTokens * 5e-6 + usage.outputTokens * 25e-6 + usage.cacheReadTokens * 5e-7
     const { model } = thread.meta
     agent.record({ type: 'turn.completed', turnId, status, usage: model ? { ...usage, models: { [model]: usage } } : usage })
+    for (const channel of this.counting) channel.send(JSON.stringify({ turns: this.used() } satisfies UsageNews)).catch(() => {})
     const context = (thread.meta.context?.tokens ?? 21_000) + usage.inputTokens + usage.outputTokens
     agent.record({ type: 'thread.updated', patch: { context: { tokens: context, window: 200_000, compactAt: 167_000 } } })
   }
@@ -346,6 +355,12 @@ export class DemoServer {
 
   private tell(message: ThreadsMessage): void {
     for (const channel of this.listeners) channel.send(JSON.stringify(message)).catch(() => {})
+  }
+
+  /** What every turn used, all of them each time: there are few */
+  private used(): NonNullable<UsageNews['turns']> {
+    const turns = [...this.pastUsage, ...[...this.threads.values()].flatMap(({ events, meta }) => turnUsage(events, meta))]
+    return { turns, cursor: String(turns.length), all: true }
   }
 
   private find(threadId: string): DemoThread {
@@ -367,7 +382,7 @@ export class DemoServer {
     'harness.limits': () => this.options.limits,
     'harness.limits.history': () => this.options.limitsHistory ?? [],
     'usage.turns': ({ after = 0 }) => {
-      const turns = [...this.pastUsage, ...[...this.threads.values()].flatMap(({ events, meta }) => turnUsage(events, meta))]
+      const { turns } = this.used()
       return { turns: turns.slice(after), cursor: turns.length }
     },
     'fs.list': ({ path }) => {

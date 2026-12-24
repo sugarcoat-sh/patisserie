@@ -29,7 +29,7 @@ export type HarnessId = 'claude' | 'codex' | 'pi' | 'antigravity'
 /** `clear-data`: it gives back the disk space that deleted threads left taken (`data.clear`) */
 /** `push`: it notifies the user's devices of its threads, those that ask it to (`push.subscribe`) */
 /** `secrets`: it takes vault secrets (`creds.push` with `secrets`) and agents' requests for them (`secret.provide`) */
-export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'limits-history' | 'usage' | 'scratch' | 'harness-updates' | 'nostr-cleanup' | 'resend' | 'push' | 'clear-data' | 'threads-since' | `harness:${HarnessId}`
+export type Capability = 'ui' | 'spawn' | 'children' | 'ssh' | 'relay' | 'gpu' | 'update' | 'secrets' | 'files' | 'limits' | 'limits-history' | 'usage' | 'scratch' | 'harness-updates' | 'nostr-cleanup' | 'resend' | 'push' | 'clear-data' | 'threads-since' | 'usage-live' | `harness:${HarnessId}`
 
 export type Role = 'admin' | 'spawner'
 

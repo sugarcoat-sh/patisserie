@@ -5,8 +5,9 @@
   - Servers signed in to the same account share a card (by the account they report; where they
     disagree, the reading with less left); one that can't read a harness's limits says why
   - Claude's vault token can't read usage: a server can be signed in just for that (LimitsSignIn)
-  - Asked for on opening and every few seconds while open: servers have it at hand, as their agents'
-    own requests say how much is used. Refresh has them ask the provider
+  - Servers send it as it changes, with every request their agents make, so it's there on opening.
+    Refresh has them ask the provider. While this is open they're also asked now and then, so they look
+    again when no agent is working; those from before they sent it, every few seconds
  Servers from before `harness.limits` aren't asked, and one from before its history has no line, only now.
 -->
 <template>
@@ -88,6 +89,8 @@ const onKeydown = (event: KeyboardEvent, card: LimitsCard) => {
   void nextTick(() => group.querySelector<HTMLElement>('[aria-checked=true]')?.focus())
 }
 const now = ref(Date.now())
+// What has just come in is as of now, not of the last tick
+watch(cards, () => (now.value = Date.now()))
 const updatedAt = computed(() => Math.max(0, ...cards.value.map((card) => card.limits.at)) || null)
 
 const harnessName = (harness: HarnessId) => HARNESS_NAMES[harness] ?? harness

@@ -1,8 +1,6 @@
-import { deflate } from 'node:zlib'
-import { promisify } from 'node:util'
-
 import { briefly, CHILD_THREADS_CHANNEL, type Channel, type ChildMessage, type MeshSync, type Peers, type Pubkey, type ThreadMeta, type ThreadsMessage, type ThreadsNews, type ThreadsSince, type ToChild } from '@patisserie/core'
 
+import { packed } from '../pack'
 import { sleep } from '../platform'
 import type { ChildThreads } from './children'
 import type { Threads } from './threads'
@@ -16,10 +14,6 @@ import type { Threads } from './threads'
 
 /** A thread's summary changes with every event of a turn: send at most this often per thread */
 const COALESCE_MS = 150
-
-/** News smaller than this goes as it is: packing it saves nothing worth the wait */
-const PACK_FROM = 4 * 1024
-const pack = promisify(deflate)
 
 /** Collects thread changes and sends the latest of each, a moment later */
 function coalescing(send: (messages: ThreadsMessage[]) => void) {
@@ -101,7 +95,7 @@ export class ThreadFeed {
       this.following.add(follower)
       void channel.closed.then(() => this.following.delete(follower))
       void (async () => {
-        await channel.send(news.length < PACK_FROM ? news : await pack(news))
+        await channel.send(await packed(news))
         const held = follower.held ?? []
         follower.held = null
         for (const message of held) void channel.send(JSON.stringify(message)).catch(() => {})
