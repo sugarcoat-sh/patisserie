@@ -20,6 +20,10 @@ const BUILD_ID = buildId()
 
 export default defineConfig({
   plugins: [vue(), tailwindcss(), serviceWorker(BUILD_ID)],
+  // Dictation's (src/lib/dictation/worker.ts): what runs the model comes as a module
+  worker: { format: 'es' },
+  // It's one module already, and found only once somebody dictates: preparing it then would reload the page
+  optimizeDeps: { exclude: ['onnxruntime-web'] },
   define: { __BUILD_ID__: JSON.stringify(BUILD_ID) },
   resolve: {
     alias: {

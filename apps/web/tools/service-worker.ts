@@ -1,7 +1,8 @@
 /*
  * Builds the service worker (dist/sw.js) once the app is built: the app, cached for offline use.
  * What it holds is everything the build wrote but install.sh (the site's other files, /desktop/
- * and /environment/, aren't the app's). Its version is what's in them, so each build that changes
+ * and /environment/, aren't the app's) and what runs dictation's speech model, which is larger than the
+ * rest of the app and kept with the model by those who dictate (src/lib/dictation/model.ts). Its version is what's in them, so each build that changes
  * anything is a new worker.
  *
  *   pages (navigations)   the cache first too, so the app opens at once however slow the network is just
@@ -32,7 +33,7 @@ export function serviceWorker(build: string): Plugin {
       outDir = config.build.outDir
     },
     closeBundle() {
-      const files = walk(outDir).map((path) => `/${relative(outDir, path).split(sep).join('/')}`).filter((path) => !SKIP.has(path.slice(1))).sort()
+      const files = walk(outDir).map((path) => `/${relative(outDir, path).split(sep).join('/')}`).filter((path) => !SKIP.has(path.slice(1)) && !path.endsWith('.wasm')).sort()
       const contents = createHash('sha256')
       for (const file of files) contents.update(`${file}\n`).update(readFileSync(join(outDir, file)))
       const version = contents.digest('hex').slice(0, 12)
@@ -53,8 +54,8 @@ function walk(dir: string): string[] {
 export const worker = (version: string, files: string[]) => `// The app, for offline use: built by tools/service-worker.ts
 const CACHE = 'patisserie-${version}'
 const FILES = ${JSON.stringify(files)}
-/** Not the app's: the site's downloads, and version.json (always from the network: lib/app-update.ts) */
-const ELSEWHERE = /^\\/(desktop|environment)\\/|^\\/(install\\.sh|version\\.json)$/
+/** Not the app's: the site's downloads, version.json (always from the network: lib/app-update.ts), and dictation's, which keeps its own */
+const ELSEWHERE = /^\\/(desktop|environment)\\/|^\\/(install\\.sh|version\\.json)$|\\.wasm$/
 /** How long a page that's reloaded may take from the network before the cached app opens instead */
 const NETWORK_MS = 1000
 

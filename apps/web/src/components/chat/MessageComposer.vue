@@ -4,6 +4,7 @@
    16px text on touch so iOS doesn't zoom in when it's focused
   - Attachments: paperclip, drag-and-drop onto the composer, or paste
   - Options for the next message (ComposerOptions)
+  - Dictation (DictationButton): what's said is typed at the caret as it's spoken. Sending waits for the last of it, Escape stops
   - Send becomes Stop while the agent is working
   - When the conversation is about to be compacted, a small chip sitting on its top edge, at the right
     ("Auto-compaction: 12 min"), out of the way of what's being written; the whole story in its tooltip.
@@ -104,6 +105,9 @@
       aria-label="Message"
       class="block max-h-60 min-h-[calc(1lh+1.125rem)] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground pointer-coarse:text-base"
       @keydown.enter="onEnter"
+      @keydown.esc="onEscape"
+      @compositionstart="app.dictation.hold()"
+      @compositionend="app.dictation.release()"
       @paste="onPaste"
     />
 
@@ -122,6 +126,8 @@
 
       <ComposerOptions :thread="thread" class="flex-1" />
 
+      <DictationButton v-if="app.dictation.available" @start="dictate" @stop="app.dictation.finish()" />
+
       <!-- Send / Stop: typing while the agent works shows Send, which steers the running turn -->
       <button
         v-if="running && !canSend"
@@ -137,7 +143,7 @@
         v-else
         type="button"
         class="grid size-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition hover:bg-primary/85 disabled:bg-muted disabled:text-muted-foreground"
-        :disabled="!canSend"
+        :disabled="!canSend || sending === thread.id"
         aria-label="Send"
         :title="serverOffline ? `${server?.name} is offline${waits ? ': sends once it’s back' : ''}` : noAgent ? 'No agent is signed in' : 'Send'"
         @click="send"
@@ -151,6 +157,12 @@
   <p class="mt-2 px-2 text-center text-xs text-muted-foreground">
     <template v-if="skipError">
       <span class="text-destructive">{{ skipError }}</span>
+    </template>
+    <template v-else-if="app.dictation.errorIn(thread.id)">
+      <span class="text-destructive" role="alert">{{ app.dictation.errorIn(thread.id) }}</span>
+    </template>
+    <template v-else-if="dictating">
+      <span role="status">{{ dictationStatus }}</span>
     </template>
     <template v-else-if="serverOffline">
       {{ server?.name }} is offline. {{ waits ? 'What you send now goes once it’s back.' : 'Switch server, or wait for it to reconnect.' }}
@@ -188,6 +200,7 @@ import type { MessagePart } from '@/services/messages'
 import { isDraft, type Thread } from '@/services/threads'
 
 import ComposerOptions from '@/components/chat/ComposerOptions.vue'
+import DictationButton from '@/components/chat/DictationButton.vue'
 
 const props = defineProps<{
   thread: Thread
@@ -292,10 +305,66 @@ const focusInput = () => {
 onMounted(focusInput)
 watch(() => props.thread.id, () => nextTick(focusInput))
 
-const send = () => {
-  if (!canSend.value) return
+// Dictation: what's said goes into the draft of the thread it began in, wherever the user goes
+const dictating = computed(() => app.dictation.in(props.thread.id))
+const dictate = () => {
+  const el = input.value
+  void app.dictation.start(props.thread.id, el?.selectionStart, el?.selectionEnd)
+  focusInput()
+}
+const dictationStatus = computed(() => {
+  const keys = (text: string) => (coarsePointer.matches ? '' : ` · ${text}`)
+  if (app.dictation.state.value === 'listening') return `Listening${keys('Enter to send · Esc to stop')}`
+  return app.dictation.state.value === 'finishing' ? `Writing down the last of it${app.dictation.slow.value ? keys('Esc to skip that') : ''}` : 'Turning the microphone on…'
+})
+const stopDictating = () => void app.dictation.finish()
+watch(() => props.thread.id, stopDictating)
+onBeforeUnmount(() => {
+  stopDictating()
+  app.dictation.release()
+})
 
-  const { draft, attachments } = state.value
+// Vue sets the text once the caret has been lost to it: do it here first, with the caret where it was in what the user sees
+watch(() => state.value.draft, (draft) => {
+  const el = input.value
+  if (!dictating.value || !el || el.value === draft) return
+  const { selectionStart, selectionEnd, scrollHeight, scrollTop, clientHeight } = el
+  const atBottom = scrollHeight - scrollTop - clientHeight < 32
+  el.value = draft
+  el.setSelectionRange(app.dictation.follow(selectionStart), app.dictation.follow(selectionEnd))
+  void nextTick(() => {
+    if (atBottom) el.scrollTop = el.scrollHeight
+  })
+}, { flush: 'sync' })
+
+const onEscape = (event: KeyboardEvent) => {
+  if (!dictating.value || event.isComposing) return
+  event.preventDefault()
+  if (app.dictation.state.value === 'finishing') app.dictation.giveUp()
+  else stopDictating()
+}
+
+/** The thread whose message still waits for the last of what was said */
+const sending = ref<string | null>(null)
+const send = async () => {
+  const { thread } = props
+  if (sending.value === thread.id) return
+  if (dictating.value) {
+    const allowed = (!serverOffline.value || waits.value) && !noAgent.value
+    sending.value = thread.id
+    const whole = await app.dictation.finish()
+    sending.value = null
+    // Not without the end of it: that's for the user to see first
+    if (!whole || !allowed) return
+    // They may have gone to another thread meanwhile: it's sent all the same
+    if (props.thread.id !== thread.id) return post(thread)
+  }
+  if (canSend.value) post(thread)
+}
+
+const post = (thread: Thread) => {
+  app.dictation.dismissError()
+  const { draft, attachments } = app.composer.for(thread.id)
   const parts: MessagePart[] = []
   if (draft.trim()) parts.push({ type: 'text', text: draft.trim() })
   for (const attachment of attachments) {
@@ -308,15 +377,17 @@ const send = () => {
     })
   }
 
-  app.messages.send(props.thread.id, parts, app.composer.options(props.thread.id))
-  app.composer.clear(props.thread.id)
+  if (parts.length === 0) return
+
+  app.messages.send(thread.id, parts, app.composer.options(thread.id))
+  app.composer.clear(thread.id)
 }
 
 // Enter sends; Shift+Enter, IME composition and touch keyboards insert a newline
 const onEnter = (event: KeyboardEvent) => {
   if (event.shiftKey || event.isComposing || coarsePointer.matches) return
   event.preventDefault()
-  send()
+  void send()
 }
 
 // Attachments

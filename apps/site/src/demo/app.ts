@@ -11,6 +11,7 @@ import { App } from '@/services/app'
 import { Composer } from '@/services/composer'
 import { Connections, type ConnectionsDeps } from '@/services/connections'
 import { Desktop } from '@/services/desktop'
+import { Dictation } from '@/services/dictation'
 import { Dev } from '@/services/dev'
 import { Files } from '@/services/files'
 import { Folders } from '@/services/folders'
@@ -133,6 +134,8 @@ export async function demoApp({ theme, pace, thread }: DemoOptions): Promise<{ a
   const messages = await Messages.from({ storage: new MemoryStorage(), threads, servers, connections })
   const usage = new UsageStats({ servers, connections, messages })
   const composer = await Composer.from({ storage: new MemoryStorage(), servers, threads })
+  // Without an engine: a landing page has no business with the visitor's microphone
+  const dictation = new Dictation({ composer })
   const navigation = await Navigation.from({ scene, pages, isDesktop: settings.isDesktop })
   const dev = new Dev({ settings, threads, servers, messages })
   const perf = new Perf({ settings, scene })
@@ -147,7 +150,7 @@ export async function demoApp({ theme, pace, thread }: DemoOptions): Promise<{ a
   const opened = thread ?? first
   await until(() => threads.get(opened) !== undefined)
   threads.select(opened)
-  return { app: new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, navigation, dev, perf, desktop, nostr, notifications }), start }
+  return { app: new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, dictation, navigation, dev, perf, desktop, nostr, notifications }), start }
 }
 
 async function until(done: () => boolean, ms = 5_000): Promise<void> {

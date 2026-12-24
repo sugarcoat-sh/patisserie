@@ -44,6 +44,19 @@ the device changes networks.
 Each browser tab has a connection of its own to each server. Servers from before that keep only a
 device's latest, so with one of those, two tabs take it from each other in turn.
 
+The microphone in the composer turns speech into text on the device itself (`src/lib/dictation/`): nothing
+that's said is sent anywhere, and it works offline. The first time, it asks before downloading the speech
+model, about 130 MB, from Hugging Face, plus what runs it (ONNX Runtime, 4 MB) from the app's own site. Both
+are kept in a cache of their own, apart from the app's files, until they're removed in Settings → General. The
+model runs in a worker, which is let go a few minutes after it was last used, as it takes some 400 MB of
+memory. It's fast enough on one thread for the words to show as they're spoken: what's being said is
+transcribed again and again, and for good at each pause. It understands English only.
+
+The model is [Kirinki-110M](https://huggingface.co/FeanorLabs/Kirinki-110M) by Feanor Labs, made from NVIDIA's
+[parakeet-tdt_ctc-110m](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m), in the ONNX conversion by
+[BricksDisplay](https://huggingface.co/BricksDisplay/kirinki-110m-ONNX) (all CC BY 4.0). `src/lib/dictation/model.ts`
+has its files' addresses, at one revision, and their hashes.
+
 Pages agents show run in a sandboxed frame (`src/lib/page-frame.ts`), filled with `srcdoc`, or a `blob:`
 URL in the desktop app, whose releases up to 0.1.3 refuse `about:srcdoc` as a place to go.
 

@@ -4,6 +4,7 @@
   - Thread list: composable grouping, archive panel height
   - Notifications: on this device, when a thread is done or needs the user
   - Chat: fold finished work, the files each turn changed, whether the agents card opens by itself
+  - Dictation: the speech model on this device, once it's been downloaded, and removing it
 -->
 <template>
   <div class="flex flex-col gap-8">
@@ -87,22 +88,36 @@
         <input v-model="settings.openAgentsCard.value" type="checkbox" class="size-4 shrink-0 accent-brand">
       </label>
     </SettingsSection>
+
+    <SettingsSection v-if="dictation.downloaded.value" title="Dictation" :icon="RiMicLine">
+      <div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p class="text-sm font-medium">Speech model</p>
+          <p class="text-sm text-muted-foreground">
+            Takes {{ modelSize }} on this device, and turns your voice into text without sending it anywhere. Removing it frees the space; dictating again downloads it again.
+            It’s <a href="https://huggingface.co/FeanorLabs/Kirinki-110M" target="_blank" rel="noreferrer" class="underline underline-offset-2">Kirinki-110M</a> by Feanor Labs, made from NVIDIA’s Parakeet (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer" class="underline underline-offset-2">CC BY 4.0</a>).
+          </p>
+        </div>
+        <Button variant="outline" size="sm" class="shrink-0" :disabled="removing" @click="removeModel">Remove</Button>
+      </div>
+    </SettingsSection>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui'
-import { RiChat3Line, RiComputerLine, RiListUnordered, RiMoonLine, RiPaletteLine, RiSunLine } from '@remixicon/vue'
+import { RiChat3Line, RiComputerLine, RiListUnordered, RiMicLine, RiMoonLine, RiPaletteLine, RiSunLine } from '@remixicon/vue'
 
 import { useAppService } from '@/services/app'
 
 import NotificationsSection from '@/components/settings/NotificationsSection.vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import ThreadGroupingEditor from '@/components/settings/ThreadGroupingEditor.vue'
+import { Button } from '@/components/ui/button'
 import SegmentedControl from '@/components/ui/segmented/SegmentedControl.vue'
 
-const settings = useAppService().settings
+const { settings, dictation } = useAppService()
 
 const themeOptions = [
   { value: 'system' as const, label: 'System', icon: RiComputerLine },
@@ -114,6 +129,13 @@ const archiveOptions = [
   { value: 'auto' as const, label: 'Fit' },
   { value: 'custom' as const, label: 'Custom' },
 ]
+
+const modelSize = `${Math.round(dictation.bytes / 1024 ** 2)} MB`
+const removing = ref(false)
+const removeModel = async () => {
+  removing.value = true
+  await dictation.remove().finally(() => (removing.value = false))
+}
 
 const archivePercent = computed(() => Math.round(settings.archiveHeight.value * 100))
 </script>
