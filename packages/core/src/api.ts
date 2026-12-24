@@ -4,6 +4,7 @@ import type { ApprovalPolicy, Decision, Envelope, FileChange, QuestionAnswers, T
 import type { CleanupReason } from './cleanup'
 import type { TurnUsage } from './usage'
 import type { McpServer } from './mcp'
+import type { LintMode, LintRules, LintStatus } from './lint'
 import type { FoundSkill, Skill, SkillFile } from './skills'
 import type { HomeFile, Secret } from './vault'
 
@@ -532,6 +533,16 @@ export type Api = {
    * run the same (installing them first if it must). Only the server's own containers
    */
   'harness.versions': (params: Record<string, never>) => Partial<Record<HarnessId, string>>
+  /** Admins only, on a server with the `lint` capability: how linting is set up there */
+  'lint.status': () => LintStatus
+  /** Lint what turns write on this server, or not, from the next turn that ends */
+  'lint.configure': (params: { mode: LintMode }) => LintStatus
+  /**
+   * A thread container of this server asking for the rules to lint with, as a turn starts and ends.
+   * `have`: the hash of those it holds, which aren't sent again. Only the server's own containers. A
+   * server from before linting answers "method not found", which is as good as off
+   */
+  'lint.rules': (params: { have?: string }) => LintRules
   /**
    * From a child to its spawner, on behalf of its agent: let me SSH into `target`. Inside the
    * spawner's own links it is granted at once; otherwise it waits for an admin.

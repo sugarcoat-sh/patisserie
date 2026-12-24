@@ -394,11 +394,12 @@ function itemPart(item: Item, approvalId: string | undefined, durationMs: number
   switch (item.kind) {
     case 'assistant_message': return { type: 'text', text: item.text }
     case 'reasoning': return { type: 'reasoning', text: item.text ?? item.summary ?? '', durationMs }
-    case 'notice': return item.code === 'container_rebuilt' || item.code === 'compacted'
+    case 'notice': return item.code === 'container_rebuilt' || item.code === 'compacted' || item.code === 'lint'
       ? {
           type: 'notice', id: item.id, code: item.code, text: item.text,
           state: item.status === 'in_progress' ? 'working' : item.status === 'failed' ? 'error' : 'done',
           ...(item.compaction ? { compaction: item.compaction } : {}),
+          ...(item.lint ? { lint: item.lint } : {}),
         }
       : { type: 'text', text: item.text }
     case 'user_message': return { type: 'text', text: '' }

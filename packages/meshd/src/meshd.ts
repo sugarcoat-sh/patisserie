@@ -8,7 +8,7 @@ import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import {
   ADVERT_INTERVAL_SECONDS, createAdvert, eventsChannel, fingerprint, forwardedLabel, relayLabel, fromHex, isToolCall, MeshSync, Peers, pipe, RelayPool, relayNodes, Routes,
   RpcClient, RpcError, serveRpc, toNpub,
-  type Api, type ToChild, type Capability, type Channel, type Envelope, type PeerInfo, type Pubkey, type ThreadMeta,
+  type Api, type ToChild, type Capability, type Channel, type Envelope, type LintRules, type PeerInfo, type Pubkey, type ThreadMeta,
 } from '@patisserie/core'
 
 import { Directory, PARENT_VIEW, parentView } from './directory'
@@ -29,6 +29,8 @@ import { HarnessVersions } from './harness/versions'
 import { PiHarness } from './harness/pi'
 import { loadNodeKey, loadSshKey } from './identity'
 import { Links } from './links'
+import { installAstGrep, Linter } from './lint/linter'
+import { LintRuleSet } from './lint/lint-rules'
 import { Neighbors } from './neighbors'
 import { Logins } from './logins'
 import { serveLocal } from './local'
@@ -314,6 +316,14 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     }
   }
 
+  // What's written here is linted with this server's own rules, and in a thread container with its server's
+  const lintRules = config.parent || config.bridge ? undefined : new LintRuleSet(join(config.stateDir, 'lint'))
+  const linter = config.bridge ? undefined : new Linter({
+    dir: join(config.stateDir, 'lint-rules'),
+    rules: async (have) => (lintRules ? lintRules.rules(have) : config.parent ? askLintRules(config.parent, have) : undefined),
+    program: () => installAstGrep(versions),
+  })
+
   const threads = Threads.open({
     log: eventLog,
     checkpoints: new Checkpoints(),
@@ -332,6 +342,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     secrets,
     files,
     skills,
+    linter,
     mcpScoped: !config.parent,
   })
 
@@ -430,6 +441,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
     ...(cleaner ? ['nostr-cleanup' as const] : []),
     ...(notifications ? ['push' as const] : []),
     ...(clearData ? ['clear-data' as const] : []),
+    ...(lintRules ? ['lint' as const] : []),
     'threads-since',
     ...(config.bridge ? [] : ['usage-live' as const]),
   ]
@@ -452,6 +464,7 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
   const handlers = createHandlers({
     hello, info, mesh, threads, credentials, links, logins: new Logins(harnesses), limits, usage, spawner, delegation, skillRepos, parent: config.parent, bridge: config.bridge, updater,
     harnessUpdates: updatesHarnesses ? harnessUpdates : undefined,
+    lintRules,
     children, callChild, cleaner, notifications, clearData,
     recovery: spawner && new Recovery({ spawner, children, connected: (node) => peers.get(node) !== undefined }),
   })
@@ -609,6 +622,19 @@ export async function startMeshd(config: MeshdConfig, options: MeshdOptions = {}
       }
     }
     console.warn('Starting without this node’s secrets: its server didn’t answer. They come when the server next pushes them.')
+  }
+
+  /** The rules our server lints with. One from before linting has no such call: as good as off */
+  async function askLintRules(parent: Pubkey, have?: string): Promise<LintRules | undefined> {
+    const client = await rpc(parent)
+    try {
+      return await client.call('lint.rules', have ? { have } : {})
+    } catch (error) {
+      if (error instanceof RpcError && error.code === RpcError.METHOD_NOT_FOUND) return undefined
+      throw error
+    } finally {
+      client.close()
+    }
   }
 
   /** Install the versions of the harness CLIs the server runs, if they're newer. A server from before keeping them up to date has no such call */

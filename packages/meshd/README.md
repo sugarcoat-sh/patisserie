@@ -170,6 +170,19 @@ without `files` keeps those the node holds with the same `hash`, and `skillsRevi
 `skills.find` and `skills.read` look through a git repository for the app, without checking anything out
 (`src/skill-repos.ts`).
 
+A server can lint what its threads write (`src/lint/`), whichever harness wrote it: as a turn completes, the
+lines it added, by its two git snapshots, are checked with [ast-grep](https://ast-grep.github.io) (installed from
+npm on first use, at the version in `linter.ts`, beside the harnesses' own copies). It's off until turned on in the
+app, under the server in Settings (`lint.status`, `lint.configure`, the `lint` capability). With `report`, what's
+found is a notice (`code: 'lint'`) at the end of the turn. With `fix`, the agent is also asked to fix it, in a turn of
+its own, once: what that turn leaves is only reported. Nor is it asked when a message is waiting already. The rules are
+the ones in `src/lint/starter.ts`, and the user's own, files of ast-grep YAML in `<state>/lint/rules/` on the server
+(`.yml` or `.yaml`; rule ids have to be unique, so one per language). One named like a starter rule, such as
+`any-cast.yml`, replaces it, and an empty one turns it off. In the code, a comment `ast-grep-ignore` above a line leaves
+it out. Each server has its own: they aren't in the vault, and servers don't share them. A thread container asks its
+server for them (`lint.rules`) as each turn starts and ends. Not checked: folders that aren't a git repository's root, a
+turn that changed more than 300 files, and which of two threads working in one folder at once wrote a line.
+
 The app shows how much of each subscription is used, its 5-hour and weekly windows, as its servers have
 it (`src/limits.ts`). Providers say how much is used with every request an agent makes, and Claude Code
 (`rate_limit_event`) and Codex (`account/rateLimits/updated`) pass that on, so the server's reading

@@ -1,4 +1,5 @@
 import type { Pubkey } from './keys'
+import type { LintFinding } from './lint'
 import type { HarnessId } from './mesh'
 
 /*
@@ -255,7 +256,7 @@ export type Item = ItemBase & (
    * Something meshd tells the user. `code` says which, for an app that shows it its own way; one from
    * before it (or that doesn't know the code) shows `text`
    */
-  | { kind: 'notice'; level: 'info' | 'warn' | 'error'; text: string; code?: NoticeCode; compaction?: CompactionResult }
+  | { kind: 'notice'; level: 'info' | 'warn' | 'error'; text: string; code?: NoticeCode; compaction?: CompactionResult; lint?: LintFinding[] }
   | ({ kind: 'image' } & ImageItem)
 )
 
@@ -263,9 +264,10 @@ export type Item = ItemBase & (
  * A notice an app may show its own way. `container_rebuilt`: the thread's container was lost (removed,
  * say), so its server started a new one and gave it the conversation; what was in the old one outside
  * the thread's folder is gone. `compacted`: the conversation was compacted (`compaction` says how); in
- * progress while it's being compacted, and failed if it couldn't be
+ * progress while it's being compacted, and failed if it couldn't be. `lint`: what linting found in the
+ * lines the turn added (`lint` has the first of them, `text` says how many there were), or why it couldn't
  */
-export type NoticeCode = 'container_rebuilt' | 'compacted'
+export type NoticeCode = 'container_rebuilt' | 'compacted' | 'lint'
 
 /**
  * A page the agent made to show the user (`meshd show-page`): a chart, an interactive demo, a mockup.

@@ -27,6 +27,7 @@
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "^2.13.2",
+    "@ast-grep/cli": "0.51.4",
     "@mariozechner/pi-coding-agent": "^0.73.1",
     "@types/node": "^24.19.4",
     "esbuild": "^0.28.2",

@@ -32,6 +32,7 @@
         <div class="px-4 pb-3">
           <ServerUpdates ref="updates" :server="server" />
           <AgentUpdates ref="agents" :server="server" />
+          <ServerLinting :server="server" />
           <div class="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
             <label v-if="server.capabilities.includes('spawn')" class="flex min-h-11 items-center gap-2 text-sm" title="Run each new thread in its own container">
               <input
@@ -63,6 +64,7 @@ import type { ConnectionState, Server } from '@/services/servers'
 import { Button } from '@/components/ui/button'
 import ServerUpdates from './ServerUpdates.vue'
 import AgentUpdates from './AgentUpdates.vue'
+import ServerLinting from './ServerLinting.vue'
 
 defineProps<{ server: Server, threads: number }>()
 

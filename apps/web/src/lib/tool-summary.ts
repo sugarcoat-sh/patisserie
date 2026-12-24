@@ -147,7 +147,9 @@ export function keepSame(segments: Segment[], before: Segment[] | undefined): Se
 /** Where a finished message's reply starts: the text (and pictures, pages and artifacts) after its last step */
 export function replyStart(parts: MessagePart[]): number {
   let start = parts.length
-  while (start > 0 && ['text', 'media', 'image', 'page', 'artifact'].includes(parts[start - 1]!.type)) start--
+  // What linting found comes after the reply, which goes on being one
+  const isReply = (part: MessagePart) => ['text', 'media', 'image', 'page', 'artifact'].includes(part.type) || (part.type === 'notice' && part.code === 'lint')
+  while (start > 0 && isReply(parts[start - 1]!)) start--
   return start
 }
 

@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, test } from 'vitest'
 import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
 
@@ -16,6 +17,8 @@ import {
 import { callLocal } from '../src/local'
 import { configFromEnv, startMeshd, type ContainerRuntime, type HarnessAdapter, type HarnessEvent } from '../src'
 import { AsyncQueue } from '../src/async-queue'
+import { platformKey } from '../src/harness/versions'
+import { AST_GREP_VERSION } from '../src/lint/linter'
 import { sleep } from '../src/platform'
 import { startRelay } from '@patisserie/core/dev-relay'
 
@@ -581,3 +584,69 @@ test('private children delegate across servers without relay membership, keys or
   await admin.refresh()
   for (const key of nodes.keys()) expect(relays.watch.log.some(({ what }) => what.includes(key))).toBe(false)
 }, 90_000)
+
+test('a server’s lint rules reach its thread containers, which ask for them as turns end', async () => {
+  // As if ast-grep had been installed already: this repository's own
+  const harnessDir = await mkdtemp(join(tmpdir(), 'meshd-harnesses-'))
+  const copies = join(harnessDir, 'versions', 'ast-grep', platformKey())
+  mkdirSync(copies, { recursive: true })
+  symlinkSync(join(dirname(createRequire(import.meta.url).resolve('@ast-grep/cli/package.json')), '..', '..', '..'), join(copies, AST_GREP_VERSION))
+
+  const repo = await mkdtemp(join(tmpdir(), 'meshd-linted-'))
+  execFileSync('git', ['init', '-q'], { cwd: repo })
+  /** Echoes, having written the same slop to a file of its own each turn */
+  let written = 0
+  const sloppy: HarnessAdapter = {
+    ...echoHarness,
+    start: (options) => {
+      const session = echoHarness.start(options)
+      return { ...session, events: session.events, send: (input) => {
+        writeFileSync(join(repo, `n${++written}.ts`), 'export const x = y as any\n')
+        session.send(input)
+      } }
+    },
+  }
+  const sockets = new Map<string, string>()
+  const running: SpawnedChild[] = []
+  const runtime: ContainerRuntime = {
+    privateChildren: async () => true,
+    exchange: (node, offer) => callLocal(sockets.get(node)!, 'child-offer', [offer]),
+    workspaceFor: (folder) => folder,
+    list: async () => running,
+    stop: async () => {},
+    run: async (child) => {
+      const config = await nodeEnv('linted', { ...child.env, MESHD_HARNESS_DIR: harnessDir })
+      sockets.set(child.node, join(config.runDir, 'meshd.sock'))
+      stops.push((await startMeshd(config, { harnesses: [sloppy] })).stop)
+      running.push({ node: child.node, threadId: child.threadId, folder: child.folder, state: 'running' })
+    },
+  }
+  const server = await startMeshd(await nodeEnv('linting'), { runtime, harnesses: [echoHarness] })
+  stops.push(server.stop)
+  await admin.publish({ type: 'node', subject: server.pubkey, name: 'linting', capabilities: ['relay', 'spawn', 'children', 'harness:claude'], tags: [] })
+  await admin.publish({ type: 'delegation', subject: server.pubkey, role: 'spawner' })
+  await admin.shareKey(server.pubkey)
+  await waitFor(() => server.adopted)
+  const rpc = new RpcClient<Api>(await peers.open(server.pubkey, 'control'))
+
+  expect((await rpc.call('peer.info')).capabilities).toContain('lint')
+  expect(await rpc.call('lint.status')).toMatchObject({ mode: 'off', own: [] })
+  // Only its containers may ask for the rules
+  await expect(rpc.call('lint.rules', {})).rejects.toThrow(/thread container/)
+  expect(await rpc.call('lint.configure', { mode: 'fix' })).toMatchObject({ mode: 'fix' })
+
+  const threadId = crypto.randomUUID()
+  await rpc.call('spawn.thread', { threadId, cwd: repo, harness: 'claude', approval: 'auto', input: [{ type: 'text', text: 'write it' }] })
+  // From the server's copy of the thread, as the app has it
+  const events = follow(() => peers.open(server.pubkey, eventsChannel(threadId)))
+  await waitFor(() => events.filter((event) => event.type === 'turn.completed').length === 2)
+  const items = events.flatMap((event) => (event.type === 'item.completed' ? [event.item] : []))
+  expect(items.filter((item) => item.kind === 'notice')).toMatchObject([
+    { code: 'lint', lint: [{ path: 'n1.ts', line: 1, rule: 'any-cast-typescript' }] },
+    { code: 'lint', lint: [{ path: 'n2.ts', line: 1 }] },
+  ])
+  // Asked once to fix it, and no more
+  const asked = items.flatMap((item) => (item.kind === 'user_message' && item.content[0]?.type === 'text' ? [item.content[0].text] : []))
+  expect(asked).toEqual(['write it', expect.stringContaining('n1.ts:1')])
+  rpc.close()
+}, 60_000)

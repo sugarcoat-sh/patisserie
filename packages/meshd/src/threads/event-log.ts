@@ -8,8 +8,8 @@ import { durably, openDatabase, together } from './database'
 const isMilestone = (event: ThreadEvent): boolean =>
   event.type === 'thread.created' || event.type === 'turn.completed' || (event.type === 'item.completed' && event.item.kind === 'user_message')
 
-/** A message waiting for its turn, as it was sent */
-export type WaitingTurn = { turnId: string; input: UserInput[]; by: Pubkey; selection?: TurnModel; autoCompact?: boolean }
+/** A message waiting for its turn, as it was sent. `lint`: from meshd, asking the agent to fix what linting found */
+export type WaitingTurn = { turnId: string; input: UserInput[]; by: Pubkey; selection?: TurnModel; autoCompact?: boolean; lint?: boolean }
 
 /**
  * What the user sent a thread that its agent hasn't had yet: messages waiting for a turn of their own

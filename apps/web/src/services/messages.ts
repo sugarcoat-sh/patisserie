@@ -2,7 +2,7 @@ import { BaseStorage } from "@/utils/base-storage";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import {
   eventsChannel, fileInput, RpcError, turnUsage,
-  type Channel, type CompactionResult, type Envelope, type FileChange, type Item, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type Subscribe, type TurnStatus, type TurnUsage, type Usage, type UserInput,
+  type Channel, type CompactionResult, type Envelope, type FileChange, type Item, type LintFinding, type NewThread, type NoticeCode, type Question, type QuestionAnswers, type StreamMessage, type Subscribe, type TurnStatus, type TurnUsage, type Usage, type UserInput,
 } from "@patisserie/core";
 
 import { nextFrame } from "@/lib/next-frame";
@@ -111,9 +111,10 @@ export type PageVersion = { id: string; path?: string; title?: string; saved?: u
 /**
  * Something meshd told the user that the app shows its own way (see NoticeCode): `container_rebuilt`,
  * the thread taken up in a new container after its own was lost (`text` says what was kept and lost);
- * `compacted`, the conversation compacted (`compaction` says how much), or being compacted (`state`)
+ * `compacted`, the conversation compacted (`compaction` says how much), or being compacted (`state`);
+ * `lint`, what linting found in the lines the turn wrote (`lint`), or why it couldn't look
  */
-export type NoticePart = { type: 'notice'; id: string; code: NoticeCode; text: string; compaction?: CompactionResult; state: 'working' | 'done' | 'error' };
+export type NoticePart = { type: 'notice'; id: string; code: NoticeCode; text: string; compaction?: CompactionResult; lint?: LintFinding[]; state: 'working' | 'done' | 'error' };
 
 export type ArtifactPart = { type: 'artifact'; id: string; url: string; title: string };
 

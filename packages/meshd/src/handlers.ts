@@ -18,6 +18,7 @@ import type { Threads } from './threads/threads'
 import type { UsageLog } from './threads/usage-log'
 import type { Updater } from './updates'
 import type { HarnessUpdates } from './harness/harness-updates'
+import type { LintRuleSet } from './lint/lint-rules'
 import type { Notifications } from './push/notifications'
 import type { Recovery } from './recovery'
 import type { NostrCleaner } from './nostr-cleanup'
@@ -51,6 +52,8 @@ export type HandlersDeps = {
   updater?: Updater
   /** Keeps the harness CLIs up to date, on a server */
   harnessUpdates?: HarnessUpdates
+  /** The rules what's written here is linted with, on a server */
+  lintRules?: LintRuleSet
   /** What a server holds of its children's threads, so it answers for them */
   children?: ChildThreads
   /** Call a child of ours on the caller's behalf (it takes our word on who that is), waking it if it's asleep */
@@ -83,7 +86,7 @@ export function createHandlers(deps: HandlersDeps): Handlers<Api, Caller> {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, BRIDGE_ANSWERS.has(method) ? handler : refuse])) as Handlers<Api, Caller>
 }
 
-function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, skillRepos, parent, updater, harnessUpdates, children, callChild, recovery, cleaner, notifications, clearData }: HandlersDeps): Handlers<Api, Caller> {
+function allHandlers({ hello, info, mesh, threads, credentials, links, logins, limits, usage, spawner, delegation, skillRepos, parent, updater, harnessUpdates, lintRules, children, callChild, recovery, cleaner, notifications, clearData }: HandlersDeps): Handlers<Api, Caller> {
   const spawn = () => {
     if (!spawner) throw RpcError.forbidden('This node can’t start containers')
     return spawner
@@ -95,6 +98,10 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
   const harnessUpdating = () => {
     if (!harnessUpdates) throw RpcError.invalid('This server doesn’t keep its harnesses up to date itself: update it the way it was installed')
     return harnessUpdates
+  }
+  const linting = () => {
+    if (!lintRules) throw RpcError.invalid('This node doesn’t say how it lints: its server does')
+    return lintRules
   }
   const repos = () => {
     if (!skillRepos) throw RpcError.invalid('This node doesn’t look for skills: its server does')
@@ -151,6 +158,11 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
     'harness.versions': (_, caller) => {
       if (!spawner?.isChild(caller.pubkey)) throw RpcError.forbidden('Only a thread container of this server can ask')
       return harnessUpdates?.versionsHere() ?? {}
+    },
+    // Only a child of ours: it lints with the rules we do
+    'lint.rules': ({ have }, caller) => {
+      if (!spawner?.isChild(caller.pubkey)) throw RpcError.forbidden('Only a thread container of this server can ask')
+      return linting().rules(have)
     },
     ...adminOnly({
       'skills.find': ({ repo, ref }) => repos().find(repo, ref),
@@ -252,11 +264,14 @@ function allHandlers({ hello, info, mesh, threads, credentials, links, logins, l
       'harness.updates.check': () => harnessUpdating().check(),
       'harness.updates.apply': () => harnessUpdating().apply(),
       'harness.updates.configure': ({ auto }) => harnessUpdating().configure(auto),
+
+      'lint.status': () => linting().status(),
+      'lint.configure': ({ mode }) => linting().configure(mode),
     }),
   }
 }
 
-type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'peer.ping' | 'link.request' | 'creds.push' | 'creds.pull' | 'harness.versions' | 'thread.delegate' | 'thread.read' | 'thread.message' | 'thread.childDone' | 'thread.boot'>
+type AdminHandlers = Omit<Handlers<Api, Caller>, 'peer.hello' | 'peer.info' | 'peer.ping' | 'link.request' | 'creds.push' | 'creds.pull' | 'harness.versions' | 'lint.rules' | 'thread.delegate' | 'thread.read' | 'thread.message' | 'thread.childDone' | 'thread.boot'>
 
 function adminOnly(handlers: AdminHandlers): AdminHandlers {
   return Object.fromEntries(Object.entries(handlers).map(([method, handler]) => [method, (params: unknown, caller: Caller) => {

@@ -12,6 +12,8 @@ import { giveToThreadUser } from '../thread-user'
 import type { HarnessAdapter, HarnessEvent, HarnessSession } from '../harness/harness'
 import { sessionTitle } from '../harness/title'
 import type { HomeFiles } from '../home-files'
+import type { Linter } from '../lint/linter'
+import { lintFailed, lintNotice, lintRequest } from '../lint/report'
 import { incompleteContext, mcpNotice, mcpServersFor } from '../mcp'
 import type { Secrets } from '../secrets'
 import type { SkillFolders } from '../skills'
@@ -52,6 +54,8 @@ export type ThreadsDeps = {
   files?: HomeFiles
   /** The vault's skills, written out for each thread before its harness starts */
   skills?: SkillFolders
+  /** Checks what each turn wrote as it ends, where linting is on */
+  linter?: Linter
   /**
    * Pick the vault's MCP servers by the thread's folder. Not in a server's container: its server picked
    * them, by the folder on the server
@@ -70,6 +74,9 @@ export type ThreadsDeps = {
 
 /** How long streamed text is gathered before it goes out: a couple of frames, too short to see */
 const DELTA_MS = 30
+
+/** How long a turn's end waits for linting, which takes a moment once ast-grep is installed */
+const LINT_WAIT_MS = 10_000
 
 /** How long `meshd request-secret` waits for the user before saying it's still waiting: inside a harness's usual command timeout (Claude Code's is 2 minutes) */
 export const SECRET_WAIT_MS = 100_000
@@ -124,9 +131,10 @@ type Thread = {
   /**
    * `starting`: the harness doesn't have the message yet. `stopped`: the user stopped it before it did.
    * `ending`: the harness is done with it, and its end is being recorded. `compact`: the turn only
-   * compacts the conversation, and why
+   * compacts the conversation, and why. `lint`: it's the agent fixing what linting found, and nothing it
+   * was sent since
    */
-  turn: { id: string; before?: string; starting?: boolean; stopped?: boolean; ending?: boolean; titlePrompt?: string; compact?: Turn['compact'] } | null
+  turn: { id: string; before?: string; starting?: boolean; stopped?: boolean; ending?: boolean; titlePrompt?: string; compact?: Turn['compact']; lint?: boolean } | null
   titleRequest?: AbortController
   /** Messages waiting for a turn of their own, oldest first: kept on disk (`saveWaiting`), as their senders were told they're here */
   queued: WaitingTurn[]
@@ -191,6 +199,8 @@ export class Threads {
    */
   private readonly asked = new Map<string, Asked>()
   private readonly mailboxes = new Map<string, Mailbox>()
+  /** Why linting couldn't be done, as the user was last told: not said again after every turn */
+  private lintProblem?: string
 
   private constructor(deps: ThreadsDeps) {
     this.deps = deps
@@ -456,6 +466,7 @@ export class Threads {
       // Nor can one that's over but for the recording: the harness would take it as a turn of its own, which nothing here would be waiting for
       if (this.steerable(thread) && !changesModel(selection, thread.meta) && thread.session) {
         this.append(thread, userMessage(turnId, thread.turn.id, input))
+        thread.turn.lint = false
         thread.session.send(this.withPageStates(thread, input))
         return { ok: true }
       }
@@ -518,6 +529,7 @@ export class Threads {
     if (answers && thread.turn) this.settleQuestions(thread, 'replied_in_chat', by)
     if (thread.turn && this.steerable(thread) && thread.session) {
       this.append(thread, userMessage(crypto.randomUUID(), thread.turn.id, input))
+      thread.turn.lint = false
       thread.session.send(this.withPageStates(thread, input))
       return thread.turn.id
     }
@@ -808,12 +820,14 @@ export class Threads {
     }
   }
 
-  private async beginTurn(thread: Thread, { turnId, input, by, selection, autoCompact, compact }: Turn): Promise<void> {
+  private async beginTurn(thread: Thread, { turnId, input, by, selection, autoCompact, compact, lint }: Turn): Promise<void> {
     // Claim the turn before anything awaits, so a send that arrives meanwhile queues behind it
-    thread.turn = { id: turnId, starting: true, ...(compact ? { compact } : {}) }
+    thread.turn = { id: turnId, starting: true, ...(compact ? { compact } : {}), ...(lint ? { lint } : {}) }
     if (!thread.meta.lastTurn && thread.meta.titleSource === 'prompt') {
       thread.turn.titlePrompt = input.flatMap(part => part.type === 'text' && !part.file ? [part.text] : []).join('\n').trim().slice(0, 2000)
     }
+    // So it's there by the time the turn ends, when it's to be installed first. What goes wrong is said then
+    if (!compact) void this.deps.linter?.prepare().catch(() => {})
     thread.compacted = Boolean(compact)
     thread.idleSkipped = false
     this.cancelIdleCompaction(thread)
@@ -923,6 +937,8 @@ export class Threads {
     const after = turn.before && await this.checkpoint(thread, `${turn.id}/after`)
     if (thread.deleted) return
     const checkpoint = turn.before && after ? { before: turn.before, after } : undefined
+    const lint = checkpoint && status === 'completed' && !turn.compact ? await this.lint(thread, checkpoint) : undefined
+    if (thread.deleted) return
     // Nothing waits on a question once its turn is over (it was stopped, or the harness went). An
     // answer to `meshd ask-user` that came after the command stopped waiting, and wasn't picked up,
     // goes to the agent as the next message, rather than nowhere
@@ -931,6 +947,7 @@ export class Threads {
     this.forgetQuestions(thread.meta.id)
     // How full the context is as the turn ends, whatever was recorded during it
     this.recordContext(thread)
+    if (lint) this.append(thread, { type: 'item.completed', turnId: turn.id, item: lint.notice })
     this.append(thread, { type: 'turn.completed', turnId: turn.id, status, usage, error, checkpoint })
     thread.approvals.clear()
     thread.turn = null
@@ -941,14 +958,51 @@ export class Threads {
       const text = `(meshd: the answer to the question you asked with ask-user, “${box.questions[0]?.question ?? ''}”, came after you stopped waiting. ${describeAnswers(box.questions, box.answers!)})`
       thread.queued.unshift({ turnId: crypto.randomUUID(), input: [{ type: 'text', text }], by: this.deps.node })
     }
+    // Once: what's left after the agent had its go is for the user to see. Nor when there's more to do already
+    if (lint?.request && !turn.lint && thread.queued.length === 0) {
+      thread.queued.push({ turnId: crypto.randomUUID(), input: [{ type: 'text', text: lint.request }], by: this.deps.node, lint: true })
+      this.saveWaiting(thread)
+    }
     try {
-      // A compaction isn't a reply: the thread that started this one hears nothing of it
-      if (!turn.compact) this.deps.onTurnEnded?.(thread.meta, status, turn.id)
+      // A compaction isn't a reply: the thread that started this one hears nothing of it. Nor is tidying up after one
+      if (!turn.compact && !turn.lint) this.deps.onTurnEnded?.(thread.meta, status, turn.id)
     } catch (error) {
       console.warn('Reporting the end of a turn failed:', error instanceof Error ? error.message : error)
     }
 
     if (!this.startNext(thread)) this.planIdleCompaction(thread)
+  }
+
+  /**
+   * Check the lines a turn added, where linting is on: what to tell the user, and the agent too when it's
+   * to fix them. A turn ends whether or not this can be done
+   */
+  private async lint(thread: Thread, { before, after }: { before: string; after: string }): Promise<{ notice: Item; request?: string } | undefined> {
+    const { linter, checkpoints } = this.deps
+    if (!linter || before === after) return undefined
+    const { cwd } = thread.meta
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('it isn’t ready yet, or took too long')), LINT_WAIT_MS) })
+      const check = async () => {
+        // Asked first, as it's off for most: then there's no diff to make
+        if (!await linter.prepare()) return undefined
+        const added = await checkpoints.added(cwd, before, after)
+        return added.size > 0 ? linter.check(cwd, added) : undefined
+      }
+      const result = await Promise.race([check(), late])
+      this.lintProblem = undefined
+      if (!result?.findings.length) return undefined
+      return { notice: lintNotice(result.findings), ...(result.mode === 'fix' ? { request: lintRequest(result.findings) } : {}) }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      console.warn(`Couldn’t lint a turn of thread ${thread.meta.id}: ${reason}`)
+      if (reason === this.lintProblem) return undefined
+      this.lintProblem = reason
+      return { notice: lintFailed(reason) }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /** The `compaction` a thread of this harness has: what the harness can do, and the user's choice, kept */

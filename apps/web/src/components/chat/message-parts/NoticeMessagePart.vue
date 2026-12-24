@@ -6,6 +6,7 @@
   - `compacted`: the conversation was summarized to free up context. A rule across the conversation,
     since what's above it is now only the agent's summary to it: how much it took the context from and
     to, and what started it. While it's being compacted, it says so; if it couldn't be, why
+  - `lint`: what the server's linting found in the lines the turn wrote, or why it couldn't look
 -->
 <template>
   <div
@@ -28,6 +29,25 @@
     <span class="h-px flex-1 bg-border" />
   </div>
 
+  <details v-else-if="part.code === 'lint' && part.lint?.length" class="group max-w-xl self-start rounded-xl border bg-card text-sm">
+    <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-2 [&::-webkit-details-marker]:hidden">
+      <RiErrorWarningLine size="16" class="shrink-0 text-status-attention" />
+      <span class="min-w-0 flex-1">{{ lintTitle }}</span>
+      <RiArrowRightSLine size="16" class="shrink-0 text-muted-foreground transition-transform duration-200 group-open:rotate-90 motion-reduce:transition-none" />
+    </summary>
+    <ul class="flex flex-col gap-2 border-t px-3 py-2.5">
+      <li v-for="finding in part.lint" :key="`${finding.path}:${finding.line}:${finding.rule}`" class="flex flex-col gap-0.5 wrap-anywhere">
+        <span>{{ finding.message }}</span>
+        <span class="font-mono text-xs text-muted-foreground">{{ finding.path }}:{{ finding.line }} · {{ finding.rule }}</span>
+      </li>
+    </ul>
+  </details>
+
+  <p v-else-if="part.code === 'lint'" class="flex items-start gap-2 text-sm text-muted-foreground wrap-anywhere">
+    <RiErrorWarningLine size="16" class="mt-0.5 shrink-0" />
+    {{ part.text }}
+  </p>
+
   <div v-else class="flex max-w-xl items-start gap-3 self-start rounded-xl border bg-card px-3 py-2.5 text-sm">
     <span class="grid size-9 shrink-0 place-items-center rounded-lg bg-status-attention/10 text-status-attention">
       <RiRestartLine size="18" />
@@ -41,7 +61,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RiContractUpDownLine, RiErrorWarningLine, RiRestartLine } from '@remixicon/vue'
+import { RiArrowRightSLine, RiContractUpDownLine, RiErrorWarningLine, RiRestartLine } from '@remixicon/vue'
 
 import { formatTokens } from '@/lib/usage'
 import { cn } from '@/lib/utils'
@@ -50,6 +70,9 @@ import type { NoticePart } from '@/services/messages'
 const props = defineProps<{
   part: NoticePart
 }>()
+
+/** The first line of what it says, which has how many there were in all */
+const lintTitle = computed(() => props.part.text.split('\n')[0]!.replace(/:$/, ''))
 
 const title = computed(() => {
   if (props.part.state === 'working') return 'Compacting the conversation…'

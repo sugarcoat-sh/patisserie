@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import type { FileChange } from '@patisserie/core'
 
 import { run } from '../exec'
+import type { AddedLines } from '../lint/linter'
 import { asThreadUser, giveToThreadUser } from '../thread-user'
 
 const OPS: Record<string, FileChange['op']> = { A: 'add', M: 'modify', D: 'delete' }
@@ -91,6 +92,41 @@ export class Checkpoints {
     }
     return changes
   }
+
+  /** The lines of each file that `after` has and `before` hadn't. A file that was only moved has none */
+  public async added(cwd: string, before: string, after: string): Promise<AddedLines> {
+    const patch = await run('git', [
+      '-c', 'core.quotePath=false', 'diff', '--unified=0', '--find-renames', '--diff-filter=d', '--no-ext-diff', '--no-textconv', '--no-color',
+      '--ignore-submodules', '--src-prefix=a/', '--dst-prefix=b/', before, after,
+    ], asThreadUser({ cwd }))
+    return addedLines(patch)
+  }
+}
+
+/** Read the added lines out of a patch without context (`--unified=0`) */
+export function addedLines(patch: string): AddedLines {
+  const added: AddedLines = new Map()
+  let path: string | undefined
+  /** Lines of the hunk still to come: they're code, whatever they look like */
+  let within = 0
+  for (const line of patch.split('\n')) {
+    if (within > 0) {
+      if (line.startsWith('+') || line.startsWith('-')) within--
+      continue
+    }
+    if (line.startsWith('+++ ')) {
+      // Git ends a name with a space in it with a tab. A name with stranger things in it is quoted, and left out
+      path = line.startsWith('+++ b/') ? line.slice('+++ b/'.length).replace(/\t$/, '') : undefined
+      continue
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
+    if (!hunk) continue
+    const [removed, first, count] = [Number(hunk[1] ?? 1), Number(hunk[2]), Number(hunk[3] ?? 1)]
+    within = removed + count
+    if (path === undefined || count === 0) continue
+    added.set(path, [...added.get(path) ?? [], [first, first + count - 1]])
+  }
+  return added
 }
 
 /** commit-tree needs an identity even when the repository has none configured */

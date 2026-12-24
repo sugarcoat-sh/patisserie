@@ -49,3 +49,12 @@ test('a reply ending in an image starts before it; made images stay in sight', (
   expect(isShownImage(parts[1]!)).toBe(true)
   expect(isShownImage({ type: 'image', id: 'v', source: 'viewed', state: 'done' })).toBe(false)
 })
+
+test('what linting found comes after the reply, which stays the reply', () => {
+  const parts: MessagePart[] = [
+    tool('Edit', {}, { kind: 'edit' }),
+    { type: 'text', text: 'Done.' },
+    { type: 'notice', id: 'l', code: 'lint', text: 'Linting found a problem', state: 'done' },
+  ]
+  expect(replyStart(parts)).toBe(1)
+})
