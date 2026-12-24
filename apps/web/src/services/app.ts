@@ -6,6 +6,7 @@ import { Threads } from "./threads";
 import { Messages } from "./messages";
 import { Servers } from "./servers";
 import { Composer } from "./composer";
+import { Dictation } from "./dictation";
 import { Navigation, type NavigationDeps } from "./navigation";
 import { Identity } from "./identity";
 import { Mesh } from "./mesh";
@@ -23,6 +24,7 @@ import { Nostr } from "./nostr";
 import { Notifications } from "./notifications";
 import { watchInUse } from "@/lib/in-use";
 import { pushBrowser } from "@/lib/push-browser";
+import type { SpeechEngine } from "@/lib/dictation/engine";
 import type { PageName } from "@/scene";
 import { computed, inject, watch } from "vue";
 
@@ -41,6 +43,7 @@ export type AppDeps = {
   files: Files;
   messages: Messages;
   composer: Composer;
+  dictation: Dictation;
   navigation: Navigation<PageName>;
   dev: Dev;
   perf: Perf;
@@ -67,6 +70,8 @@ export class App {
   public files: Files;
   public messages: Messages;
   public composer: Composer;
+  /** Speech to text into the composer, on this device */
+  public dictation: Dictation;
   public navigation: Navigation<PageName>;
   public dev: Dev;
   /** Developer mode's performance HUD: frame rate and how smoothly each animation ran */
@@ -93,6 +98,7 @@ export class App {
     this.files = deps.files;
     this.messages = deps.messages;
     this.composer = deps.composer;
+    this.dictation = deps.dictation;
     this.navigation = deps.navigation;
     this.dev = deps.dev;
     this.perf = deps.perf;
@@ -108,8 +114,8 @@ export class App {
     window.location.reload();
   }
 
-  /** `scene` and `pages` come from main.ts, so services never import page components */
-  static async from(scene: Omit<NavigationDeps<PageName>, 'isDesktop'>): Promise<App> {
+  /** `scene` and `pages` come from main.ts, so services never import page components, and so does `speech`, which brings a worker of its own */
+  static async from(scene: Omit<NavigationDeps<PageName>, 'isDesktop'>, speech?: SpeechEngine): Promise<App> {
     const settingsStorage = new StorageLocalStorage('settings');
     const settings = await Settings.from({ storage: settingsStorage });
 
@@ -149,6 +155,7 @@ export class App {
     const usage = new UsageStats({ servers, connections, messages });
 
     const composer = await Composer.from({ storage: composerStorage, servers, threads });
+    const dictation = new Dictation({ composer, engine: speech });
 
     const navigation = await Navigation.from({ ...scene, isDesktop: settings.isDesktop });
 
@@ -167,7 +174,7 @@ export class App {
       showChat: () => navigation.home(),
     });
 
-    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, navigation, dev, perf, desktop, nostr, notifications });
+    return new App({ settings, identity, mesh, connections, servers, vault, pairing, threads, folders, limits, usage, files, messages, composer, dictation, navigation, dev, perf, desktop, nostr, notifications });
   }
 }
 

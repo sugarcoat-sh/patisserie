@@ -24,7 +24,7 @@ function run({ kept = true, network }: { kept?: boolean; network: () => Promise<
     listeners.get('fetch')!({ request: { url: 'https://app.example/?thread=1', method: 'GET', mode: 'navigate', cache: how }, respondWith: (response: Promise<Page>) => (answer = response) })
     return (await answer).body
   }
-  return { open, fetch, cache }
+  return { open, fetch, cache, listeners }
 }
 
 test('the app opens as it’s kept, with the network not even asked', async () => {
@@ -44,4 +44,13 @@ test('reloading asks the network, for as long as it answers', async () => {
 
 test('with nothing kept, it’s the network’s', async () => {
   expect(await run({ kept: false, network: async () => ({ body: 'new' }) }).open()).toBe('new')
+})
+
+test('what runs dictation’s model isn’t kept twice: dictation keeps its own', () => {
+  const { fetch, cache, listeners } = run({ network: async () => ({ body: 'runtime' }) })
+  const respondWith = vi.fn()
+  listeners.get('fetch')!({ request: { url: 'https://app.example/assets/ort-wasm-simd-threaded-abc.wasm', method: 'GET', mode: 'cors', cache: 'default' }, respondWith })
+  expect(respondWith).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
+  expect(cache.put).not.toHaveBeenCalled()
 })
